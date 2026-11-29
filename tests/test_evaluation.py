@@ -1,0 +1,76 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import Request
+
+from hippocampus.__main__ import main
+from hippocampus.evaluation import Case
+
+
+class EvaluationTest(unittest.TestCase):
+    def test_all_conditions_use_the_same_generation_settings(self) -> None:
+        fixture = Path(__file__).parents[1] / "hippocampus" / "cases.json"
+        cases: list[Case] = json.loads(fixture.read_text(encoding="utf-8"))
+        vectors: dict[str, list[int]] = {}
+        for case in cases:
+            for index, note in enumerate(case["memories"]):
+                vectors[note["text"]] = [1, 0] if index == 0 else [0, 1]
+            expected = case["expected_memory"]
+            if expected is not None:
+                vectors[case["message"]] = [1, 0] if expected == 0 else [0, 1]
+            else:
+                vectors[case["message"]] = (
+                    [1, 1] if case["id"] == "ambiguous" else [-1, 0]
+                )
+
+        chat_requests: list[dict[str, object]] = []
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            body = request.data
+            assert body is not None
+            payload = json.loads(body)
+            if request.full_url.endswith("/api/embed"):
+                key = payload["input"].splitlines()[-1].split(" | ", 1)[-1]
+                key = key.removeprefix("text: ").removeprefix("query: ")
+                response: dict[str, object] = {"embeddings": [vectors[key]]}
+            else:
+                chat_requests.append(payload)
+                response = {
+                    "message": {"content": "Fixture response"},
+                    "prompt_eval_count": 23,
+                }
+            return io.BytesIO(json.dumps(response).encode())
+
+        output = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("hippocampus.ollama.urlopen", side_effect=respond),
+            redirect_stdout(output),
+        ):
+            db = Path(directory) / "personal.sqlite3"
+            self.assertEqual(main(["--db", str(db), "evaluate"]), 0)
+            self.assertFalse(db.exists())
+
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(records), len(cases) * 3)
+        self.assertEqual(len(chat_requests), len(records))
+        for offset, case in enumerate(cases):
+            start = offset * 3
+            baseline, oracle, semantic = records[start : start + 3]
+            self.assertEqual(
+                [record["condition"] for record in (baseline, oracle, semantic)],
+                ["none", "oracle", "semantic"],
+            )
+            self.assertEqual(semantic["case"], case["id"])
+            self.assertIsNone(baseline["selected_memory"])
+            self.assertEqual(oracle["selected_memory"], oracle["expected_memory"])
+            self.assertEqual(semantic["selected_memory"], oracle["expected_memory"])
+            self.assertEqual(len(semantic["candidates"]), len(case["memories"]))
+            self.assertEqual(semantic["prompt_tokens"], 23)
+            self.assertIsInstance(semantic["search_ms"], float)
+            for request in chat_requests[start : start + 3]:
+                self.assertEqual(request["options"], chat_requests[0]["options"])

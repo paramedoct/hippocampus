@@ -14,8 +14,18 @@ from .chat import (
     search_query,
     select_memory,
 )
+from .evaluation import run_evaluation
 from .memory import MemoryStore
 from .ollama import Message, Ollama, OllamaError
+
+
+def add_search_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--min-score", type=float, default=0.55, help="Minimum cosine similarity"
+    )
+    parser.add_argument(
+        "--min-gap", type=float, default=0.04, help="Minimum lead over the next match"
+    )
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -34,15 +44,19 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     remember.add_argument("--at", help="ISO 8601 timestamp with offset (default: now)")
     chat = commands.add_parser("chat", help="Start a new interactive session")
     chat.add_argument("--memory", choices=("none", "semantic"), default="semantic")
-    chat.add_argument("--min-score", type=float, default=0.55)
-    chat.add_argument("--min-gap", type=float, default=0.04)
+    add_search_options(chat)
     chat.add_argument("--show-memory", action="store_true")
+    evaluate = commands.add_parser(
+        "evaluate", help="Compare memory conditions on the included Korean cases (JSONL)"
+    )
+    add_search_options(evaluate)
+    evaluate.add_argument(
+        "--case", help="Run only the named case; omit to run the entire suite"
+    )
     return parser.parse_args(argv)
 
 
 def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
-    if not -1 <= args.min_score <= 1 or not 0 <= args.min_gap <= 2:
-        raise ValueError("Use a score from -1 to 1 and a gap from 0 to 2")
     store = MemoryStore(args.db) if args.memory == "semantic" else None
     history: list[Message] = []
     while True:
@@ -85,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
     url = args.url if "://" in args.url else f"http://{args.url}"
     ollama = Ollama(url, args.chat_model, args.embedding_model, args.timeout)
     try:
+        if args.command in ("chat", "evaluate") and (
+            not -1 <= args.min_score <= 1 or not 0 <= args.min_gap <= 2
+        ):
+            raise ValueError("Use a score from -1 to 1 and a gap from 0 to 2")
         if args.command == "remember":
             at = (
                 datetime.fromisoformat(args.at.replace("Z", "+00:00"))
@@ -97,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
                 ollama, args.speaker, at.isoformat(), args.text
             )
             print(f"Saved memory {memory.id}")
+        elif args.command == "evaluate":
+            run_evaluation(ollama, args.case, args.min_score, args.min_gap)
         else:
             run_chat(args, ollama)
     except (OllamaError, OSError, sqlite3.Error, ValueError) as error:
