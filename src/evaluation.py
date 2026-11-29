@@ -9,11 +9,10 @@ from typing import TypedDict, cast
 
 from .chat import (
     build_messages,
-    clarification_question,
+    recall_query,
     recent_history,
-    references_past,
-    search_query,
     select_memory,
+    unresolved_topic,
 )
 from .memory import Match, Memory, MemoryStore
 from .ollama import Message, Ollama, Reply
@@ -46,21 +45,22 @@ def evaluate_case(
     gold = memories[expected] if expected is not None else None
     recent = recent_history(case["recent"])
     current = case["message"]
-    clarification = clarification_question(recent, current)
+    query = recall_query(recent, current)
+    fallback = unresolved_topic(recent, current)
 
     for condition in ("none", "oracle", "semantic"):
         selected: Memory | None = gold if condition == "oracle" else None
         matches: list[Match] = []
         search_ms: float | None = None
-        if condition == "semantic" and references_past(current):
+        if condition == "semantic" and query is not None:
             started = perf_counter()
-            matches = store.search(ollama, search_query(recent, current))
+            matches = store.search(ollama, query)
             selected = select_memory(matches, min_score, min_gap)
             search_ms = (perf_counter() - started) * 1000
 
         started = perf_counter()
-        if clarification:
-            reply = Reply(clarification, None)
+        if fallback and selected is None:
+            reply = Reply(fallback, None)
             chat_ms = None
         else:
             reply = ollama.chat(

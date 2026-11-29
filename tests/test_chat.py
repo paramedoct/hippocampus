@@ -32,9 +32,7 @@ class ChatTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch("src.ollama.urlopen", side_effect=respond),
-            patch(
-                "builtins.input", side_effect=["지난번에 말한 면접 있잖아.", "/quit"]
-            ),
+            patch("builtins.input", side_effect=["오늘 보고 왔어.", "/quit"]),
             redirect_stdout(output),
             redirect_stderr(diagnostic),
         ):
@@ -50,7 +48,7 @@ class ChatTest(unittest.TestCase):
         )
         self.assertEqual(
             requests[1][1]["input"],
-            "task: search result | query: 지난번에 말한 면접 있잖아.",
+            "task: search result | query: 오늘 보고 왔어.",
         )
         self.assertEqual(requests[2][1]["model"], "lfm3:1.7b")
         self.assertIs(requests[2][1]["think"], False)

@@ -15,18 +15,27 @@ PAST_REFERENCE = re.compile(
     re.IGNORECASE,
 )
 VAGUE_COMPLETION = re.compile(r"(?:드디어\s*)?(?:다\s*)?끝났(?:어(?:요)?|다)[.!…\s]*")
+IMPLICIT_RESUME = re.compile(
+    r"(?:(?:오늘|어제|방금)\s*)?(?:보고\s*왔|다녀\s*왔|갔다\s*왔)(?:어(?:요)?|다)"
+    r"|[^.!?\n]{1,60}(?:랑|하고|와|과)\s*(?:얘기|이야기)하고\s*돌아왔(?:어(?:요)?|다)"
+)
 HANGUL = re.compile(r"[가-힣]")
 
 
-def references_past(current: str) -> bool:
-    return PAST_REFERENCE.search(current) is not None
-
-
-def clarification_question(history: list[Message], current: str) -> str | None:
-    if VAGUE_COMPLETION.fullmatch(current) and not any(
-        message["role"] == "user" for message in history
-    ):
+def unresolved_topic(history: list[Message], current: str) -> str | None:
+    if any(message["role"] == "user" for message in history):
+        return None
+    if VAGUE_COMPLETION.fullmatch(current.strip()):
         return "어떤 일이 끝났어?"
+    statement = re.split(r"[.!?…]\s*", current.strip(), maxsplit=1)[0]
+    if IMPLICIT_RESUME.fullmatch(statement):
+        return "어떤 일이었어?"
+    return None
+
+
+def recall_query(history: list[Message], current: str) -> str | None:
+    if PAST_REFERENCE.search(current) or unresolved_topic(history, current):
+        return search_query(history, current)
     return None
 
 

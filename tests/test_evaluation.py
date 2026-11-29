@@ -19,8 +19,10 @@ class EvaluationTest(unittest.TestCase):
         for case in cases:
             for index, note in enumerate(case["memories"]):
                 vectors[note["text"]] = [1, 0] if index == 0 else [0, 1]
-            if case["id"] == "explicit_resume":
+            if case["id"] in ("resume", "explicit_resume"):
                 vectors[case["message"]] = [1, 0]
+            if case["id"] == "ambiguous":
+                vectors[case["message"]] = [1, 1]
 
         chat_requests: list[dict[str, object]] = []
 
@@ -52,7 +54,7 @@ class EvaluationTest(unittest.TestCase):
 
         records = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(len(records), len(cases) * 3)
-        self.assertEqual(len(chat_requests), len(records) - 3)
+        self.assertEqual(len(chat_requests), len(records) - 4)
         for offset, case in enumerate(cases):
             start = offset * 3
             baseline, oracle, semantic = records[start : start + 3]
@@ -63,7 +65,7 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(semantic["case"], case["id"])
             self.assertIsNone(baseline["selected_memory"])
             self.assertEqual(oracle["selected_memory"], oracle["expected_memory"])
-            if case["id"] == "explicit_resume":
+            if case["id"] in ("resume", "explicit_resume", "ambiguous"):
                 self.assertEqual(semantic["selected_memory"], oracle["expected_memory"])
                 self.assertEqual(len(semantic["candidates"]), len(case["memories"]))
                 self.assertIsInstance(semantic["search_ms"], float)

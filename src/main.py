@@ -10,11 +10,10 @@ from pathlib import Path
 from .chat import (
     MAX_MESSAGE_BYTES,
     build_messages,
-    clarification_question,
+    recall_query,
     recent_history,
-    references_past,
-    search_query,
     select_memory,
+    unresolved_topic,
 )
 from .evaluation import run_evaluation
 from .memory import MemoryStore
@@ -80,13 +79,14 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
             )
             continue
         recent = recent_history(history)
-        clarification = clarification_question(recent, current)
         matches = []
-        if args.memory == "semantic" and references_past(current):
+        query = recall_query(recent, current) if args.memory == "semantic" else None
+        if query is not None and (store is not None or args.db.exists()):
             if store is None:
                 store = MemoryStore(args.db)
-            matches = store.search(ollama, search_query(recent, current))
+            matches = store.search(ollama, query)
         memory = select_memory(matches, args.min_score, args.min_gap)
+        clarification = unresolved_topic(recent, current) if memory is None else None
         if args.show_memory:
             preview = ", ".join(
                 f"{match.memory.id}={match.score:.3f}" for match in matches[:3]
