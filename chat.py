@@ -22,7 +22,9 @@ def search_query(history: list[Message], current: str) -> str:
     return "\n".join([*previous[-1:], current])
 
 
-def select_memory(matches: list[Match], min_score: float, min_gap: float) -> Memory | None:
+def select_memory(
+    matches: list[Match], min_score: float, min_gap: float
+) -> Memory | None:
     if not matches or matches[0].score < min_score:
         return None
     if len(matches) > 1 and matches[0].score - matches[1].score <= min_gap:

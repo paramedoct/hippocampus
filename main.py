@@ -29,7 +29,9 @@ def add_search_options(parser: argparse.ArgumentParser) -> None:
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run local long-term memory experiments")
+    parser = argparse.ArgumentParser(
+        description="Run local long-term memory experiments"
+    )
     parser.add_argument(
         "--url", default=os.getenv("OLLAMA_HOST") or "http://127.0.0.1:11434"
     )
@@ -47,7 +49,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     add_search_options(chat)
     chat.add_argument("--show-memory", action="store_true")
     evaluate = commands.add_parser(
-        "evaluate", help="Compare memory conditions on the included Korean cases (JSONL)"
+        "evaluate",
+        help="Compare memory conditions on the included Korean cases (JSONL)",
     )
     add_search_options(evaluate)
     evaluate.add_argument(
@@ -70,7 +73,8 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
             continue
         if len(current.encode()) > MAX_MESSAGE_BYTES:
             print(
-                f"Use up to {MAX_MESSAGE_BYTES} UTF-8 bytes per message", file=sys.stderr
+                f"Use up to {MAX_MESSAGE_BYTES} UTF-8 bytes per message",
+                file=sys.stderr,
             )
             continue
         recent = recent_history(history)

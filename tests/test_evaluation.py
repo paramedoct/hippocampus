@@ -31,7 +31,7 @@ class EvaluationTest(unittest.TestCase):
 
         def respond(request: Request, *, timeout: float) -> io.BytesIO:
             body = request.data
-            assert body is not None
+            assert isinstance(body, bytes)
             payload = json.loads(body)
             if request.full_url.endswith("/api/embed"):
                 key = payload["input"].splitlines()[-1].split(" | ", 1)[-1]

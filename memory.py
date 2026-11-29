@@ -48,7 +48,9 @@ class MemoryStore:
         self, ollama: Ollama, speaker: str, spoken_at: str, text: str
     ) -> Memory:
         if not text.strip() or len(text.encode()) > MAX_MEMORY_BYTES:
-            raise ValueError(f"Memory text must have 1 to {MAX_MEMORY_BYTES} UTF-8 bytes")
+            raise ValueError(
+                f"Memory text must have 1 to {MAX_MEMORY_BYTES} UTF-8 bytes"
+            )
         document = text
         if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
             document = f"title: none | text: {text}"

@@ -18,7 +18,7 @@ class ChatTest(unittest.TestCase):
 
         def respond(request: Request, *, timeout: float) -> io.BytesIO:
             body = request.data
-            assert body is not None
+            assert isinstance(body, bytes)
             payload = json.loads(body)
             requests.append((request.full_url, payload))
             if request.full_url.endswith("/api/embed"):
@@ -46,7 +46,9 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(
             requests[0][1]["input"], "title: none | text: I have an interview tomorrow."
         )
-        self.assertEqual(requests[1][1]["input"], "task: search result | query: I got back.")
+        self.assertEqual(
+            requests[1][1]["input"], "task: search result | query: I got back."
+        )
         self.assertEqual(requests[2][1]["model"], "lfm3:1.7b")
         self.assertIs(requests[2][1]["think"], False)
         self.assertIn("I have an interview tomorrow.", str(requests[2][1]["messages"]))
@@ -58,6 +60,4 @@ class ChatTest(unittest.TestCase):
         b = Memory(2, "user", "2026-01-01T00:00:00+00:00", "Presentation")
         self.assertIsNone(select_memory([Match(a, 0.4)], 0.55, 0.04))
         self.assertIsNone(select_memory([Match(a, 0.8), Match(b, 0.79)], 0.55, 0.04))
-        self.assertEqual(
-            select_memory([Match(a, 0.8), Match(b, 0.6)], 0.55, 0.04), a
-        )
+        self.assertEqual(select_memory([Match(a, 0.8), Match(b, 0.6)], 0.55, 0.04), a)
