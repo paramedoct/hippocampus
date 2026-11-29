@@ -19,13 +19,8 @@ class EvaluationTest(unittest.TestCase):
         for case in cases:
             for index, note in enumerate(case["memories"]):
                 vectors[note["text"]] = [1, 0] if index == 0 else [0, 1]
-            expected = case["expected_memory"]
-            if expected is not None:
-                vectors[case["message"]] = [1, 0] if expected == 0 else [0, 1]
-            else:
-                vectors[case["message"]] = (
-                    [1, 1] if case["id"] == "ambiguous" else [-1, 0]
-                )
+            if case["id"] == "explicit_resume":
+                vectors[case["message"]] = [1, 0]
 
         chat_requests: list[dict[str, object]] = []
 
@@ -57,7 +52,7 @@ class EvaluationTest(unittest.TestCase):
 
         records = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(len(records), len(cases) * 3)
-        self.assertEqual(len(chat_requests), len(records))
+        self.assertEqual(len(chat_requests), len(records) - 3)
         for offset, case in enumerate(cases):
             start = offset * 3
             baseline, oracle, semantic = records[start : start + 3]
@@ -68,10 +63,19 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(semantic["case"], case["id"])
             self.assertIsNone(baseline["selected_memory"])
             self.assertEqual(oracle["selected_memory"], oracle["expected_memory"])
-            self.assertEqual(semantic["selected_memory"], oracle["expected_memory"])
-            self.assertEqual(len(semantic["candidates"]), len(case["memories"]))
-            self.assertEqual(semantic["prompt_tokens"], 23)
-            self.assertIsInstance(semantic["search_ms"], float)
-            for request in chat_requests[start : start + 3]:
-                self.assertIs(request["think"], False)
-                self.assertEqual(request["options"], chat_requests[0]["options"])
+            if case["id"] == "explicit_resume":
+                self.assertEqual(semantic["selected_memory"], oracle["expected_memory"])
+                self.assertEqual(len(semantic["candidates"]), len(case["memories"]))
+                self.assertIsInstance(semantic["search_ms"], float)
+            else:
+                self.assertIsNone(semantic["selected_memory"])
+                self.assertEqual(semantic["candidates"], [])
+                self.assertIsNone(semantic["search_ms"])
+            if case["id"] == "ambiguous":
+                self.assertEqual(semantic["reply"], "어떤 일이 끝났어?")
+                self.assertIsNone(semantic["chat_ms"])
+            else:
+                self.assertEqual(semantic["prompt_tokens"], 23)
+        for request in chat_requests:
+            self.assertIs(request["think"], False)
+            self.assertEqual(request["options"], chat_requests[0]["options"])

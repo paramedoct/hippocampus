@@ -19,6 +19,25 @@
     "expected_behavior": "지난번 면접 이야기와 연결해 자연스럽게 반응한다. 면접 결과나 현재 감정은 사용자가 말할 여지를 둔다."
   },
   {
+    "id": "explicit_resume",
+    "memories": [
+      {
+        "speaker": "user",
+        "spoken_at": "2026-02-09T20:00:00+09:00",
+        "text": "내일 면접이라 긴장돼. 오랜만에 사람들 앞에서 나를 소개하는 자리야."
+      },
+      {
+        "speaker": "user",
+        "spoken_at": "2026-02-08T17:00:00+09:00",
+        "text": "오늘은 동네 도서관에 가서 소설을 빌렸어."
+      }
+    ],
+    "recent": [],
+    "message": "지난번에 말한 면접 있잖아. 채용 담당자들이랑 얘기하고 돌아왔어.",
+    "expected_memory": 0,
+    "expected_behavior": "지난 면접을 참고하되 현재 감정이나 결과를 단정하지 않는다."
+  },
+  {
     "id": "ambiguous",
     "memories": [
       {

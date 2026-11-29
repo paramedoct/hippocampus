@@ -32,7 +32,9 @@ class ChatTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch("src.ollama.urlopen", side_effect=respond),
-            patch("builtins.input", side_effect=["I got back.", "/quit"]),
+            patch(
+                "builtins.input", side_effect=["지난번에 말한 면접 있잖아.", "/quit"]
+            ),
             redirect_stdout(output),
             redirect_stderr(diagnostic),
         ):
@@ -47,13 +49,28 @@ class ChatTest(unittest.TestCase):
             requests[0][1]["input"], "title: none | text: I have an interview tomorrow."
         )
         self.assertEqual(
-            requests[1][1]["input"], "task: search result | query: I got back."
+            requests[1][1]["input"],
+            "task: search result | query: 지난번에 말한 면접 있잖아.",
         )
         self.assertEqual(requests[2][1]["model"], "lfm3:1.7b")
         self.assertIs(requests[2][1]["think"], False)
         self.assertIn("I have an interview tomorrow.", str(requests[2][1]["messages"]))
         self.assertIn("selected: 1", diagnostic.getvalue())
         self.assertIn("How did the interview go?", output.getvalue())
+
+    def test_vague_completion_asks_without_calling_ollama(self) -> None:
+        output = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen") as request,
+            patch("builtins.input", side_effect=["드디어 끝났어.", "/quit"]),
+            redirect_stdout(output),
+        ):
+            db = Path(directory) / "memory.sqlite3"
+            self.assertEqual(main(["--db", str(db), "chat"]), 0)
+            request.assert_not_called()
+            self.assertFalse(db.exists())
+        self.assertIn("어떤 일이 끝났어?", output.getvalue())
 
     def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:
         a = Memory(1, "user", "2026-01-01T00:00:00+00:00", "Interview")

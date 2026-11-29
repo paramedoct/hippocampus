@@ -7,9 +7,16 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TypedDict, cast
 
-from .chat import build_messages, recent_history, search_query, select_memory
+from .chat import (
+    build_messages,
+    clarification_question,
+    recent_history,
+    references_past,
+    search_query,
+    select_memory,
+)
 from .memory import Match, Memory, MemoryStore
-from .ollama import Message, Ollama
+from .ollama import Message, Ollama, Reply
 
 
 class Utterance(TypedDict):
@@ -39,20 +46,27 @@ def evaluate_case(
     gold = memories[expected] if expected is not None else None
     recent = recent_history(case["recent"])
     current = case["message"]
+    clarification = clarification_question(recent, current)
 
     for condition in ("none", "oracle", "semantic"):
         selected: Memory | None = gold if condition == "oracle" else None
         matches: list[Match] = []
         search_ms: float | None = None
-        if condition == "semantic":
+        if condition == "semantic" and references_past(current):
             started = perf_counter()
             matches = store.search(ollama, search_query(recent, current))
             selected = select_memory(matches, min_score, min_gap)
             search_ms = (perf_counter() - started) * 1000
 
         started = perf_counter()
-        reply = ollama.chat(build_messages(recent, current, selected), temperature=0)
-        chat_ms = (perf_counter() - started) * 1000
+        if clarification:
+            reply = Reply(clarification, None)
+            chat_ms = None
+        else:
+            reply = ollama.chat(
+                build_messages(recent, current, selected), temperature=0
+            )
+            chat_ms = (perf_counter() - started) * 1000
         print(
             json.dumps(
                 {

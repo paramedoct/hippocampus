@@ -10,7 +10,9 @@ from pathlib import Path
 from .chat import (
     MAX_MESSAGE_BYTES,
     build_messages,
+    clarification_question,
     recent_history,
+    references_past,
     search_query,
     select_memory,
 )
@@ -60,7 +62,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
-    store = MemoryStore(args.db) if args.memory == "semantic" else None
+    store: MemoryStore | None = None
     history: list[Message] = []
     while True:
         try:
@@ -78,7 +80,12 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
             )
             continue
         recent = recent_history(history)
-        matches = store.search(ollama, search_query(recent, current)) if store else []
+        clarification = clarification_question(recent, current)
+        matches = []
+        if args.memory == "semantic" and references_past(current):
+            if store is None:
+                store = MemoryStore(args.db)
+            matches = store.search(ollama, search_query(recent, current))
         memory = select_memory(matches, args.min_score, args.min_gap)
         if args.show_memory:
             preview = ", ".join(
@@ -89,12 +96,17 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
                 f"Memory candidates: {preview or 'none'}; selected: {selected}",
                 file=sys.stderr,
             )
-        reply = ollama.chat(build_messages(recent, current, memory), temperature=0.7)
-        print(f"Assistant: {reply.text}")
+        reply = (
+            clarification
+            or ollama.chat(
+                build_messages(recent, current, memory), temperature=0.7
+            ).text
+        )
+        print(f"Assistant: {reply}")
         history = [
             *recent,
             {"role": "user", "content": current},
-            {"role": "assistant", "content": reply.text},
+            {"role": "assistant", "content": reply},
         ]
 
 
