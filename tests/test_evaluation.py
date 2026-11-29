@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from main import main
 from evaluation import Case
+from main import main
 
 
 class EvaluationTest(unittest.TestCase):
@@ -73,4 +73,5 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(semantic["prompt_tokens"], 23)
             self.assertIsInstance(semantic["search_ms"], float)
             for request in chat_requests[start : start + 3]:
+                self.assertIs(request["think"], False)
                 self.assertEqual(request["options"], chat_requests[0]["options"])

@@ -79,6 +79,7 @@ class Ollama:
                 "model": self.chat_model,
                 "messages": messages,
                 "stream": False,
+                "think": False,
                 "options": {
                     "num_ctx": 4096,
                     "num_predict": 256,

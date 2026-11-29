@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from main import main
 from chat import select_memory
+from main import main
 from memory import Match, Memory
 
 
@@ -48,6 +48,7 @@ class ChatTest(unittest.TestCase):
         )
         self.assertEqual(requests[1][1]["input"], "task: search result | query: I got back.")
         self.assertEqual(requests[2][1]["model"], "lfm3:1.7b")
+        self.assertIs(requests[2][1]["think"], False)
         self.assertIn("I have an interview tomorrow.", str(requests[2][1]["messages"]))
         self.assertIn("selected: 1", diagnostic.getvalue())
         self.assertIn("How did the interview go?", output.getvalue())
