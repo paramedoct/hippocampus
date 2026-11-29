@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .chat import (
     MAX_MESSAGE_BYTES,
+    RECENT_TURNS,
     build_messages,
     recall_query,
     recent_history,
@@ -17,7 +18,7 @@ from .chat import (
 )
 from .evaluation import run_evaluation
 from .memory import MemoryStore
-from .ollama import Message, Ollama, OllamaError
+from .ollama import Ollama, OllamaError
 
 
 def add_search_options(parser: argparse.ArgumentParser) -> None:
@@ -46,7 +47,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     remember.add_argument("--speaker", choices=("user", "assistant"), default="user")
     remember.add_argument("--at", help="ISO 8601 timestamp with offset (default: now)")
     chat = commands.add_parser("chat", help="Start a new interactive session")
-    chat.add_argument("--memory", choices=("none", "semantic"), default="semantic")
+    chat.add_argument(
+        "--memory",
+        choices=("none", "semantic"),
+        default="semantic",
+        help="Save and resume chats locally, or use none for a temporary conversation",
+    )
     add_search_options(chat)
     chat.add_argument("--show-memory", action="store_true")
     evaluate = commands.add_parser(
@@ -61,8 +67,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
-    store: MemoryStore | None = None
-    history: list[Message] = []
+    store = MemoryStore(args.db) if args.memory == "semantic" else None
+    history = store.load_recent_messages(RECENT_TURNS) if store else []
     while True:
         try:
             current = input("You: ").strip()
@@ -80,11 +86,12 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
             continue
         recent = recent_history(history)
         matches = []
-        query = recall_query(recent, current) if args.memory == "semantic" else None
-        if query is not None and (store is not None or args.db.exists()):
-            if store is None:
-                store = MemoryStore(args.db)
-            matches = store.search(ollama, query)
+        query = recall_query(recent, current) if store else None
+        if store is not None and query is not None:
+            try:
+                matches = store.search(ollama, query)
+            except OllamaError as error:
+                print(f"Memory search unavailable: {error}", file=sys.stderr)
         memory = select_memory(matches, args.min_score, args.min_gap)
         clarification = unresolved_topic(recent, current) if memory is None else None
         if args.show_memory:
@@ -102,7 +109,16 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
                 build_messages(recent, current, memory), temperature=0.7
             ).text
         )
-        print(f"Assistant: {reply}")
+        if store is not None:
+            store.save_turn(current, reply)
+        print(f"Assistant: {reply}", flush=True)
+        if store is not None and unresolved_topic([], current) is None:
+            try:
+                store.remember(
+                    ollama, "user", datetime.now(timezone.utc).isoformat(), current
+                )
+            except OllamaError as error:
+                print(f"Could not index the saved message: {error}", file=sys.stderr)
         history = [
             *recent,
             {"role": "user", "content": current},

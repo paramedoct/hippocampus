@@ -67,8 +67,50 @@ class ChatTest(unittest.TestCase):
             db = Path(directory) / "memory.sqlite3"
             self.assertEqual(main(["--db", str(db), "chat"]), 0)
             request.assert_not_called()
-            self.assertFalse(db.exists())
+            self.assertTrue(db.exists())
         self.assertIn("어떤 일이 끝났어?", output.getvalue())
+
+    def test_chat_resumes_saved_turn_without_remember_command(self) -> None:
+        chats: list[list[dict[str, str]]] = []
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            body = request.data
+            assert isinstance(body, bytes)
+            payload = json.loads(body)
+            if request.full_url.endswith("/api/embed"):
+                response: dict[str, object] = {"embeddings": [[1, 0]]}
+            else:
+                chats.append(payload["messages"])
+                response = {"message": {"content": "면접 이야기구나."}}
+            return io.BytesIO(json.dumps(response).encode())
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen", side_effect=respond),
+            patch(
+                "builtins.input",
+                side_effect=[
+                    "내일 면접이라 긴장돼.",
+                    "/quit",
+                    "오늘 보고 왔어.",
+                    "/quit",
+                ],
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            args = ["--db", str(Path(directory) / "memory.sqlite3"), "chat"]
+            self.assertEqual(main(args), 0)
+            self.assertEqual(main(args), 0)
+
+        self.assertEqual(len(chats), 2)
+        self.assertEqual(
+            chats[1][:2],
+            [
+                {"role": "user", "content": "내일 면접이라 긴장돼."},
+                {"role": "assistant", "content": "면접 이야기구나."},
+            ],
+        )
+        self.assertIn("오늘 보고 왔어.", chats[1][-1]["content"])
 
     def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:
         a = Memory(1, "user", "2026-01-01T00:00:00+00:00", "Interview")

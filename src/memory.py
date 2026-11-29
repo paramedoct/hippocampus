@@ -7,7 +7,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from .ollama import Ollama
+from .ollama import Message, Ollama
 
 MAX_MEMORY_BYTES = 1000
 
@@ -42,6 +42,41 @@ class MemoryStore:
                     embedding TEXT NOT NULL
                 )
                 """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conversation_turns (
+                    id INTEGER PRIMARY KEY,
+                    user_text TEXT NOT NULL,
+                    assistant_text TEXT NOT NULL
+                )
+                """
+            )
+
+    def load_recent_messages(self, turn_limit: int) -> list[Message]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            rows = connection.execute(
+                """
+                SELECT user_text, assistant_text FROM conversation_turns
+                ORDER BY id DESC LIMIT ?
+                """,
+                (turn_limit,),
+            ).fetchall()
+        messages: list[Message] = []
+        for user_text, assistant_text in reversed(rows):
+            messages.extend(
+                [
+                    {"role": "user", "content": user_text},
+                    {"role": "assistant", "content": assistant_text},
+                ]
+            )
+        return messages
+
+    def save_turn(self, user_text: str, assistant_text: str) -> None:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute(
+                "INSERT INTO conversation_turns (user_text, assistant_text) VALUES (?, ?)",
+                (user_text, assistant_text),
             )
 
     def remember(

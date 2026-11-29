@@ -8,6 +8,7 @@ from .memory import Match, Memory
 from .ollama import Message
 
 MAX_MESSAGE_BYTES = 1000
+RECENT_TURNS = 3
 PAST_REFERENCE = re.compile(
     r"(?:지난번(?:에)?|저번(?:에)?|그때|예전(?:에)?|전에)\s*"
     r"(?:말(?:했|한|하던)|얘기(?:했|한|하던)|이야기(?:했|한|하던)|기억나)"
@@ -40,8 +41,8 @@ def recall_query(history: list[Message], current: str) -> str | None:
 
 
 def recent_history(history: list[Message]) -> list[Message]:
-    recent = history[-6:]
-    while recent and sum(len(message["content"].encode()) for message in recent) > 1500:
+    recent = history[-2 * RECENT_TURNS :]
+    while len(recent) > 2 and sum(len(m["content"].encode()) for m in recent) > 1500:
         recent = recent[2:]
     return recent
 
