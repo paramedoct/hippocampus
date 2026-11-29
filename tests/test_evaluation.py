@@ -7,13 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from hippocampus.__main__ import main
-from hippocampus.evaluation import Case
+from main import main
+from evaluation import Case
 
 
 class EvaluationTest(unittest.TestCase):
     def test_all_conditions_use_the_same_generation_settings(self) -> None:
-        fixture = Path(__file__).parents[1] / "hippocampus" / "cases.json"
+        fixture = Path(__file__).parents[1] / "cases.json"
         cases: list[Case] = json.loads(fixture.read_text(encoding="utf-8"))
         vectors: dict[str, list[int]] = {}
         for case in cases:
@@ -48,7 +48,7 @@ class EvaluationTest(unittest.TestCase):
         output = io.StringIO()
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("hippocampus.ollama.urlopen", side_effect=respond),
+            patch("ollama.urlopen", side_effect=respond),
             redirect_stdout(output),
         ):
             db = Path(directory) / "personal.sqlite3"

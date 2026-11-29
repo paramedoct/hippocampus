@@ -7,9 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from hippocampus.__main__ import main
-from hippocampus.chat import select_memory
-from hippocampus.memory import Match, Memory
+from main import main
+from chat import select_memory
+from memory import Match, Memory
 
 
 class ChatTest(unittest.TestCase):
@@ -31,7 +31,7 @@ class ChatTest(unittest.TestCase):
         diagnostic = io.StringIO()
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("hippocampus.ollama.urlopen", side_effect=respond),
+            patch("ollama.urlopen", side_effect=respond),
             patch("builtins.input", side_effect=["I got back.", "/quit"]),
             redirect_stdout(output),
             redirect_stderr(diagnostic),

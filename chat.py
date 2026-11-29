@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
-from .memory import Match, Memory
-from .ollama import Message
+from memory import Match, Memory
+from ollama import Message
 
 MAX_MESSAGE_BYTES = 1000
 

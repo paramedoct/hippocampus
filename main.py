@@ -7,16 +7,16 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .chat import (
+from chat import (
     MAX_MESSAGE_BYTES,
     build_messages,
     recent_history,
     search_query,
     select_memory,
 )
-from .evaluation import run_evaluation
-from .memory import MemoryStore
-from .ollama import Message, Ollama, OllamaError
+from evaluation import run_evaluation
+from memory import MemoryStore
+from ollama import Message, Ollama, OllamaError
 
 
 def add_search_options(parser: argparse.ArgumentParser) -> None:
