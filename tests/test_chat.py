@@ -7,9 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from chat import select_memory
-from main import main
-from memory import Match, Memory
+from src.chat import select_memory
+from src.main import main
+from src.memory import Match, Memory
 
 
 class ChatTest(unittest.TestCase):
@@ -31,7 +31,7 @@ class ChatTest(unittest.TestCase):
         diagnostic = io.StringIO()
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("ollama.urlopen", side_effect=respond),
+            patch("src.ollama.urlopen", side_effect=respond),
             patch("builtins.input", side_effect=["I got back.", "/quit"]),
             redirect_stdout(output),
             redirect_stderr(diagnostic),

@@ -7,9 +7,9 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TypedDict, cast
 
-from chat import build_messages, recent_history, search_query, select_memory
-from memory import Match, Memory, MemoryStore
-from ollama import Message, Ollama
+from .chat import build_messages, recent_history, search_query, select_memory
+from .memory import Match, Memory, MemoryStore
+from .ollama import Message, Ollama
 
 
 class Utterance(TypedDict):

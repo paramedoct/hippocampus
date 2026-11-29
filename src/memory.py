@@ -7,7 +7,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from ollama import Ollama
+from .ollama import Ollama
 
 MAX_MEMORY_BYTES = 1000
 
