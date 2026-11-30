@@ -89,6 +89,8 @@ class MemoryStore:
         document = text
         if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
             document = f"title: none | text: {text}"
+        elif "lfm2.5-embedding-350m" in ollama.embedding_model.casefold():
+            document = f"document: {text}"
         embedding = ollama.embed(document)
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
@@ -122,6 +124,8 @@ class MemoryStore:
             return []
         if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
             query = f"task: search result | query: {query}"
+        elif "lfm2.5-embedding-350m" in ollama.embedding_model.casefold():
+            query = f"query: {query}"
         vector = ollama.embed(query)
         matches = []
         for memory_id, speaker, spoken_at, text, embedding in rows:

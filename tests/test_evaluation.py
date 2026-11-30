@@ -32,7 +32,7 @@ class EvaluationTest(unittest.TestCase):
             payload = json.loads(body)
             if request.full_url.endswith("/api/embed"):
                 key = payload["input"].splitlines()[-1].split(" | ", 1)[-1]
-                key = key.removeprefix("text: ").removeprefix("query: ")
+                key = key.removeprefix("document: ").removeprefix("query: ")
                 response: dict[str, object] = {"embeddings": [vectors[key]]}
             else:
                 chat_requests.append(payload)

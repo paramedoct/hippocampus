@@ -44,11 +44,11 @@ class ChatTest(unittest.TestCase):
 
         self.assertEqual(len(requests), 3)
         self.assertEqual(
-            requests[0][1]["input"], "title: none | text: I have an interview tomorrow."
+            requests[0][1]["input"], "document: I have an interview tomorrow."
         )
         self.assertEqual(
             requests[1][1]["input"],
-            "task: search result | query: 오늘 보고 왔어.",
+            "query: 오늘 보고 왔어.",
         )
         self.assertEqual(requests[2][1]["model"], "lfm3:1.7b")
         self.assertIs(requests[2][1]["think"], False)

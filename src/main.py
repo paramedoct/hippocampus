@@ -38,7 +38,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--url", default=os.getenv("OLLAMA_HOST") or "http://127.0.0.1:11434"
     )
     parser.add_argument("--chat-model", default="lfm3:1.7b")
-    parser.add_argument("--embedding-model", default="embeddinggemma:300m-qat-q4_0")
+    parser.add_argument(
+        "--embedding-model", default="hf.co/LiquidAI/LFM2.5-Embedding-350M-GGUF:Q8_0"
+    )
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--db", type=Path, default=Path(".hippocampus/memory.sqlite3"))
     commands = parser.add_subparsers(dest="command", required=True)
