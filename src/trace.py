@@ -6,7 +6,35 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+from typing import TextIO
 from uuid import uuid4
+
+EVENT_COLORS = {
+    "context": "94",
+    "memory": "33",
+    "tool": "35",
+    "model": "36",
+    "background": "32",
+    "status": "39",
+    "error": "31",
+}
+
+
+def terminal_style(text: str, style: str, stream: TextIO) -> str:
+    if not stream.isatty() or "NO_COLOR" in os.environ or os.getenv("TERM") == "dumb":
+        return text
+    return f"\x1b[{style}m{text}\x1b[0m"
+
+
+def event_category(event: str, scope: str) -> str:
+    if event.endswith((".error", ".postponed")):
+        return "error"
+    if scope == "background" or event.startswith("episode."):
+        return "background"
+    family = event.split(".", maxsplit=1)[0]
+    if family == "ollama":
+        return "model"
+    return family if family in EVENT_COLORS else "status"
 
 
 class Trace:
@@ -19,6 +47,11 @@ class Trace:
         if path is not None:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             os.close(fd)
+
+    def answer(self, reply: str) -> None:
+        with self.lock:
+            label = terminal_style("Assistant:", "1;7", sys.stdout)
+            print(f"\n{label} {reply}\n", flush=True)
 
     def emit(
         self,
@@ -42,18 +75,27 @@ class Trace:
         with self.lock:
             if self.terminal:
                 label = f"turn {turn}" if turn is not None else scope
+                category = event_category(event, scope)
+                badge = terminal_style(
+                    f"[{category.upper()}]", f"1;{EVENT_COLORS[category]}", sys.stderr
+                )
                 summary = " ".join(
                     f"{key}={json.dumps(value, ensure_ascii=False)}"
                     for key, value in fields.items()
                 )
                 print(
-                    f"[debug {label}] {event} {summary}".rstrip(),
+                    f"[debug {label}] {badge} {event} {summary}".rstrip(),
                     file=sys.stderr,
                     flush=True,
                 )
                 if self.context and detail is not None:
                     print(
-                        json.dumps(detail, ensure_ascii=False, indent=2),
+                        "\n".join(
+                            f"    | {line}"
+                            for line in json.dumps(
+                                detail, ensure_ascii=False, indent=2
+                            ).splitlines()
+                        ),
                         file=sys.stderr,
                         flush=True,
                     )

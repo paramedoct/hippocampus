@@ -189,7 +189,10 @@ def chat_loop(
                 {"role": "user", "content": current},
                 {"role": "assistant", "content": reply},
             ]
-        print(f"Assistant: {reply}", flush=True)
+        if ollama.trace is not None and ollama.trace.terminal:
+            ollama.trace.answer(reply)
+        else:
+            print(f"Assistant: {reply}", flush=True)
         client.debug(
             "turn.finished",
             elapsed_ms=round((perf_counter() - started) * 1000, 1),

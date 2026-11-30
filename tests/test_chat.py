@@ -12,6 +12,7 @@ from src.main import main
 from src.memory import Match, Memory, MemoryStore
 from src.ollama import Ollama
 from src.recall import respond_with_memory
+from src.trace import Trace
 
 
 def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, object]:
@@ -141,12 +142,45 @@ class ChatTest(unittest.TestCase):
                     )
                     self.assertEqual(events["turn.finished"]["turn"], 1)
                     self.assertIn("[debug turn 1]", stderr.getvalue())
+                    self.assertIn("[CONTEXT] context.selected", stderr.getvalue())
+                    self.assertIn("[MODEL] ollama.response", stderr.getvalue())
+                    self.assertNotIn("\x1b[", output)
                     self.assertEqual(raw_input in output, raw)
                     self.assertEqual(raw_input in stderr.getvalue(), raw)
                     if raw:
                         self.assertEqual(
                             events["ollama.request"]["context"]["request"], payloads[-1]
                         )
+
+    def test_terminal_trace_distinguishes_reply_and_categories(self) -> None:
+        for no_color in (False, True):
+            with self.subTest(no_color=no_color):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                environment = {"TERM": "xterm"}
+                if no_color:
+                    environment["NO_COLOR"] = "1"
+                with (
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                    patch.object(stdout, "isatty", return_value=True),
+                    patch.object(stderr, "isatty", return_value=True),
+                    patch.dict("os.environ", environment, clear=True),
+                ):
+                    trace = Trace(terminal=True, path=None, context=False)
+                    trace.emit("memory.search", turn=1)
+                    trace.emit("tool.requested", turn=1)
+                    trace.emit("episode.started", scope="background")
+                    trace.answer("Hello.")
+                self.assertIn("[MEMORY]", stderr.getvalue())
+                self.assertIn("[TOOL]", stderr.getvalue())
+                self.assertIn("[BACKGROUND]", stderr.getvalue())
+                if no_color:
+                    self.assertEqual(stdout.getvalue(), "\nAssistant: Hello.\n\n")
+                    self.assertNotIn("\x1b[", stderr.getvalue())
+                else:
+                    self.assertIn("\x1b[1;33m[MEMORY]", stderr.getvalue())
+                    self.assertIn("\x1b[1;35m[TOOL]", stderr.getvalue())
+                    self.assertIn("\x1b[1;7mAssistant:", stdout.getvalue())
 
     def test_chat_resumes_saved_turn_without_remember_command(self) -> None:
         chats: list[list[dict[str, str]]] = []
