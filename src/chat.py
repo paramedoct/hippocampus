@@ -71,11 +71,21 @@ def search_query(history: list[Message], current: str) -> str:
 def select_memory(
     matches: list[Match], min_score: float, min_gap: float
 ) -> Memory | None:
-    if not matches or matches[0].score < min_score:
-        return None
+    return (
+        matches[0].memory
+        if memory_decision(matches, min_score, min_gap) == "selected"
+        else None
+    )
+
+
+def memory_decision(matches: list[Match], min_score: float, min_gap: float) -> str:
+    if not matches:
+        return "no_candidates"
+    if matches[0].score < min_score:
+        return "below_min_score"
     if len(matches) > 1 and matches[0].score - matches[1].score <= min_gap:
-        return None
-    return matches[0].memory
+        return "ambiguous_scores"
+    return "selected"
 
 
 def build_messages(

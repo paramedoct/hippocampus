@@ -102,7 +102,13 @@ def choose_episode(
     try:
         proposal = json.loads(reply.text)
     except ValueError:
+        ollama.debug("episode.proposal", action="invalid_json")
         return None, "", None
+    action = proposal.get("action") if isinstance(proposal, dict) else None
+    ollama.debug(
+        "episode.proposal",
+        action=action if action in ("add", "update", "skip") else "invalid_action",
+    )
     if not isinstance(proposal, dict) or proposal.get("action") not in (
         "add",
         "update",
@@ -164,6 +170,9 @@ class MemoryWorker:
                 if not batch or not self.idle.is_set():
                     continue
                 started = perf_counter()
+                self.ollama.debug(
+                    "episode.started", batch_turn_ids=[turn.id for turn in batch]
+                )
                 source, excerpt, previous = choose_episode(
                     self.ollama, batch, self.store.recent_episodes()
                 )
@@ -174,7 +183,7 @@ class MemoryWorker:
                     self.ollama, cursor, batch[-1].id, source, excerpt, previous
                 )
                 self.wake.set()
-                if finished and self.show_memory:
+                if finished:
                     action = (
                         "skipped"
                         if source is None
@@ -182,11 +191,21 @@ class MemoryWorker:
                         if previous
                         else "saved"
                     )
-                    print(
-                        f"Memory review: {action} ({perf_counter() - started:.2f}s)",
-                        file=sys.stderr,
+                    elapsed = perf_counter() - started
+                    self.ollama.debug(
+                        "episode.finished",
+                        action=action,
+                        source_turn=source.id if source else None,
+                        updated_memory=previous.id if previous else None,
+                        elapsed_ms=round(elapsed * 1000, 1),
+                        detail={"excerpt": excerpt} if source else None,
                     )
+                    if self.show_memory:
+                        print(
+                            f"Memory review: {action} ({elapsed:.2f}s)", file=sys.stderr
+                        )
             except (OllamaError, OSError, sqlite3.Error) as error:
+                self.ollama.debug("episode.postponed", error_type=type(error).__name__)
                 print(f"Memory review postponed: {error}", file=sys.stderr)
                 if self.closed.wait(5):
                     return

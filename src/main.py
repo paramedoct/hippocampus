@@ -4,8 +4,10 @@ import argparse
 import os
 import sqlite3
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 
 from .chat import (
     MAX_MESSAGE_BYTES,
@@ -19,6 +21,7 @@ from .evaluation import run_evaluation
 from .memory import MemoryStore
 from .ollama import Ollama, OllamaError
 from .recall import respond_with_memory
+from .trace import Trace
 
 
 def add_search_options(parser: argparse.ArgumentParser) -> None:
@@ -57,6 +60,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     add_search_options(chat)
     chat.add_argument("--show-memory", action="store_true")
+    chat.add_argument(
+        "--debug", action="store_true", help="Show turn diagnostics alongside replies"
+    )
+    chat.add_argument(
+        "--debug-context",
+        action="store_true",
+        help="Include raw conversation and model requests in diagnostics",
+    )
+    chat.add_argument(
+        "--trace-file", type=Path, help="Append diagnostic events to a JSONL file"
+    )
     evaluate = commands.add_parser(
         "evaluate",
         help="Compare memory conditions on the included English cases (JSONL)",
@@ -69,15 +83,41 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
+    if args.debug or args.debug_context or args.trace_file is not None:
+        ollama = replace(
+            ollama,
+            trace=Trace(
+                terminal=args.debug or args.debug_context,
+                path=args.trace_file,
+                context=args.debug_context,
+            ),
+        )
     store = MemoryStore(args.db) if args.memory == "semantic" else None
+    ollama.debug(
+        "session.start",
+        memory=args.memory,
+        chat_model=ollama.chat_model,
+        embedding_model=ollama.embedding_model,
+        min_score=args.min_score,
+        min_gap=args.min_gap,
+    )
+    if store is not None and ollama.trace is not None:
+        ollama.debug("memory.inventory", records=store.memory_inventory())
     worker = (
-        MemoryWorker(store, ollama, show_memory=args.show_memory) if store else None
+        MemoryWorker(
+            store,
+            replace(ollama, trace_scope="background"),
+            show_memory=args.show_memory,
+        )
+        if store
+        else None
     )
     try:
         chat_loop(args, ollama, store, worker)
     finally:
         if worker is not None:
             worker.close()
+        ollama.debug("session.end")
 
 
 def chat_loop(
@@ -87,6 +127,8 @@ def chat_loop(
     worker: MemoryWorker | None,
 ) -> None:
     history = store.load_recent_messages(RECENT_TURNS) if store else []
+    ollama.debug("context.restored", messages=len(history), detail={"history": history})
+    turn = 0
     while True:
         if worker is not None:
             worker.resume()
@@ -107,9 +149,21 @@ def chat_loop(
             )
             continue
         recent = recent_history(history)
+        turn += 1
+        started = perf_counter()
+        client = (
+            replace(ollama, trace_turn=turn) if ollama.trace is not None else ollama
+        )
+        client.debug(
+            "context.selected",
+            messages=len(recent),
+            dropped_messages=len(history) - len(recent),
+            history_bytes=sum(len(message["content"].encode()) for message in recent),
+            detail={"history": recent, "current": current},
+        )
         if store is not None:
             reply, recalled = respond_with_memory(
-                ollama,
+                client,
                 store,
                 recent,
                 current,
@@ -120,18 +174,29 @@ def chat_loop(
             store.save_turn(current, reply, recalled=recalled)
             history = store.load_recent_messages(RECENT_TURNS)
         else:
-            reply = (
-                unresolved_topic(recent, current)
-                or ollama.chat(
+            client.debug("memory.disabled")
+            recalled = False
+            clarification = unresolved_topic(recent, current)
+            if clarification:
+                client.debug("response.clarification", source="local_rule")
+                reply = clarification
+            else:
+                reply = client.chat(
                     build_messages(recent, current, None), temperature=0.7
                 ).text
-            )
             history = [
                 *recent,
                 {"role": "user", "content": current},
                 {"role": "assistant", "content": reply},
             ]
         print(f"Assistant: {reply}", flush=True)
+        client.debug(
+            "turn.finished",
+            elapsed_ms=round((perf_counter() - started) * 1000, 1),
+            saved=store is not None,
+            eligible_for_next_context=not recalled,
+            detail={"reply": reply},
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

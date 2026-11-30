@@ -114,6 +114,15 @@ class MemoryStore:
                 """
             )
 
+    def memory_inventory(self) -> dict[str, int]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return {
+                kind: count
+                for kind, count in connection.execute(
+                    "SELECT kind, COUNT(*) FROM memories GROUP BY kind"
+                )
+            }
+
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(

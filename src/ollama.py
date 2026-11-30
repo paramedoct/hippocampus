@@ -3,9 +3,16 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from time import perf_counter
 from typing import TypedDict
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from .trace import Trace
+
+
+def duration_ms(value: object) -> float | None:
+    return round(value / 1_000_000, 1) if isinstance(value, (int, float)) else None
 
 
 class Message(TypedDict):
@@ -36,8 +43,66 @@ class Ollama:
     chat_model: str
     embedding_model: str
     timeout: float
+    trace: Trace | None = None
+    trace_scope: str = "chat"
+    trace_turn: int | None = None
+
+    def debug(
+        self, event: str, *, detail: dict[str, object] | None = None, **fields: object
+    ) -> None:
+        if self.trace is not None:
+            self.trace.emit(
+                event,
+                scope=self.trace_scope,
+                turn=self.trace_turn,
+                detail=detail,
+                **fields,
+            )
 
     def _post(self, path: str, payload: dict[str, object]) -> dict[str, object]:
+        if self.trace is None:
+            return self._request(path, payload)
+        messages = payload.get("messages")
+        self.debug(
+            "ollama.request",
+            endpoint=path,
+            model=payload.get("model"),
+            message_count=len(messages) if isinstance(messages, list) else None,
+            tools_enabled=bool(payload.get("tools")),
+            detail={"request": payload},
+        )
+        started = perf_counter()
+        try:
+            data = self._request(path, payload)
+        except OllamaError:
+            self.debug(
+                "ollama.error",
+                endpoint=path,
+                elapsed_ms=round((perf_counter() - started) * 1000, 1),
+            )
+            raise
+        response_message = data.get("message")
+        tool_calls = (
+            response_message.get("tool_calls")
+            if isinstance(response_message, dict)
+            else None
+        )
+        self.debug(
+            "ollama.response",
+            endpoint=path,
+            elapsed_ms=round((perf_counter() - started) * 1000, 1),
+            prompt_tokens=data.get("prompt_eval_count"),
+            output_tokens=data.get("eval_count"),
+            stop_reason=data.get("done_reason"),
+            tool_call_count=len(tool_calls) if isinstance(tool_calls, list) else 0,
+            load_ms=duration_ms(data.get("load_duration")),
+            prefill_ms=duration_ms(data.get("prompt_eval_duration")),
+            decode_ms=duration_ms(data.get("eval_duration")),
+            detail={"message": response_message} if path == "/api/chat" else None,
+        )
+        return data
+
+    def _request(self, path: str, payload: dict[str, object]) -> dict[str, object]:
         request = Request(
             self.url.rstrip("/") + path,
             data=json.dumps(payload, ensure_ascii=False).encode(),

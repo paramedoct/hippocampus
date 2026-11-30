@@ -89,6 +89,65 @@ class ChatTest(unittest.TestCase):
             self.assertFalse(db.exists())
         self.assertIn("어떤 일이 끝났어?", output.getvalue())
 
+    def test_trace_reports_requests_without_recording_text_by_default(self) -> None:
+        raw_input = "A distinctive private test message."
+        payloads: list[dict[str, object]] = []
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            assert isinstance(request.data, bytes)
+            payloads.append(json.loads(request.data))
+            return io.BytesIO(
+                json.dumps(
+                    {
+                        "message": {"content": "Private fixture reply."},
+                        "prompt_eval_count": 20,
+                        "eval_count": 5,
+                        "done_reason": "stop",
+                    }
+                ).encode()
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for raw in (False, True):
+                with self.subTest(raw=raw):
+                    trace = root / f"trace-{raw}.jsonl"
+                    flags = ["--debug-context"] if raw else ["--debug"]
+                    stderr = io.StringIO()
+                    with (
+                        patch("src.ollama.urlopen", side_effect=respond),
+                        patch("builtins.input", side_effect=[raw_input, "/quit"]),
+                        redirect_stdout(io.StringIO()),
+                        redirect_stderr(stderr),
+                    ):
+                        args = [
+                            "--db",
+                            str(root / f"{raw}.sqlite3"),
+                            "chat",
+                            "--trace-file",
+                            str(trace),
+                            *flags,
+                        ]
+                        self.assertEqual(main(args), 0)
+                    output = trace.read_text(encoding="utf-8")
+                    events = {
+                        record["event"]: record
+                        for record in map(json.loads, output.splitlines())
+                    }
+                    self.assertEqual(events["context.selected"]["messages"], 0)
+                    self.assertEqual(events["ollama.response"]["prompt_tokens"], 20)
+                    self.assertEqual(
+                        events["memory.skipped"]["reason"], "no_lookup_requested"
+                    )
+                    self.assertEqual(events["turn.finished"]["turn"], 1)
+                    self.assertIn("[debug turn 1]", stderr.getvalue())
+                    self.assertEqual(raw_input in output, raw)
+                    self.assertEqual(raw_input in stderr.getvalue(), raw)
+                    if raw:
+                        self.assertEqual(
+                            events["ollama.request"]["context"]["request"], payloads[-1]
+                        )
+
     def test_chat_resumes_saved_turn_without_remember_command(self) -> None:
         chats: list[list[dict[str, str]]] = []
 

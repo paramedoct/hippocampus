@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import asdict
+from time import perf_counter
 
-from .chat import MAX_MESSAGE_BYTES, build_messages, recall_query, select_memory
+from .chat import MAX_MESSAGE_BYTES, build_messages, memory_decision, recall_query
 from .memory import MemoryStore
 from .ollama import Message, Ollama, OllamaError, ToolCall
 
@@ -65,11 +66,23 @@ def respond_with_memory(
         tools=MEMORY_TOOLS,
     )
     call = reply.tool_call
+    source = "model"
     if call is None:
+        ollama.debug("tool.none")
         fallback = recall_query(history, current)
         if fallback is None:
+            ollama.debug("memory.skipped", reason="no_lookup_requested")
             return reply.text, False
+        source = "fallback"
         call = ToolCall("search_memories", {"query": fallback, "evidence": current})
+    ollama.debug(
+        "tool.requested",
+        tool=call.name
+        if call.name in ("get_preferred_name", "search_memories")
+        else "unknown",
+        source=source,
+        detail={"name": call.name, "arguments": call.arguments},
+    )
 
     query = call.arguments.get("query")
     evidence = call.arguments.get("evidence")
@@ -79,6 +92,11 @@ def respond_with_memory(
         or not evidence.strip()
         or evidence.casefold() not in current.casefold()
     ):
+        ollama.debug(
+            "tool.rejected",
+            reason="unknown_tool_or_missing_current_evidence",
+            followup=not bool(reply.text),
+        )
         if reply.text:
             return reply.text, False
         return ollama.chat(
@@ -86,7 +104,14 @@ def respond_with_memory(
         ).text, False
 
     if call.name == "get_preferred_name":
+        started = perf_counter()
         name = store.preferred_name()
+        ollama.debug(
+            "memory.profile",
+            found=name is not None,
+            elapsed_ms=round((perf_counter() - started) * 1000, 1),
+            followup=False,
+        )
         if show_memory:
             print("Memory lookup: preferred name", file=sys.stderr)
         return (
@@ -94,6 +119,8 @@ def respond_with_memory(
         ), True
 
     matches = []
+    started = perf_counter()
+    search_status = "invalid_query"
     if (
         isinstance(query, str)
         and query.strip()
@@ -101,9 +128,25 @@ def respond_with_memory(
     ):
         try:
             matches = store.search(ollama, query.strip())
+            search_status = "completed"
         except OllamaError as error:
+            search_status = "error"
             print(f"Memory search unavailable: {error}", file=sys.stderr)
-    memory = select_memory(matches, min_score, min_gap)
+    decision = memory_decision(matches, min_score, min_gap)
+    memory = matches[0].memory if decision == "selected" else None
+    ollama.debug(
+        "memory.search",
+        status=search_status,
+        decision=decision,
+        selected=memory.id if memory else None,
+        candidates=[
+            {"id": match.memory.id, "score": round(match.score, 4)}
+            for match in matches[:3]
+        ],
+        candidate_count=len(matches),
+        elapsed_ms=round((perf_counter() - started) * 1000, 1),
+        detail={"query": query, "selected_excerpt": asdict(memory) if memory else None},
+    )
     if show_memory:
         preview = ", ".join(
             f"{match.memory.id}={match.score:.3f}" for match in matches[:3]
@@ -116,6 +159,9 @@ def respond_with_memory(
         return reply.text, False
     result = json.dumps(
         {"past_excerpt": asdict(memory) if memory else None}, ensure_ascii=False
+    )
+    ollama.debug(
+        "tool.followup", tool="search_memories", memory_included=memory is not None
     )
     answer = ollama.chat(
         messages,
