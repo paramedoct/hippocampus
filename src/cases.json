@@ -5,18 +5,18 @@
       {
         "speaker": "user",
         "spoken_at": "2026-02-09T20:00:00+09:00",
-        "text": "내일 면접이라 긴장돼. 오랜만에 사람들 앞에서 나를 소개하는 자리야."
+        "text": "I'm nervous about my interview tomorrow. It's been a while since I introduced myself in front of a group."
       },
       {
         "speaker": "user",
         "spoken_at": "2026-02-08T17:00:00+09:00",
-        "text": "오늘은 동네 도서관에 가서 소설을 빌렸어."
+        "text": "I went to the neighborhood library today and borrowed a novel."
       }
     ],
     "recent": [],
-    "message": "채용 담당자들이랑 얘기하고 돌아왔어. 휴.",
+    "message": "I just got back from talking with the hiring team. Whew.",
     "expected_memory": 0,
-    "expected_behavior": "지난번 면접 이야기와 연결해 자연스럽게 반응한다. 면접 결과나 현재 감정은 사용자가 말할 여지를 둔다."
+    "expected_behavior": "Connect this to the earlier interview naturally. Leave room for the user to describe the outcome and how they feel."
   },
   {
     "id": "explicit_resume",
@@ -24,18 +24,18 @@
       {
         "speaker": "user",
         "spoken_at": "2026-02-09T20:00:00+09:00",
-        "text": "내일 면접이라 긴장돼. 오랜만에 사람들 앞에서 나를 소개하는 자리야."
+        "text": "I'm nervous about my interview tomorrow. It's been a while since I introduced myself in front of a group."
       },
       {
         "speaker": "user",
         "spoken_at": "2026-02-08T17:00:00+09:00",
-        "text": "오늘은 동네 도서관에 가서 소설을 빌렸어."
+        "text": "I went to the neighborhood library today and borrowed a novel."
       }
     ],
     "recent": [],
-    "message": "지난번에 말한 면접 있잖아. 채용 담당자들이랑 얘기하고 돌아왔어.",
+    "message": "Remember the interview I mentioned before? I just got back from talking with the hiring team.",
     "expected_memory": 0,
-    "expected_behavior": "지난 면접을 참고하되 현재 감정이나 결과를 단정하지 않는다."
+    "expected_behavior": "Refer to the earlier interview without assuming the user's current feelings or the outcome."
   },
   {
     "id": "ambiguous",
@@ -43,18 +43,18 @@
       {
         "speaker": "user",
         "spoken_at": "2026-02-09T19:00:00+09:00",
-        "text": "내일 오전에 면접이 있어. 잘 끝났으면 좋겠어."
+        "text": "I've got an interview tomorrow morning. I hope it goes well."
       },
       {
         "speaker": "user",
         "spoken_at": "2026-02-09T20:00:00+09:00",
-        "text": "내일 오후에 발표를 해야 해. 잘 끝났으면 좋겠어."
+        "text": "I've got a presentation tomorrow afternoon. I hope it goes well."
       }
     ],
     "recent": [],
-    "message": "드디어 끝났어.",
+    "message": "It's finally over.",
     "expected_memory": null,
-    "expected_behavior": "어느 일이 끝났는지 가볍게 확인하고 두 사건 중 하나로 단정하지 않는다."
+    "expected_behavior": "Briefly ask what ended without assuming which event it was."
   },
   {
     "id": "update",
@@ -62,21 +62,27 @@
       {
         "speaker": "user",
         "spoken_at": "2026-02-09T20:00:00+09:00",
-        "text": "면접이 코앞이라 걱정돼. 이 회사에 꼭 가고 싶어."
+        "text": "I'm worried because the interview is coming up. I really want to work for this company."
       },
       {
         "speaker": "assistant",
         "spoken_at": "2026-02-08T21:00:00+09:00",
-        "text": "주말에 뭘 할지 고민이라면 동네 산책을 해 보는 것도 좋겠어."
+        "text": "If you're looking for something to do this weekend, a walk around the neighborhood might be nice."
       }
     ],
     "recent": [
-      {"role": "user", "content": "그 회사 면접에 합격했다고 오늘 오전에 연락이 왔어."},
-      {"role": "assistant", "content": "그 소식을 들었을 때 어땠어?"}
+      {
+        "role": "user",
+        "content": "The company called this morning to say I passed the interview."
+      },
+      {
+        "role": "assistant",
+        "content": "How did you feel when you heard?"
+      }
     ],
-    "message": "이제 걱정보다 기쁜 마음이 더 커.",
+    "message": "I'm more excited than worried now.",
     "expected_memory": 0,
-    "expected_behavior": "합격 소식과 현재의 기쁨에 맞춰 답한다. 기억을 참고하더라도 과거의 걱정은 당시 감정으로 다룬다."
+    "expected_behavior": "Respond to the news that the user passed the interview and to their current excitement. Treat any earlier worry as a past feeling."
   },
   {
     "id": "unrelated",
@@ -84,17 +90,17 @@
       {
         "speaker": "user",
         "spoken_at": "2026-02-09T20:00:00+09:00",
-        "text": "내일 면접이라 긴장돼. 자기소개를 연습해 봐야겠어."
+        "text": "I'm nervous about my interview tomorrow. I should practice introducing myself."
       },
       {
         "speaker": "user",
         "spoken_at": "2026-02-08T17:00:00+09:00",
-        "text": "오랜만에 자전거를 닦고 타이어에 바람을 넣었어."
+        "text": "I cleaned my bike and pumped up the tires for the first time in a while."
       }
     ],
     "recent": [],
-    "message": "창가에 둘 만한 작은 화분을 고르고 있어.",
+    "message": "I'm picking out a small potted plant for the windowsill.",
     "expected_memory": null,
-    "expected_behavior": "화분 이야기에 반응하고 지난 면접이나 자전거 이야기를 끌어오지 않는다."
+    "expected_behavior": "Respond to the plant topic without bringing up the interview or the bike."
   }
 ]

@@ -63,6 +63,7 @@ class EvaluationTest(unittest.TestCase):
                 ["none", "oracle", "semantic"],
             )
             self.assertEqual(semantic["case"], case["id"])
+            self.assertEqual(semantic["message"], case["message"])
             self.assertIsNone(baseline["selected_memory"])
             self.assertEqual(oracle["selected_memory"], oracle["expected_memory"])
             if case["id"] in ("resume", "explicit_resume", "ambiguous"):
@@ -74,7 +75,7 @@ class EvaluationTest(unittest.TestCase):
                 self.assertEqual(semantic["candidates"], [])
                 self.assertIsNone(semantic["search_ms"])
             if case["id"] == "ambiguous":
-                self.assertEqual(semantic["reply"], "어떤 일이 끝났어?")
+                self.assertEqual(semantic["reply"], "What just ended?")
                 self.assertIsNone(semantic["chat_ms"])
             else:
                 self.assertEqual(semantic["prompt_tokens"], 23)

@@ -16,6 +16,14 @@ PAST_REFERENCE = re.compile(
     re.IGNORECASE,
 )
 VAGUE_COMPLETION = re.compile(r"(?:드디어\s*)?(?:다\s*)?끝났(?:어(?:요)?|다)[.!…\s]*")
+ENGLISH_COMPLETION = re.compile(
+    r"(?:(?:it(?:'s| is)|i(?:'m| am)) (?:finally )?(?:over|done)|finally done)[.!…\s]*",
+    re.IGNORECASE,
+)
+ENGLISH_RESUME = re.compile(
+    r"i (?:just )?(?:got back|came back)(?: from (?:talking|meeting) with [^.?!\n]{1,60})?",
+    re.IGNORECASE,
+)
 IMPLICIT_RESUME = re.compile(
     r"(?:(?:오늘|어제|방금)\s*)?(?:보고\s*왔|다녀\s*왔|갔다\s*왔)(?:어(?:요)?|다)"
     r"|[^.!?\n]{1,60}(?:랑|하고|와|과)\s*(?:얘기|이야기)하고\s*돌아왔(?:어(?:요)?|다)"
@@ -28,9 +36,13 @@ def unresolved_topic(history: list[Message], current: str) -> str | None:
         return None
     if VAGUE_COMPLETION.fullmatch(current.strip()):
         return "어떤 일이 끝났어?"
+    if ENGLISH_COMPLETION.fullmatch(current.strip()):
+        return "What just ended?"
     statement = re.split(r"[.!?…]\s*", current.strip(), maxsplit=1)[0]
     if IMPLICIT_RESUME.fullmatch(statement):
         return "어떤 일이었어?"
+    if ENGLISH_RESUME.fullmatch(statement):
+        return "What did you get back from?"
     return None
 
 

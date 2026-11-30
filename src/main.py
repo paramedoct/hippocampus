@@ -57,7 +57,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     chat.add_argument("--show-memory", action="store_true")
     evaluate = commands.add_parser(
         "evaluate",
-        help="Compare memory conditions on the included Korean cases (JSONL)",
+        help="Compare memory conditions on the included English cases (JSONL)",
     )
     add_search_options(evaluate)
     evaluate.add_argument(
