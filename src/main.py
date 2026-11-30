@@ -16,6 +16,7 @@ from .chat import (
     select_memory,
     unresolved_topic,
 )
+from .episodes import MemoryWorker
 from .evaluation import run_evaluation
 from .memory import MemoryStore
 from .ollama import Ollama, OllamaError
@@ -71,12 +72,32 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
     store = MemoryStore(args.db) if args.memory == "semantic" else None
+    worker = (
+        MemoryWorker(store, ollama, show_memory=args.show_memory) if store else None
+    )
+    try:
+        chat_loop(args, ollama, store, worker)
+    finally:
+        if worker is not None:
+            worker.close()
+
+
+def chat_loop(
+    args: argparse.Namespace,
+    ollama: Ollama,
+    store: MemoryStore | None,
+    worker: MemoryWorker | None,
+) -> None:
     history = store.load_recent_messages(RECENT_TURNS) if store else []
     while True:
+        if worker is not None:
+            worker.resume()
         try:
             current = input("You: ").strip()
         except EOFError:
             return
+        if worker is not None:
+            worker.idle.clear()
         if current == "/quit":
             return
         if not current:
@@ -123,17 +144,6 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
         if store is not None:
             store.save_turn(current, reply)
         print(f"Assistant: {reply}", flush=True)
-        if (
-            store is not None
-            and not name_question
-            and unresolved_topic([], current) is None
-        ):
-            try:
-                store.remember(
-                    ollama, "user", datetime.now(timezone.utc).isoformat(), current
-                )
-            except OllamaError as error:
-                print(f"Could not index the saved message: {error}", file=sys.stderr)
         history = [
             *recent,
             {"role": "user", "content": current},

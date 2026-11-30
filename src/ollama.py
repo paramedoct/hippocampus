@@ -71,7 +71,12 @@ class Ollama:
         return tuple(value / norm for value in values)
 
     def chat(
-        self, messages: list[Message], *, temperature: float, seed: int = 0
+        self,
+        messages: list[Message],
+        *,
+        temperature: float,
+        seed: int = 0,
+        response_format: dict[str, object] | None = None,
     ) -> Reply:
         data = self._post(
             "/api/chat",
@@ -80,6 +85,7 @@ class Ollama:
                 "messages": messages,
                 "stream": False,
                 "think": False,
+                **({"format": response_format} if response_format else {}),
                 "options": {
                     "num_ctx": 4096,
                     "num_predict": 256,

@@ -47,6 +47,9 @@ def unresolved_topic(history: list[Message], current: str) -> str | None:
 
 
 def recall_query(history: list[Message], current: str) -> str | None:
+    statement = re.split(r"[.!?…]\s*", current.strip(), maxsplit=1)[0]
+    if " from " in statement.casefold() and ENGLISH_RESUME.fullmatch(statement):
+        return current
     if PAST_REFERENCE.search(current) or unresolved_topic(history, current):
         return search_query(history, current)
     return None

@@ -5,6 +5,7 @@ import math
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .ollama import Message, Ollama
@@ -27,11 +28,19 @@ class Match:
     score: float
 
 
+@dataclass(frozen=True)
+class SourceTurn:
+    id: int
+    text: str
+    spoken_at: str
+
+
 class MemoryStore:
     def __init__(self, database: Path) -> None:
         self.database = database
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memories (
@@ -40,7 +49,8 @@ class MemoryStore:
                     spoken_at TEXT NOT NULL,
                     text TEXT NOT NULL,
                     embedding_model TEXT NOT NULL,
-                    embedding TEXT NOT NULL
+                    embedding TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'legacy'
                 )
                 """
             )
@@ -59,10 +69,34 @@ class MemoryStore:
                 CREATE TABLE IF NOT EXISTS conversation_turns (
                     id INTEGER PRIMARY KEY,
                     user_text TEXT NOT NULL,
-                    assistant_text TEXT NOT NULL
+                    assistant_text TEXT NOT NULL,
+                    spoken_at TEXT
                 )
                 """
             )
+            if "kind" not in {
+                row[1] for row in connection.execute("PRAGMA table_info(memories)")
+            }:
+                connection.execute(
+                    "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'"
+                )
+            if "spoken_at" not in {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(conversation_turns)")
+            }:
+                connection.execute(
+                    "ALTER TABLE conversation_turns ADD COLUMN spoken_at TEXT"
+                )
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS episode_progress (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    last_turn INTEGER NOT NULL
+                )
+                """)
+            connection.execute("""
+                INSERT OR IGNORE INTO episode_progress (id, last_turn)
+                SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
+                """)
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS user_profile (
@@ -94,8 +128,8 @@ class MemoryStore:
     def save_turn(self, user_text: str, assistant_text: str) -> None:
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
-                "INSERT INTO conversation_turns (user_text, assistant_text) VALUES (?, ?)",
-                (user_text, assistant_text),
+                "INSERT INTO conversation_turns (user_text, assistant_text, spoken_at) VALUES (?, ?, ?)",
+                (user_text, assistant_text, datetime.now(timezone.utc).isoformat()),
             )
             name = preferred_name_from(user_text)
             if name is not None:
@@ -123,6 +157,99 @@ class MemoryStore:
                     return name
         return None
 
+    def pending_episode_batch(
+        self, recent_turns: int, batch_size: int
+    ) -> tuple[int, list[SourceTurn]]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            cursor = int(
+                connection.execute(
+                    "SELECT last_turn FROM episode_progress WHERE id = 1"
+                ).fetchone()[0]
+            )
+            rows = connection.execute(
+                """
+                SELECT id, user_text, spoken_at FROM conversation_turns
+                WHERE id > ? AND id < (
+                    SELECT id FROM conversation_turns ORDER BY id DESC LIMIT 1 OFFSET ?
+                )
+                ORDER BY id LIMIT ?
+                """,
+                (cursor, recent_turns - 1, batch_size),
+            ).fetchall()
+        return cursor, [SourceTurn(*row) for row in rows] if len(
+            rows
+        ) == batch_size else []
+
+    def recent_episodes(self) -> list[Memory]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return [
+                Memory(*row)
+                for row in connection.execute("""
+                SELECT id, speaker, spoken_at, text FROM memories
+                WHERE kind = 'episode' ORDER BY spoken_at DESC, id DESC LIMIT 5
+                """)
+            ]
+
+    def finish_episode_batch(
+        self,
+        ollama: Ollama,
+        cursor: int,
+        last_turn: int,
+        source: SourceTurn | None,
+        excerpt: str,
+        previous: Memory | None,
+    ) -> bool:
+        text = f"{previous.text}\nUpdate: {excerpt}" if previous else excerpt
+        if len(text.encode()) > MAX_MEMORY_BYTES:
+            text = excerpt
+        encoded = self._encode_document(ollama, text) if source else None
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            result = connection.execute(
+                """
+                UPDATE episode_progress SET last_turn = ? WHERE id = 1 AND last_turn = ?
+                """,
+                (last_turn, cursor),
+            )
+            if result.rowcount == 0:
+                return False
+            connection.execute(
+                "DELETE FROM conversation_turns WHERE id > ? AND id <= ? AND spoken_at IS NOT NULL",
+                (cursor, last_turn),
+            )
+            if source is None:
+                return True
+            if previous is not None:
+                connection.execute(
+                    "DELETE FROM memory_vectors WHERE memory_id = ?", (previous.id,)
+                )
+                connection.execute(
+                    """
+                    UPDATE memories SET spoken_at = ?, text = ?, embedding_model = ?, embedding = ?
+                    WHERE id = ? AND kind = 'episode'
+                    """,
+                    (
+                        source.spoken_at,
+                        text,
+                        ollama.embedding_model,
+                        json.dumps(encoded),
+                        previous.id,
+                    ),
+                )
+            else:
+                connection.execute(
+                    """
+                    INSERT INTO memories (speaker, spoken_at, text, embedding_model, embedding, kind)
+                    VALUES ('user', ?, ?, ?, ?, 'episode')
+                    """,
+                    (
+                        source.spoken_at,
+                        text,
+                        ollama.embedding_model,
+                        json.dumps(encoded),
+                    ),
+                )
+        return True
+
     @staticmethod
     def _encode_document(ollama: Ollama, text: str) -> tuple[float, ...]:
         if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
@@ -142,8 +269,8 @@ class MemoryStore:
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
-                INSERT INTO memories (speaker, spoken_at, text, embedding_model, embedding)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO memories (speaker, spoken_at, text, embedding_model, embedding, kind)
+                VALUES (?, ?, ?, ?, ?, 'manual')
                 """,
                 (
                     speaker,
@@ -166,6 +293,7 @@ class MemoryStore:
                        CASE WHEN m.embedding_model = ? THEN m.embedding ELSE v.embedding END
                 FROM memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
+                WHERE m.kind IN ('manual', 'episode')
                 ORDER BY m.id
                 """,
                 (ollama.embedding_model, ollama.embedding_model),
@@ -185,9 +313,9 @@ class MemoryStore:
                     connection.execute(
                         """
                         INSERT OR IGNORE INTO memory_vectors (memory_id, embedding_model, embedding)
-                        VALUES (?, ?, ?)
+                        SELECT id, ?, ? FROM memories WHERE id = ? AND text = ?
                         """,
-                        (memory_id, ollama.embedding_model, json.dumps(stored)),
+                        (ollama.embedding_model, json.dumps(stored), memory_id, text),
                     )
             else:
                 stored = json.loads(embedding)
