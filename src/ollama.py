@@ -83,6 +83,8 @@ class Ollama:
         *,
         temperature: float,
         seed: int = 0,
+        max_tokens: int = 256,
+        stop: tuple[str, ...] = (),
         response_format: dict[str, object] | None = None,
         tools: list[dict[str, object]] | None = None,
         tool_result: tuple[ToolCall, str] | None = None,
@@ -119,9 +121,10 @@ class Ollama:
                 **({"tools": tools} if tools else {}),
                 "options": {
                     "num_ctx": 4096,
-                    "num_predict": 256,
+                    "num_predict": max_tokens,
                     "temperature": temperature,
                     "seed": seed,
+                    **({"stop": stop} if stop else {}),
                 },
             },
         )

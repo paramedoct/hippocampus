@@ -11,6 +11,7 @@ from src.chat import select_memory
 from src.main import main
 from src.memory import Match, Memory, MemoryStore
 from src.ollama import Ollama
+from src.recall import respond_with_memory
 
 
 def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, object]:
@@ -35,7 +36,11 @@ class ChatTest(unittest.TestCase):
                 response: dict[str, object] = {"embeddings": [[1, 0]]}
             elif payload.get("tools"):
                 response = memory_tool_request(
-                    "search_memories", {"query": "job interview"}
+                    "search_memories",
+                    {
+                        "query": "job interview",
+                        "evidence": "오늘 보고 왔어",
+                    },
                 )
             else:
                 response = {"message": {"content": "How did the interview go?"}}
@@ -138,13 +143,12 @@ class ChatTest(unittest.TestCase):
             body = request.data
             assert isinstance(body, bytes)
             payload = json.loads(body)
-            if payload.get("tools"):
-                response = memory_tool_request("get_preferred_name", {})
-            else:
-                result = payload["messages"][-1]
-                self.assertEqual(result["role"], "tool")
-                name = json.loads(result["content"])["users_preferred_name"]
-                response = {"message": {"content": f"I have your name as {name}."}}
+            self.assertTrue(payload.get("tools"))
+            evidence = payload["messages"][-1]["content"].splitlines()[-1]
+            response = memory_tool_request(
+                "get_preferred_name",
+                {"evidence": evidence},
+            )
             return io.BytesIO(json.dumps(response).encode())
 
         with tempfile.TemporaryDirectory() as directory:
@@ -166,8 +170,11 @@ class ChatTest(unittest.TestCase):
                     redirect_stdout(output),
                 ):
                     self.assertEqual(main(args), 0)
-                    self.assertEqual(request.call_count, 2)
+                    self.assertEqual(request.call_count, 1)
                 self.assertIn(f"I have your name as {name}.", output.getvalue())
+                self.assertNotIn(
+                    f"I have your name as {name}.", str(store.load_recent_messages(3))
+                )
                 store.save_turn("Call me Morgan.", "Okay.")
 
     def test_search_reindexes_an_existing_memory_once(self) -> None:
@@ -190,3 +197,32 @@ class ChatTest(unittest.TestCase):
                         "query: interview",
                     ],
                 )
+
+    def test_recall_rejects_evidence_from_an_older_turn(self) -> None:
+        ollama = Ollama("http://localhost", "lfm3:1.7b", "lfm2.5-embedding-350m", 1)
+        prior_question = "What did I tell you to call me?"
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            response = memory_tool_request(
+                "get_preferred_name",
+                {"evidence": prior_question},
+            )
+            with (
+                patch.object(
+                    Ollama,
+                    "_post",
+                    side_effect=[response, {"message": {"content": "Sounds nice."}}],
+                ),
+                patch.object(MemoryStore, "preferred_name") as lookup,
+            ):
+                answer = respond_with_memory(
+                    ollama,
+                    store,
+                    [{"role": "user", "content": prior_question}],
+                    "I bought a book.",
+                    0.55,
+                    0.04,
+                    show_memory=False,
+                )
+                self.assertEqual(answer, ("Sounds nice.", False))
+                lookup.assert_not_called()

@@ -70,7 +70,8 @@ class MemoryStore:
                     id INTEGER PRIMARY KEY,
                     user_text TEXT NOT NULL,
                     assistant_text TEXT NOT NULL,
-                    spoken_at TEXT
+                    spoken_at TEXT,
+                    recalled INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -86,6 +87,13 @@ class MemoryStore:
             }:
                 connection.execute(
                     "ALTER TABLE conversation_turns ADD COLUMN spoken_at TEXT"
+                )
+            if "recalled" not in {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(conversation_turns)")
+            }:
+                connection.execute(
+                    "ALTER TABLE conversation_turns ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0"
                 )
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS episode_progress (
@@ -110,8 +118,10 @@ class MemoryStore:
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(
                 """
-                SELECT user_text, assistant_text FROM conversation_turns
-                ORDER BY id DESC LIMIT ?
+                SELECT user_text, assistant_text FROM (
+                    SELECT id, user_text, assistant_text, recalled FROM conversation_turns
+                    ORDER BY id DESC LIMIT ?
+                ) WHERE recalled = 0 ORDER BY id DESC
                 """,
                 (turn_limit,),
             ).fetchall()
@@ -125,11 +135,18 @@ class MemoryStore:
             )
         return messages
 
-    def save_turn(self, user_text: str, assistant_text: str) -> None:
+    def save_turn(
+        self, user_text: str, assistant_text: str, *, recalled: bool = False
+    ) -> None:
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
-                "INSERT INTO conversation_turns (user_text, assistant_text, spoken_at) VALUES (?, ?, ?)",
-                (user_text, assistant_text, datetime.now(timezone.utc).isoformat()),
+                "INSERT INTO conversation_turns (user_text, assistant_text, spoken_at, recalled) VALUES (?, ?, ?, ?)",
+                (
+                    user_text,
+                    assistant_text,
+                    datetime.now(timezone.utc).isoformat(),
+                    recalled,
+                ),
             )
             name = preferred_name_from(user_text)
             if name is not None:

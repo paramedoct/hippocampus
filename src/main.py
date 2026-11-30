@@ -108,7 +108,7 @@ def chat_loop(
             continue
         recent = recent_history(history)
         if store is not None:
-            reply = respond_with_memory(
+            reply, recalled = respond_with_memory(
                 ollama,
                 store,
                 recent,
@@ -117,6 +117,8 @@ def chat_loop(
                 args.min_gap,
                 show_memory=args.show_memory,
             )
+            store.save_turn(current, reply, recalled=recalled)
+            history = store.load_recent_messages(RECENT_TURNS)
         else:
             reply = (
                 unresolved_topic(recent, current)
@@ -124,14 +126,12 @@ def chat_loop(
                     build_messages(recent, current, None), temperature=0.7
                 ).text
             )
-        if store is not None:
-            store.save_turn(current, reply)
+            history = [
+                *recent,
+                {"role": "user", "content": current},
+                {"role": "assistant", "content": reply},
+            ]
         print(f"Assistant: {reply}", flush=True)
-        history = [
-            *recent,
-            {"role": "user", "content": current},
-            {"role": "assistant", "content": reply},
-        ]
 
 
 def main(argv: list[str] | None = None) -> int:
