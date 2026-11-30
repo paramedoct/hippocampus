@@ -19,6 +19,7 @@ from .chat import (
 from .evaluation import run_evaluation
 from .memory import MemoryStore
 from .ollama import Ollama, OllamaError
+from .profile import asks_preferred_name
 
 
 def add_search_options(parser: argparse.ArgumentParser) -> None:
@@ -88,7 +89,8 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
             continue
         recent = recent_history(history)
         matches = []
-        query = recall_query(recent, current) if store else None
+        name_question = store is not None and asks_preferred_name(current)
+        query = recall_query(recent, current) if store and not name_question else None
         if store is not None and query is not None:
             try:
                 matches = store.search(ollama, query)
@@ -96,6 +98,13 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
                 print(f"Memory search unavailable: {error}", file=sys.stderr)
         memory = select_memory(matches, args.min_score, args.min_gap)
         clarification = unresolved_topic(recent, current) if memory is None else None
+        if store is not None and name_question:
+            name = store.preferred_name()
+            clarification = (
+                f"I have your name as {name}."
+                if name
+                else "I don't know your name yet."
+            )
         if args.show_memory:
             preview = ", ".join(
                 f"{match.memory.id}={match.score:.3f}" for match in matches[:3]
@@ -114,7 +123,11 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
         if store is not None:
             store.save_turn(current, reply)
         print(f"Assistant: {reply}", flush=True)
-        if store is not None and unresolved_topic([], current) is None:
+        if (
+            store is not None
+            and not name_question
+            and unresolved_topic([], current) is None
+        ):
             try:
                 store.remember(
                     ollama, "user", datetime.now(timezone.utc).isoformat(), current

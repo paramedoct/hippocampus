@@ -9,7 +9,8 @@ from urllib.request import Request
 
 from src.chat import select_memory
 from src.main import main
-from src.memory import Match, Memory
+from src.memory import Match, Memory, MemoryStore
+from src.ollama import Ollama
 
 
 class ChatTest(unittest.TestCase):
@@ -118,3 +119,48 @@ class ChatTest(unittest.TestCase):
         self.assertIsNone(select_memory([Match(a, 0.4)], 0.55, 0.04))
         self.assertIsNone(select_memory([Match(a, 0.8), Match(b, 0.79)], 0.55, 0.04))
         self.assertEqual(select_memory([Match(a, 0.8), Match(b, 0.6)], 0.55, 0.04), a)
+
+    def test_name_lookup_outside_recent_context_and_after_update(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(db)
+            store.save_turn("My name is Alex.", "Hello.")
+            for _ in range(4):
+                store.save_turn("I'm changing the subject.", "Okay.")
+            self.assertNotIn("Alex", str(store.load_recent_messages(3)))
+            args = ["--db", str(db), "chat"]
+            for question, name in (
+                ("What's my name?", "Alex"),
+                ("Do you remember my name?", "Morgan"),
+            ):
+                output = io.StringIO()
+                with (
+                    patch("builtins.input", side_effect=[question, "/quit"]),
+                    patch("src.ollama.urlopen") as request,
+                    redirect_stdout(output),
+                ):
+                    self.assertEqual(main(args), 0)
+                    request.assert_not_called()
+                self.assertIn(f"I have your name as {name}.", output.getvalue())
+                store.save_turn("Call me Morgan.", "Okay.")
+
+    def test_search_reindexes_an_existing_memory_once(self) -> None:
+        old = Ollama("http://localhost", "lfm3:1.7b", "embeddinggemma:300m", 1)
+        new = Ollama("http://localhost", "lfm3:1.7b", "lfm2.5-embedding-350m:q8_0", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            with patch.object(Ollama, "embed", return_value=(1.0, 0.0)):
+                memory = store.remember(
+                    old, "user", "2026-01-01", "I have an interview."
+                )
+            with patch.object(Ollama, "embed", return_value=(1.0, 0.0, 0.0)) as embed:
+                self.assertEqual(store.search(new, "interview"), [Match(memory, 1.0)])
+                self.assertEqual(store.search(new, "interview"), [Match(memory, 1.0)])
+                self.assertEqual(
+                    [call.args[0] for call in embed.call_args_list],
+                    [
+                        "query: interview",
+                        "document: I have an interview.",
+                        "query: interview",
+                    ],
+                )

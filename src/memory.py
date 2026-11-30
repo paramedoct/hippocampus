@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .ollama import Message, Ollama
+from .profile import preferred_name_from
 
 MAX_MEMORY_BYTES = 1000
 
@@ -45,10 +46,28 @@ class MemoryStore:
             )
             connection.execute(
                 """
+                CREATE TABLE IF NOT EXISTS memory_vectors (
+                    memory_id INTEGER NOT NULL REFERENCES memories (id),
+                    embedding_model TEXT NOT NULL,
+                    embedding TEXT NOT NULL,
+                    PRIMARY KEY (memory_id, embedding_model)
+                )
+                """
+            )
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS conversation_turns (
                     id INTEGER PRIMARY KEY,
                     user_text TEXT NOT NULL,
                     assistant_text TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_profile (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
                 )
                 """
             )
@@ -78,6 +97,39 @@ class MemoryStore:
                 "INSERT INTO conversation_turns (user_text, assistant_text) VALUES (?, ?)",
                 (user_text, assistant_text),
             )
+            name = preferred_name_from(user_text)
+            if name is not None:
+                connection.execute(
+                    """
+                    INSERT INTO user_profile (key, value) VALUES ('preferred_name', ?)
+                    ON CONFLICT (key) DO UPDATE SET value = excluded.value
+                    """,
+                    (name,),
+                )
+
+    def preferred_name(self) -> str | None:
+        with closing(sqlite3.connect(self.database)) as connection:
+            row = connection.execute(
+                "SELECT value FROM user_profile WHERE key = 'preferred_name'"
+            ).fetchone()
+            if row:
+                return str(row[0])
+            # Existing databases may have introductions saved before profiles existed.
+            for (user_text,) in connection.execute(
+                "SELECT user_text FROM conversation_turns ORDER BY id DESC"
+            ):
+                name = preferred_name_from(user_text)
+                if name is not None:
+                    return name
+        return None
+
+    @staticmethod
+    def _encode_document(ollama: Ollama, text: str) -> tuple[float, ...]:
+        if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
+            text = f"title: none | text: {text}"
+        elif "lfm2.5-embedding-350m" in ollama.embedding_model.casefold():
+            text = f"document: {text}"
+        return ollama.embed(text)
 
     def remember(
         self, ollama: Ollama, speaker: str, spoken_at: str, text: str
@@ -86,12 +138,7 @@ class MemoryStore:
             raise ValueError(
                 f"Memory text must have 1 to {MAX_MEMORY_BYTES} UTF-8 bytes"
             )
-        document = text
-        if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
-            document = f"title: none | text: {text}"
-        elif "lfm2.5-embedding-350m" in ollama.embedding_model.casefold():
-            document = f"document: {text}"
-        embedding = ollama.embed(document)
+        embedding = self._encode_document(ollama, text)
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
@@ -115,10 +162,13 @@ class MemoryStore:
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(
                 """
-                SELECT id, speaker, spoken_at, text, embedding
-                FROM memories WHERE embedding_model = ? ORDER BY id
+                SELECT m.id, m.speaker, m.spoken_at, m.text,
+                       CASE WHEN m.embedding_model = ? THEN m.embedding ELSE v.embedding END
+                FROM memories AS m
+                LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
+                ORDER BY m.id
                 """,
-                (ollama.embedding_model,),
+                (ollama.embedding_model, ollama.embedding_model),
             ).fetchall()
         if not rows:
             return []
@@ -129,7 +179,18 @@ class MemoryStore:
         vector = ollama.embed(query)
         matches = []
         for memory_id, speaker, spoken_at, text, embedding in rows:
-            stored = json.loads(embedding)
+            if embedding is None:
+                stored = self._encode_document(ollama, text)
+                with closing(sqlite3.connect(self.database)) as connection, connection:
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO memory_vectors (memory_id, embedding_model, embedding)
+                        VALUES (?, ?, ?)
+                        """,
+                        (memory_id, ollama.embedding_model, json.dumps(stored)),
+                    )
+            else:
+                stored = json.loads(embedding)
             if len(stored) != len(vector):
                 raise ValueError("Stored vector size differs from the embedding model")
             score = math.fsum(a * b for a, b in zip(stored, vector, strict=True))
