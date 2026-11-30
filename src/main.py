@@ -11,16 +11,14 @@ from .chat import (
     MAX_MESSAGE_BYTES,
     RECENT_TURNS,
     build_messages,
-    recall_query,
     recent_history,
-    select_memory,
     unresolved_topic,
 )
 from .episodes import MemoryWorker
 from .evaluation import run_evaluation
 from .memory import MemoryStore
 from .ollama import Ollama, OllamaError
-from .profile import asks_preferred_name
+from .recall import respond_with_memory
 
 
 def add_search_options(parser: argparse.ArgumentParser) -> None:
@@ -109,38 +107,23 @@ def chat_loop(
             )
             continue
         recent = recent_history(history)
-        matches = []
-        name_question = store is not None and asks_preferred_name(current)
-        query = recall_query(recent, current) if store and not name_question else None
-        if store is not None and query is not None:
-            try:
-                matches = store.search(ollama, query)
-            except OllamaError as error:
-                print(f"Memory search unavailable: {error}", file=sys.stderr)
-        memory = select_memory(matches, args.min_score, args.min_gap)
-        clarification = unresolved_topic(recent, current) if memory is None else None
-        if store is not None and name_question:
-            name = store.preferred_name()
-            clarification = (
-                f"I have your name as {name}."
-                if name
-                else "I don't know your name yet."
+        if store is not None:
+            reply = respond_with_memory(
+                ollama,
+                store,
+                recent,
+                current,
+                args.min_score,
+                args.min_gap,
+                show_memory=args.show_memory,
             )
-        if args.show_memory:
-            preview = ", ".join(
-                f"{match.memory.id}={match.score:.3f}" for match in matches[:3]
+        else:
+            reply = (
+                unresolved_topic(recent, current)
+                or ollama.chat(
+                    build_messages(recent, current, None), temperature=0.7
+                ).text
             )
-            selected = memory.id if memory else "none"
-            print(
-                f"Memory candidates: {preview or 'none'}; selected: {selected}",
-                file=sys.stderr,
-            )
-        reply = (
-            clarification
-            or ollama.chat(
-                build_messages(recent, current, memory), temperature=0.7
-            ).text
-        )
         if store is not None:
             store.save_turn(current, reply)
         print(f"Assistant: {reply}", flush=True)

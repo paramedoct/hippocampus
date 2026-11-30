@@ -13,6 +13,15 @@ from src.memory import Match, Memory, MemoryStore
 from src.ollama import Ollama
 
 
+def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, object]:
+    return {
+        "message": {
+            "content": "",
+            "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
+        }
+    }
+
+
 class ChatTest(unittest.TestCase):
     def test_cli_recalls_a_memory_in_a_new_session(self) -> None:
         requests: list[tuple[str, dict[str, object]]] = []
@@ -24,6 +33,10 @@ class ChatTest(unittest.TestCase):
             requests.append((request.full_url, payload))
             if request.full_url.endswith("/api/embed"):
                 response: dict[str, object] = {"embeddings": [[1, 0]]}
+            elif payload.get("tools"):
+                response = memory_tool_request(
+                    "search_memories", {"query": "job interview"}
+                )
             else:
                 response = {"message": {"content": "How did the interview go?"}}
             return io.BytesIO(json.dumps(response).encode())
@@ -43,17 +56,17 @@ class ChatTest(unittest.TestCase):
             )
             self.assertEqual(main(["--db", db, "chat", "--show-memory"]), 0)
 
-        self.assertEqual(len(requests), 3)
+        self.assertEqual(len(requests), 4)
         self.assertEqual(
             requests[0][1]["input"], "document: I have an interview tomorrow."
         )
         self.assertEqual(
-            requests[1][1]["input"],
-            "query: 오늘 보고 왔어.",
+            requests[2][1]["input"],
+            "query: job interview",
         )
-        self.assertEqual(requests[2][1]["model"], "lfm3:1.7b")
-        self.assertIs(requests[2][1]["think"], False)
-        self.assertIn("I have an interview tomorrow.", str(requests[2][1]["messages"]))
+        self.assertEqual(requests[3][1]["model"], "lfm3:1.7b")
+        self.assertIs(requests[3][1]["think"], False)
+        self.assertIn("I have an interview tomorrow.", str(requests[3][1]["messages"]))
         self.assertIn("selected: 1", diagnostic.getvalue())
         self.assertIn("How did the interview go?", output.getvalue())
 
@@ -66,9 +79,9 @@ class ChatTest(unittest.TestCase):
             redirect_stdout(output),
         ):
             db = Path(directory) / "memory.sqlite3"
-            self.assertEqual(main(["--db", str(db), "chat"]), 0)
+            self.assertEqual(main(["--db", str(db), "chat", "--memory", "none"]), 0)
             request.assert_not_called()
-            self.assertTrue(db.exists())
+            self.assertFalse(db.exists())
         self.assertIn("어떤 일이 끝났어?", output.getvalue())
 
     def test_chat_resumes_saved_turn_without_remember_command(self) -> None:
@@ -121,6 +134,19 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(select_memory([Match(a, 0.8), Match(b, 0.6)], 0.55, 0.04), a)
 
     def test_name_lookup_outside_recent_context_and_after_update(self) -> None:
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            body = request.data
+            assert isinstance(body, bytes)
+            payload = json.loads(body)
+            if payload.get("tools"):
+                response = memory_tool_request("get_preferred_name", {})
+            else:
+                result = payload["messages"][-1]
+                self.assertEqual(result["role"], "tool")
+                name = json.loads(result["content"])["users_preferred_name"]
+                response = {"message": {"content": f"I have your name as {name}."}}
+            return io.BytesIO(json.dumps(response).encode())
+
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "memory.sqlite3"
             store = MemoryStore(db)
@@ -130,17 +156,17 @@ class ChatTest(unittest.TestCase):
             self.assertNotIn("Alex", str(store.load_recent_messages(3)))
             args = ["--db", str(db), "chat"]
             for question, name in (
-                ("What's my name?", "Alex"),
-                ("Do you remember my name?", "Morgan"),
+                ("hello. do you remember my name?", "Alex"),
+                ("Hey, what did I tell you to call me?", "Morgan"),
             ):
                 output = io.StringIO()
                 with (
                     patch("builtins.input", side_effect=[question, "/quit"]),
-                    patch("src.ollama.urlopen") as request,
+                    patch("src.ollama.urlopen", side_effect=respond) as request,
                     redirect_stdout(output),
                 ):
                     self.assertEqual(main(args), 0)
-                    request.assert_not_called()
+                    self.assertEqual(request.call_count, 2)
                 self.assertIn(f"I have your name as {name}.", output.getvalue())
                 store.save_turn("Call me Morgan.", "Okay.")
 

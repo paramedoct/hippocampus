@@ -14,9 +14,16 @@ class Message(TypedDict):
 
 
 @dataclass(frozen=True)
+class ToolCall:
+    name: str
+    arguments: dict[str, object]
+
+
+@dataclass(frozen=True)
 class Reply:
     text: str
     prompt_tokens: int | None
+    tool_call: ToolCall | None = None
 
 
 class OllamaError(RuntimeError):
@@ -77,15 +84,39 @@ class Ollama:
         temperature: float,
         seed: int = 0,
         response_format: dict[str, object] | None = None,
+        tools: list[dict[str, object]] | None = None,
+        tool_result: tuple[ToolCall, str] | None = None,
     ) -> Reply:
+        request_messages: list[object] = list(messages)
+        if tool_result is not None:
+            call, result = tool_result
+            request_messages.extend(
+                [
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "index": 0,
+                                    "name": call.name,
+                                    "arguments": call.arguments,
+                                }
+                            }
+                        ],
+                    },
+                    {"role": "tool", "tool_name": call.name, "content": result},
+                ]
+            )
         data = self._post(
             "/api/chat",
             {
                 "model": self.chat_model,
-                "messages": messages,
+                "messages": request_messages,
                 "stream": False,
                 "think": False,
                 **({"format": response_format} if response_format else {}),
+                **({"tools": tools} if tools else {}),
                 "options": {
                     "num_ctx": 4096,
                     "num_predict": 256,
@@ -98,4 +129,16 @@ class Ollama:
         if not isinstance(message, dict) or not isinstance(message.get("content"), str):
             raise OllamaError("Ollama did not return an assistant message")
         tokens = data.get("prompt_eval_count")
-        return Reply(message["content"], tokens if isinstance(tokens, int) else None)
+        calls = message.get("tool_calls")
+        requested_call: ToolCall | None = None
+        if tools and isinstance(calls, list) and calls and isinstance(calls[0], dict):
+            function = calls[0].get("function")
+            if isinstance(function, dict):
+                name, arguments = function.get("name"), function.get("arguments")
+                if isinstance(name, str) and isinstance(arguments, dict):
+                    requested_call = ToolCall(name, arguments)
+        return Reply(
+            message["content"],
+            tokens if isinstance(tokens, int) else None,
+            requested_call,
+        )
