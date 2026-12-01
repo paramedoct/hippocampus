@@ -4,6 +4,7 @@ import argparse
 import os
 import sqlite3
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +21,7 @@ from .episodes import MemoryWorker
 from .evaluation import run_evaluation
 from .memory import MemoryStore
 from .memory_test import run_memory_tests
-from .ollama import Ollama, OllamaError
+from .ollama import Ollama, OllamaError, Reply
 from .recall import respond_with_memory
 from .trace import Trace
 
@@ -72,6 +73,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     chat.add_argument(
         "--trace-file", type=Path, help="Append diagnostic events to a JSONL file"
     )
+    web = commands.add_parser("web", help="Open the local chat and memory inspector")
+    web.add_argument(
+        "--host", default="127.0.0.1", help="Bind IPv4 address (default: 127.0.0.1)"
+    )
+    web.add_argument(
+        "--port", type=int, default=8765, help="Local HTTP port (default: 8765)"
+    )
+    add_search_options(web)
+    web.set_defaults(memory="semantic", show_memory=False)
     evaluate = commands.add_parser(
         "evaluate",
         help="Compare memory conditions on the included English cases (JSONL)",
@@ -96,13 +106,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
-    console = Trace(
-        terminal=args.debug or args.debug_context,
-        path=args.trace_file,
-        context=args.debug_context,
-    )
-    if console.terminal or args.trace_file is not None:
+def run_chat(
+    args: argparse.Namespace,
+    ollama: Ollama,
+    *,
+    console: Trace | None = None,
+    read_input: Callable[[], str] | None = None,
+) -> None:
+    if console is None:
+        console = Trace(
+            terminal=args.debug or args.debug_context,
+            path=args.trace_file,
+            context=args.debug_context,
+        )
+    if console.terminal or console.path is not None or console.listener is not None:
         ollama = replace(ollama, trace=console)
     store = MemoryStore(args.db) if args.memory == "semantic" else None
     ollama.debug(
@@ -118,7 +135,7 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
     worker = (
         MemoryWorker(
             store,
-            replace(ollama, trace_scope="background"),
+            replace(ollama, trace_scope="background", on_chat_chunk=None),
             console=console,
             show_memory=args.show_memory,
         )
@@ -126,7 +143,7 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
         else None
     )
     try:
-        chat_loop(args, ollama, store, worker, console)
+        chat_loop(args, ollama, store, worker, console, read_input=read_input)
     finally:
         if worker is not None:
             worker.close()
@@ -139,15 +156,18 @@ def chat_loop(
     store: MemoryStore | None,
     worker: MemoryWorker | None,
     console: Trace,
+    *,
+    read_input: Callable[[], str] | None = None,
 ) -> None:
     history = recent_history(store.load_recent_messages(RECENT_TURNS)) if store else []
     ollama.debug("context.restored", messages=len(history), detail={"history": history})
     turn = 0
+    get_input = read_input or console.read_input
     while True:
         if worker is not None:
             worker.resume()
         try:
-            current = console.read_input().strip()
+            current = get_input().strip()
         except EOFError:
             return
         if worker is not None:
@@ -177,7 +197,7 @@ def chat_loop(
             detail={"history": history, "current": current},
         )
         if store is not None:
-            reply, recalled = respond_with_memory(
+            answer, recalled = respond_with_memory(
                 client,
                 store,
                 history,
@@ -186,18 +206,19 @@ def chat_loop(
                 args.min_gap,
                 show_memory=args.show_memory,
             )
-            store.save_turn(current, reply, recalled=recalled)
+            store.save_turn(current, answer.text, recalled=recalled)
         else:
             client.debug("memory.disabled")
             recalled = False
             clarification = unresolved_topic(history, current)
             if clarification:
                 client.debug("response.clarification", source="local_rule")
-                reply = clarification
+                answer = Reply(clarification, None)
             else:
-                reply = client.chat(
+                answer = client.chat(
                     [*history, {"role": "user", "content": current}], temperature=0.7
-                ).text
+                )
+        reply = answer.text
         if not recalled:
             history.extend(
                 (
@@ -205,15 +226,22 @@ def chat_loop(
                     {"role": "assistant", "content": reply},
                 )
             )
-        if console.terminal:
-            console.answer(reply)
-        else:
-            print(f"Assistant: {reply}", flush=True)
+        displayed_reply = (
+            f"{reply}\n\n[Output limit reached]"
+            if answer.done_reason == "length"
+            else reply
+        )
+        if read_input is None:
+            if console.terminal:
+                console.answer(displayed_reply)
+            else:
+                print(f"Assistant: {displayed_reply}", flush=True)
         client.debug(
             "turn.finished",
             elapsed_ms=round((perf_counter() - started) * 1000, 1),
             saved=store is not None,
             eligible_for_next_context=not recalled,
+            output_limit_reached=answer.done_reason == "length",
             detail={"reply": reply},
         )
 
@@ -223,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     url = args.url if "://" in args.url else f"http://{args.url}"
     ollama = Ollama(url, args.chat_model, args.embedding_model, args.timeout)
     try:
-        if args.command in ("chat", "evaluate", "memory-test") and (
+        if args.command in ("chat", "evaluate", "memory-test", "web") and (
             not -1 <= args.min_score <= 1 or not 0 <= args.min_gap <= 2
         ):
             raise ValueError("Use a score from -1 to 1 and a gap from 0 to 2")
@@ -250,6 +278,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.min_gap,
                 debug_context=args.debug_context,
             )
+        elif args.command == "web":
+            from .web import serve
+
+            serve(args, ollama, run_chat)
         else:
             run_chat(args, ollama)
     except (OllamaError, OSError, sqlite3.Error, ValueError) as error:

@@ -102,6 +102,39 @@ class ChatTest(unittest.TestCase):
             self.assertFalse(db.exists())
         self.assertIn("어떤 일이 끝났어?", output.getvalue())
 
+    def test_chat_preserves_paragraphs_after_a_tool_request_is_rejected(self) -> None:
+        payloads: list[dict[str, object]] = []
+        reply = "The zeta function is defined by the series:\n\nζ(s) = ∑ n^(-s)."
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            assert isinstance(request.data, bytes)
+            payload = json.loads(request.data)
+            payloads.append(payload)
+            response = (
+                memory_tool_request("search_memories", {"query": "unrelated"})
+                if payload.get("tools")
+                else {"message": {"content": reply}, "done_reason": "length"}
+            )
+            return io.BytesIO(json.dumps(response).encode())
+
+        output = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen", side_effect=respond),
+            patch("builtins.input", side_effect=["Define the zeta function.", "/quit"]),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(
+                main(["--db", str(Path(directory) / "test.sqlite3"), "chat"]), 0
+            )
+        self.assertEqual(len(payloads), 2)
+        for payload in payloads:
+            options = payload["options"]
+            assert isinstance(options, dict)
+            self.assertNotIn("stop", options)
+        self.assertIn(reply, output.getvalue())
+        self.assertIn("[Output limit reached]", output.getvalue())
+
     def test_trace_reports_requests_without_recording_text_by_default(self) -> None:
         raw_input = "A distinctive private test message."
         payloads: list[dict[str, object]] = []
@@ -404,5 +437,6 @@ class ChatTest(unittest.TestCase):
                     0.04,
                     show_memory=False,
                 )
-                self.assertEqual(answer, ("Sounds nice.", False))
+                self.assertEqual(answer[0].text, "Sounds nice.")
+                self.assertFalse(answer[1])
                 lookup.assert_not_called()

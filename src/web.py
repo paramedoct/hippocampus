@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
+from pathlib import Path
+from queue import Queue
+from threading import Lock, Thread
+from time import monotonic
+from typing import Protocol
+from urllib.parse import parse_qs, urlsplit
+
+from .chat import MAX_MESSAGE_BYTES
+from .memory import MemoryStore
+from .ollama import Ollama, OllamaError
+from .trace import Trace
+
+ASSETS = Path(__file__).with_name("web_ui")
+STATIC = {
+    "/": ("index.html", "text/html"),
+    "/app.css": ("app.css", "text/css"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/response.js": ("response.js", "text/javascript"),
+    "/vendor/markdown-it-15.0.3.min.js": (
+        "vendor/markdown-it-15.0.3.min.js",
+        "text/javascript",
+    ),
+    "/vendor/katex-0.19.1.min.js": ("vendor/katex-0.19.1.min.js", "text/javascript"),
+}
+
+
+class ChatRunner(Protocol):
+    def __call__(
+        self,
+        args: argparse.Namespace,
+        ollama: Ollama,
+        *,
+        console: Trace,
+        read_input: Callable[[], str],
+    ) -> None: ...
+
+
+class WebSession:
+    def __init__(
+        self, args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner
+    ) -> None:
+        self.store = MemoryStore(args.db)
+        self.lock = Lock()
+        self.messages: Queue[str | None] = Queue()
+        self.events: list[dict[str, object]] = []
+        self.pending_at: float | None = None
+        self.draft = ""
+        self.error: str | None = None
+        self.closed = False
+        self.model = ollama.chat_model
+        self.embedding_model = ollama.embedding_model
+        self.trace = Trace(
+            terminal=False, path=None, context=True, listener=self._record
+        )
+        ollama = replace(ollama, on_chat_chunk=self._receive_chunk)
+        self.thread = Thread(
+            target=self._run, args=(args, ollama, run_chat), daemon=True
+        )
+
+    def _run(
+        self, args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner
+    ) -> None:
+        try:
+            run_chat(args, ollama, console=self.trace, read_input=self._read_input)
+        except (OllamaError, OSError, sqlite3.Error, ValueError) as error:
+            with self.lock:
+                self.error = str(error)
+        finally:
+            with self.lock:
+                self.draft = ""
+                self.closed = True
+                self.pending_at = None
+
+    def _read_input(self) -> str:
+        message = self.messages.get()
+        if message is None:
+            raise EOFError
+        return message
+
+    def _receive_chunk(self, text: str | None) -> None:
+        with self.lock:
+            self.draft = self.draft + text if text is not None else ""
+
+    def _record(self, event: dict[str, object]) -> None:
+        with self.lock:
+            self.events.append(deepcopy(event))
+            if event["event"] == "turn.finished":
+                self.draft = ""
+                self.pending_at = None
+
+    def submit(self, message: str) -> bool:
+        with self.lock:
+            if self.pending_at is not None or self.closed:
+                return False
+            self.pending_at = monotonic()
+            self.messages.put(message)
+            return True
+
+    def snapshot(self, after: int) -> dict[str, object]:
+        with self.lock:
+            return {
+                "model": self.model,
+                "embedding_model": self.embedding_model,
+                "session": self.trace.session,
+                "events": self.events[after:],
+                "cursor": len(self.events),
+                "busy_ms": round((monotonic() - self.pending_at) * 1000)
+                if self.pending_at is not None
+                else None,
+                "draft": self.draft,
+                "error": self.error,
+                "closed": self.closed,
+            }
+
+    def close(self) -> None:
+        self.messages.put(None)
+        self.thread.join(timeout=1)
+
+
+class WebServer(ThreadingHTTPServer):
+    def __init__(self, host: IPv4Address, port: int, session: WebSession) -> None:
+        self.session = session
+        self.bind_host = host
+        super().__init__((str(host), port), WebHandler)
+
+
+class WebHandler(BaseHTTPRequestHandler):
+    server: WebServer
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def _allowed(self) -> bool:
+        host = self.headers.get("Host", "")
+        address, _, port = host.rpartition(":")
+        origin = self.headers.get("Origin")
+        try:
+            if address == "localhost" and self.server.bind_host.is_loopback:
+                valid_host = True
+            else:
+                target = IPv4Address(address)
+                valid_host = (
+                    self.server.bind_host.is_unspecified
+                    or target == self.server.bind_host
+                )
+        except ValueError:
+            valid_host = False
+        if (
+            not valid_host
+            or port != str(self.server.server_port)
+            or (origin is not None and origin != f"http://{host}")
+        ):
+            self._json(403, {"error": "Use the inspector's IP address and port."})
+            return False
+        return True
+
+    def _send(self, status: int, mime: str, body: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", f"{mime}; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict[str, object]) -> None:
+        self._send(
+            status, "application/json", json.dumps(payload, ensure_ascii=False).encode()
+        )
+
+    def do_GET(self) -> None:
+        if not self._allowed():
+            return
+        url = urlsplit(self.path)
+        if url.path in STATIC:
+            name, mime = STATIC[url.path]
+            self._send(200, mime, (ASSETS / name).read_bytes())
+        elif url.path == "/api/state":
+            try:
+                after = max(0, int(parse_qs(url.query).get("after", ["0"])[0]))
+            except ValueError:
+                self._json(400, {"error": "Invalid event cursor."})
+                return
+            self._json(200, self.server.session.snapshot(after))
+        elif url.path == "/api/memories":
+            store = self.server.session.store
+            try:
+                self._json(
+                    200,
+                    {
+                        "profile": store.profile_facts(),
+                        "records": store.memory_records(),
+                    },
+                )
+            except sqlite3.Error:
+                self._json(
+                    503, {"error": "The memory database is temporarily unavailable."}
+                )
+        else:
+            self._json(404, {"error": "Route not found."})
+
+    def do_POST(self) -> None:
+        if not self._allowed():
+            return
+        if self.path != "/api/messages":
+            self._json(404, {"error": "Route not found."})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._json(415, {"error": "Send a JSON message."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_MESSAGE_BYTES * 8:
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if (
+                not isinstance(message, str)
+                or not message.strip()
+                or len(message.encode()) > MAX_MESSAGE_BYTES
+            ):
+                raise ValueError
+        except (ValueError, UnicodeError):
+            self._json(
+                400,
+                {"error": f"Enter a message of up to {MAX_MESSAGE_BYTES} UTF-8 bytes."},
+            )
+            return
+        if message.strip() == "/quit":
+            self._json(400, {"error": "Close the server from its terminal."})
+        elif self.server.session.submit(message.strip()):
+            self._json(202, {"accepted": True})
+        else:
+            self._json(409, {"error": "The chat is busy or has stopped."})
+
+
+def serve(args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner) -> None:
+    if not 0 <= args.port <= 65535:
+        raise ValueError("Use a port from 0 to 65535")
+    host = IPv4Address(args.host)
+    session = WebSession(args, ollama, run_chat)
+    with WebServer(host, args.port, session) as server:
+        address = "<pi-ip>" if host.is_unspecified else str(host)
+        print(
+            f"Hippocampus inspector: http://{address}:{server.server_port}", flush=True
+        )
+        session.thread.start()
+        try:
+            server.serve_forever()
+        finally:
+            session.close()

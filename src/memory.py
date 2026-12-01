@@ -123,6 +123,22 @@ class MemoryStore:
                 )
             }
 
+    def memory_records(self) -> list[dict[str, object]]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return [
+                {
+                    "id": memory_id,
+                    "kind": kind,
+                    "speaker": speaker,
+                    "spoken_at": spoken_at,
+                    "text": text,
+                }
+                for memory_id, kind, speaker, spoken_at, text in connection.execute("""
+                    SELECT id, kind, speaker, spoken_at, text FROM memories
+                    ORDER BY spoken_at DESC, id DESC
+                """)
+            ]
+
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(

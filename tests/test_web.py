@@ -1,0 +1,83 @@
+import argparse
+import tempfile
+import unittest
+from collections.abc import Callable
+from io import BytesIO
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from src.ollama import Ollama
+from src.trace import Trace
+from src.web import WebSession
+
+
+class WebSessionTest(unittest.TestCase):
+    def test_web_turns_track_busy_state_and_preserve_recorded_context(self) -> None:
+        received, release, finished = Event(), Event(), Event()
+
+        def run_chat(
+            args: argparse.Namespace,
+            ollama: Ollama,
+            *,
+            console: Trace,
+            read_input: Callable[[], str],
+        ) -> None:
+            history: list[str] = []
+            console.emit("context.restored", detail={"history": history})
+            message = read_input()
+            assert ollama.on_chat_chunk is not None
+            ollama.on_chat_chunk("Hel")
+            received.set()
+            if release.wait(3):
+                history.append(message)
+                console.emit("turn.finished", turn=1, detail={"reply": message})
+                finished.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            args = argparse.Namespace(db=Path(directory) / "test.sqlite3")
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            session = WebSession(args, ollama, run_chat)
+            session.thread.start()
+            try:
+                self.assertTrue(session.submit("Hello."))
+                self.assertTrue(received.wait(3))
+                self.assertIsNotNone(session.snapshot(0)["busy_ms"])
+                self.assertEqual(session.snapshot(0)["draft"], "Hel")
+                self.assertFalse(session.submit("Too early."))
+                release.set()
+                self.assertTrue(finished.wait(3))
+                self.assertEqual(session.snapshot(0)["cursor"], 2)
+                self.assertIsNone(session.snapshot(0)["busy_ms"])
+                self.assertEqual(session.snapshot(0)["draft"], "")
+                self.assertEqual(session.events[0]["context"], {"history": []})
+                self.assertEqual(session.events[1]["context"], {"reply": "Hello."})
+                self.assertEqual(session.snapshot(2)["events"], [])
+            finally:
+                release.set()
+                session.close()
+
+    def test_stream_preserves_final_text_and_tool_metadata(self) -> None:
+        received: list[str | None] = []
+        ollama = Ollama(
+            "http://localhost", "chat", "embed", 1, on_chat_chunk=received.append
+        )
+        chunks = BytesIO(
+            b'{"message":{"content":"Draft"},"done":false}\n'
+            b'{"message":{"content":"","tool_calls":[{"function":{"name":"search_memories",'
+            b'"arguments":{"query":"tea"}}}]},"done":false}\n'
+            b'{"message":{"content":" text"},"done":true,"prompt_eval_count":42,'
+            b'"done_reason":"stop"}\n'
+        )
+        with patch("src.ollama.urlopen", return_value=chunks):
+            reply = ollama.chat(
+                [{"role": "user", "content": "Tea?"}], temperature=0, tools=[{}]
+            )
+
+        self.assertEqual(received, [None, "Draft", None])
+        self.assertEqual(reply.text, "Draft text")
+        self.assertEqual(reply.prompt_tokens, 42)
+        self.assertEqual(reply.done_reason, "stop")
+        assert reply.tool_call is not None
+        self.assertEqual(reply.tool_call.name, "search_memories")
+        self.assertEqual(reply.tool_call.arguments, {"query": "tea"})

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Hippocampus · Chat inspector</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/vendor/markdown-it-15.0.3.min.js" defer></script>
+  <script src="/vendor/katex-0.19.1.min.js" defer></script>
+  <script src="/response.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <h1>Hippocampus</h1>
+    </div>
+    <div class="runtime">
+      <span id="model" class="model mono">Connecting</span>
+      <span id="connection" class="connection" role="status"><i></i><span>Connecting</span></span>
+    </div>
+  </header>
+  <main class="workspace">
+    <section class="panel conversation" aria-labelledby="chat-heading">
+      <h2 id="chat-heading" class="visually-hidden">Conversation</h2>
+      <div id="transcript" class="transcript" role="log" aria-label="Conversation" aria-live="polite">
+        <div class="empty-chat" id="empty-chat"><h3>Start a conversation</h3></div>
+      </div>
+      <div id="chat-error" class="chat-error" role="alert" hidden></div>
+      <form id="composer" class="composer">
+        <label class="visually-hidden" for="message">Message</label>
+        <textarea id="message" rows="2" placeholder="Write a message…" required></textarea>
+        <button class="send" type="submit" id="send" disabled>Send</button>
+      </form>
+    </section>
+    <section class="panel inspector" aria-labelledby="inspect-heading">
+      <header class="panel-heading">
+        <h2 id="inspect-heading">Inspector <span id="selection"></span></h2>
+        <button class="pill follow" id="follow" type="button" aria-pressed="true">Live</button>
+      </header>
+      <div class="metrics" aria-label="Turn metrics">
+        <div class="metric"><span>Response</span><strong id="time-total">—</strong></div>
+        <div class="metric"><span>Prefill</span><strong id="time-prefill">—</strong></div>
+        <div class="metric"><span>Generate</span><strong id="time-decode">—</strong></div>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Inspector views">
+        <button id="tab-turn" type="button" role="tab" aria-controls="view-turn" aria-selected="true">Overview</button>
+        <button id="tab-context" type="button" role="tab" aria-controls="view-context" aria-selected="false" tabindex="-1">Context</button>
+        <button id="tab-tools" type="button" role="tab" aria-controls="view-tools" aria-selected="false" tabindex="-1">Tools</button>
+        <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Memory</button>
+      </div>
+      <div class="inspection-content">
+        <div id="view-turn" role="tabpanel" aria-labelledby="tab-turn"></div>
+        <div id="view-context" role="tabpanel" aria-labelledby="tab-context" hidden></div>
+        <div id="view-tools" role="tabpanel" aria-labelledby="tab-tools" hidden></div>
+        <div id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
+          <label class="visually-hidden" for="memory-filter">Filter memories</label>
+          <input type="search" id="memory-filter" placeholder="Filter stored memories">
+          <div id="memory-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

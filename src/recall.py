@@ -8,9 +8,9 @@ from time import perf_counter
 
 from .chat import MAX_MESSAGE_BYTES, memory_decision, recall_query
 from .memory import MemoryStore
-from .ollama import Message, Ollama, OllamaError, ToolCall
+from .ollama import Message, Ollama, OllamaError, Reply, ToolCall
 
-CHAT_OUTPUT_TOKENS = 64
+CHAT_OUTPUT_TOKENS = 128
 PERSONAL = re.compile(r"\b(?:i|my|me|mine)\b", re.IGNORECASE)
 RECALL_CUES = re.compile(
     r"\b(?:remember|recall|said|tell|told|prefer|favorite|usually|like)\b",
@@ -98,7 +98,7 @@ def use_profile_fact(
     value: str,
     *,
     show_memory: bool,
-) -> str:
+) -> Reply:
     if show_memory:
         print("Memory lookup: found", file=sys.stderr)
     result = json.dumps(
@@ -116,7 +116,7 @@ def respond_with_memory(
     min_gap: float,
     *,
     show_memory: bool,
-) -> tuple[str, bool]:
+) -> tuple[Reply, bool]:
     messages: list[Message] = [*history, {"role": "user", "content": current}]
     started = perf_counter()
     profile = profile_candidate(store, current)
@@ -151,7 +151,6 @@ def respond_with_memory(
         messages,
         temperature=0,
         max_tokens=CHAT_OUTPUT_TOKENS,
-        stop=("\n\n",),
         tools=memory_tools(keys),
     )
     call = reply.tool_call
@@ -161,7 +160,7 @@ def respond_with_memory(
         fallback = recall_query(history, current)
         if fallback is None:
             ollama.debug("memory.skipped", reason="no_lookup_requested")
-            return reply.text, False
+            return reply, False
         source = "fallback"
         call = ToolCall("search_memories", {"query": fallback, "evidence": current})
     ollama.debug(
@@ -185,10 +184,10 @@ def respond_with_memory(
             followup=not bool(reply.text),
         )
         if reply.text:
-            return reply.text, False
+            return reply, False
         return ollama.chat(
-            messages, temperature=0, max_tokens=CHAT_OUTPUT_TOKENS, stop=("\n\n",)
-        ).text, False
+            messages, temperature=0, max_tokens=CHAT_OUTPUT_TOKENS
+        ), False
 
     matches = []
     started = perf_counter()
@@ -241,7 +240,7 @@ def respond_with_memory(
             file=sys.stderr,
         )
     if reply.tool_call is None and memory is None:
-        return reply.text, False
+        return reply, False
     result = json.dumps(
         {"past_excerpt": asdict(memory) if memory else None}, ensure_ascii=False
     )
@@ -252,12 +251,11 @@ def respond_with_memory(
 
 def continue_with_memory(
     ollama: Ollama, messages: list[Message], call: ToolCall, result: str, *, found: bool
-) -> str:
+) -> Reply:
     ollama.debug("tool.followup", tool=call.name, memory_included=found)
     return ollama.chat(
         messages,
         temperature=0,
         max_tokens=CHAT_OUTPUT_TOKENS,
-        stop=("\n\n",),
         tool_result=(call, result),
-    ).text
+    )

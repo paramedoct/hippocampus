@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -40,10 +41,18 @@ def event_category(event: str, scope: str) -> str:
 
 
 class Trace:
-    def __init__(self, *, terminal: bool, path: Path | None, context: bool) -> None:
+    def __init__(
+        self,
+        *,
+        terminal: bool,
+        path: Path | None,
+        context: bool,
+        listener: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
         self.terminal = terminal
         self.path = path
         self.context = context
+        self.listener = listener
         self.session = uuid4().hex
         self.lock = Lock()
         self._reading_input = False
@@ -108,6 +117,8 @@ class Trace:
         if self.context and detail is not None:
             record["context"] = detail
         with self.lock:
+            if self.listener is not None:
+                self.listener(record)
             if self.terminal:
                 category = event_category(event, scope)
                 label = category.upper()

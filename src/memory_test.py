@@ -82,7 +82,10 @@ def show_event(console: Trace, row: dict[str, Any]) -> None:
     if detail is not None and event == "context.selected":
         print(f"› {detail['current']}", file=sys.stderr, flush=True)
     if detail is not None and event == "turn.finished":
-        console.answer(detail["reply"], stream=sys.stderr)
+        reply = detail["reply"]
+        if row.get("output_limit_reached"):
+            reply += "\n\n[Output limit reached]"
+        console.answer(reply, stream=sys.stderr)
     fields = {
         key: value
         for key, value in row.items()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import perf_counter
 from typing import TypedDict
@@ -31,6 +32,7 @@ class Reply:
     text: str
     prompt_tokens: int | None
     tool_call: ToolCall | None = None
+    done_reason: str | None = None
 
 
 class OllamaError(RuntimeError):
@@ -46,6 +48,7 @@ class Ollama:
     trace: Trace | None = None
     trace_scope: str = "chat"
     trace_turn: int | None = None
+    on_chat_chunk: Callable[[str | None], None] | None = None
 
     def debug(
         self, event: str, *, detail: dict[str, object] | None = None, **fields: object
@@ -60,8 +63,11 @@ class Ollama:
             )
 
     def _post(self, path: str, payload: dict[str, object]) -> dict[str, object]:
+        request = self._request
+        if payload.get("stream") is True:
+            request = self._request_stream
         if self.trace is None:
-            return self._request(path, payload)
+            return request(path, payload)
         messages = payload.get("messages")
         self.debug(
             "ollama.request",
@@ -73,7 +79,7 @@ class Ollama:
         )
         started = perf_counter()
         try:
-            data = self._request(path, payload)
+            data = request(path, payload)
         except OllamaError:
             self.debug(
                 "ollama.error",
@@ -103,12 +109,15 @@ class Ollama:
         )
         return data
 
-    def _request(self, path: str, payload: dict[str, object]) -> dict[str, object]:
-        request = Request(
+    def _build_request(self, path: str, payload: dict[str, object]) -> Request:
+        return Request(
             self.url.rstrip("/") + path,
             data=json.dumps(payload, ensure_ascii=False).encode(),
             headers={"Content-Type": "application/json"},
         )
+
+    def _request(self, path: str, payload: dict[str, object]) -> dict[str, object]:
+        request = self._build_request(path, payload)
         try:
             with urlopen(request, timeout=self.timeout) as response:
                 data: object = json.load(response)
@@ -121,6 +130,51 @@ class Ollama:
         if not isinstance(data, dict) or "error" in data:
             raise OllamaError(f"Unexpected Ollama response from {path}")
         return data
+
+    def _request_stream(
+        self, path: str, payload: dict[str, object]
+    ) -> dict[str, object]:
+        parts: list[str] = []
+        calls: list[object] = []
+        on_chunk = self.on_chat_chunk
+        if on_chunk is not None:
+            on_chunk(None)
+        request = self._build_request(path, payload)
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                for line in response:
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    if not isinstance(data, dict) or "error" in data:
+                        raise OllamaError(f"Unexpected Ollama response from {path}")
+                    message = data.get("message")
+                    if isinstance(message, dict):
+                        new_calls = message.get("tool_calls")
+                        if isinstance(new_calls, list) and new_calls:
+                            if not calls and on_chunk is not None:
+                                on_chunk(None)
+                            calls.extend(new_calls)
+                        content = message.get("content")
+                        if isinstance(content, str) and content:
+                            parts.append(content)
+                            if not calls and on_chunk is not None:
+                                on_chunk(content)
+                    if data.get("done") is True:
+                        data["message"] = {
+                            "role": "assistant",
+                            "content": "".join(parts),
+                        }
+                        if calls:
+                            data["message"]["tool_calls"] = calls
+                        return data
+        except HTTPError as error:
+            raise OllamaError(f"Ollama {path} returned HTTP {error.code}") from error
+        except (URLError, TimeoutError) as error:
+            raise OllamaError(f"Ollama {path} at {self.url}: {error}") from error
+        except (ValueError, OSError) as error:
+            raise OllamaError(f"Could not read Ollama {path}: {error}") from error
+        raise OllamaError(f"Ollama stream ended before completion: {path}")
 
     def embed(self, text: str) -> tuple[float, ...]:
         data = self._post(
@@ -150,7 +204,6 @@ class Ollama:
         temperature: float,
         seed: int = 0,
         max_tokens: int = 256,
-        stop: tuple[str, ...] = (),
         response_format: dict[str, object] | None = None,
         tools: list[dict[str, object]] | None = None,
         tool_result: tuple[ToolCall, str] | None = None,
@@ -181,7 +234,7 @@ class Ollama:
             {
                 "model": self.chat_model,
                 "messages": request_messages,
-                "stream": False,
+                "stream": self.on_chat_chunk is not None and response_format is None,
                 "think": False,
                 **({"format": response_format} if response_format else {}),
                 **({"tools": tools} if tools else {}),
@@ -190,7 +243,6 @@ class Ollama:
                     "num_predict": max_tokens,
                     "temperature": temperature,
                     "seed": seed,
-                    **({"stop": stop} if stop else {}),
                 },
             },
         )
@@ -206,8 +258,10 @@ class Ollama:
                 name, arguments = function.get("name"), function.get("arguments")
                 if isinstance(name, str) and isinstance(arguments, dict):
                     requested_call = ToolCall(name, arguments)
+        done_reason = data.get("done_reason")
         return Reply(
             message["content"],
             tokens if isinstance(tokens, int) else None,
             requested_call,
+            done_reason if isinstance(done_reason, str) else None,
         )
