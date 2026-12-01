@@ -7,10 +7,10 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from src.chat import select_memory
+from src.chat import select_memory, trim_session_history
 from src.main import main
 from src.memory import Match, Memory, MemoryStore
-from src.ollama import Ollama
+from src.ollama import Message, Ollama
 from src.recall import respond_with_memory
 from src.trace import Trace
 
@@ -25,6 +25,18 @@ def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, ob
 
 
 class ChatTest(unittest.TestCase):
+    def test_session_context_only_trims_after_the_byte_budget_is_exceeded(self) -> None:
+        history: list[Message] = []
+        for _ in range(6):
+            history.extend(
+                (
+                    {"role": "user", "content": "a" * 1000},
+                    {"role": "assistant", "content": "b" * 1000},
+                )
+            )
+        self.assertEqual(trim_session_history(history[:10]), history[:10])
+        self.assertEqual(trim_session_history(history), history[6:])
+
     def test_cli_recalls_a_memory_in_a_new_session(self) -> None:
         requests: list[tuple[str, dict[str, object]]] = []
 
@@ -253,6 +265,41 @@ class ChatTest(unittest.TestCase):
             ],
         )
         self.assertIn("오늘 보고 왔어.", chats[1][-1]["content"])
+
+    def test_live_context_keeps_the_exact_prefix_after_three_turns(self) -> None:
+        payloads: list[dict[str, object]] = []
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            assert isinstance(request.data, bytes)
+            payloads.append(json.loads(request.data))
+            return io.BytesIO(b'{"message":{"content":"Okay."}}')
+
+        inputs = ["First.", "Second.", "Third.", "Fourth.", "Fifth."]
+        load_recent = MemoryStore.load_recent_messages
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen", side_effect=respond),
+            patch("builtins.input", side_effect=[*inputs, "/quit"]),
+            patch.object(
+                MemoryStore,
+                "load_recent_messages",
+                autospec=True,
+                side_effect=load_recent,
+            ) as restored,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                main(["--db", str(Path(directory) / "memory.sqlite3"), "chat"]), 0
+            )
+            restored.assert_called_once()
+
+        self.assertEqual(len(payloads), len(inputs))
+        expected = []
+        for current, payload in zip(inputs, payloads, strict=True):
+            expected.append({"role": "user", "content": current})
+            self.assertEqual(payload["messages"], expected)
+            self.assertEqual(payload["tools"], payloads[0]["tools"])
+            expected.append({"role": "assistant", "content": "Okay."})
 
     def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:
         a = Memory(1, "user", "2026-01-01T00:00:00+00:00", "Interview")

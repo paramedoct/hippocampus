@@ -92,6 +92,7 @@ class Ollama:
             endpoint=path,
             elapsed_ms=round((perf_counter() - started) * 1000, 1),
             prompt_tokens=data.get("prompt_eval_count"),
+            cached_tokens=data.get("prompt_eval_cached_count"),
             output_tokens=data.get("eval_count"),
             stop_reason=data.get("done_reason"),
             tool_call_count=len(tool_calls) if isinstance(tool_calls, list) else 0,

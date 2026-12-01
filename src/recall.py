@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict
 from time import perf_counter
 
-from .chat import MAX_MESSAGE_BYTES, build_messages, memory_decision, recall_query
+from .chat import MAX_MESSAGE_BYTES, memory_decision, recall_query
 from .memory import MemoryStore
 from .ollama import Message, Ollama, OllamaError, ToolCall
 
@@ -117,12 +117,7 @@ def respond_with_memory(
     *,
     show_memory: bool,
 ) -> tuple[str, bool]:
-    messages = build_messages(history, current, None)
-    messages[-1]["content"] = (
-        "Reply briefly to the current user. Use tools only when the reply requires a fact "
-        "from another conversation. For greetings and small talk, reply normally.\n\n"
-        + messages[-1]["content"]
-    )
+    messages: list[Message] = [*history, {"role": "user", "content": current}]
     started = perf_counter()
     profile = profile_candidate(store, current)
     if profile is not None:

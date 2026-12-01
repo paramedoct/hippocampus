@@ -12,8 +12,8 @@ from time import perf_counter
 from .chat import (
     MAX_MESSAGE_BYTES,
     RECENT_TURNS,
-    build_messages,
     recent_history,
+    trim_session_history,
     unresolved_topic,
 )
 from .episodes import MemoryWorker
@@ -140,7 +140,7 @@ def chat_loop(
     worker: MemoryWorker | None,
     console: Trace,
 ) -> None:
-    history = store.load_recent_messages(RECENT_TURNS) if store else []
+    history = recent_history(store.load_recent_messages(RECENT_TURNS)) if store else []
     ollama.debug("context.restored", messages=len(history), detail={"history": history})
     turn = 0
     while True:
@@ -162,7 +162,8 @@ def chat_loop(
                 file=sys.stderr,
             )
             continue
-        recent = recent_history(history)
+        previous_count = len(history)
+        history = trim_session_history(history)
         turn += 1
         started = perf_counter()
         client = (
@@ -170,39 +171,40 @@ def chat_loop(
         )
         client.debug(
             "context.selected",
-            messages=len(recent),
-            dropped_messages=len(history) - len(recent),
-            history_bytes=sum(len(message["content"].encode()) for message in recent),
-            detail={"history": recent, "current": current},
+            messages=len(history),
+            dropped_messages=previous_count - len(history),
+            history_bytes=sum(len(message["content"].encode()) for message in history),
+            detail={"history": history, "current": current},
         )
         if store is not None:
             reply, recalled = respond_with_memory(
                 client,
                 store,
-                recent,
+                history,
                 current,
                 args.min_score,
                 args.min_gap,
                 show_memory=args.show_memory,
             )
             store.save_turn(current, reply, recalled=recalled)
-            history = store.load_recent_messages(RECENT_TURNS)
         else:
             client.debug("memory.disabled")
             recalled = False
-            clarification = unresolved_topic(recent, current)
+            clarification = unresolved_topic(history, current)
             if clarification:
                 client.debug("response.clarification", source="local_rule")
                 reply = clarification
             else:
                 reply = client.chat(
-                    build_messages(recent, current, None), temperature=0.7
+                    [*history, {"role": "user", "content": current}], temperature=0.7
                 ).text
-            history = [
-                *recent,
-                {"role": "user", "content": current},
-                {"role": "assistant", "content": reply},
-            ]
+        if not recalled:
+            history.extend(
+                (
+                    {"role": "user", "content": current},
+                    {"role": "assistant", "content": reply},
+                )
+            )
         if console.terminal:
             console.answer(reply)
         else:

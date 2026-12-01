@@ -9,6 +9,8 @@ from .ollama import Message
 
 MAX_MESSAGE_BYTES = 1000
 RECENT_TURNS = 3
+SESSION_HISTORY_BYTES = 10_000
+SESSION_HISTORY_AFTER_TRIM_BYTES = 7_500
 PAST_REFERENCE = re.compile(
     r"(?:지난번(?:에)?|저번(?:에)?|그때|예전(?:에)?|전에)\s*"
     r"(?:말(?:했|한|하던)|얘기(?:했|한|하던)|이야기(?:했|한|하던)|기억나)"
@@ -60,6 +62,18 @@ def recent_history(history: list[Message]) -> list[Message]:
     while len(recent) > 2 and sum(len(m["content"].encode()) for m in recent) > 1500:
         recent = recent[2:]
     return recent
+
+
+def trim_session_history(history: list[Message]) -> list[Message]:
+    sizes = [len(message["content"].encode()) for message in history]
+    total = sum(sizes)
+    if total <= SESSION_HISTORY_BYTES:
+        return history
+    start = 0
+    while total > SESSION_HISTORY_AFTER_TRIM_BYTES and start + 2 < len(history):
+        total -= sizes[start] + sizes[start + 1]
+        start += 2
+    return history[start:]
 
 
 def search_query(history: list[Message], current: str) -> str:
