@@ -109,21 +109,29 @@ def build_messages(
         raise ValueError(f"User message exceeds {MAX_MESSAGE_BYTES} UTF-8 bytes")
     korean = HANGUL.search(current) is not None
     guidance = (
-        "한국어로 자연스럽게 대화해. 사용자가 말하지 않은 감정이나 결과는 단정하지 마. "
-        "주제가 모호하면 짧게 한 가지를 물어봐."
+        "한국어로 자연스럽고 편하게 대화해. 보통 한두 문장으로 "
+        "답하고, 목록이나 제목은 요청받았을 때만 써. 일상 이야기를 들으면 해결책이나 "
+        "감정 분석부터 하지 말고, 먼저 그 말에 가볍고 구체적으로 반응해. 질문은 꼭 "
+        "필요할 때만 하나 하고, 사용자가 말하지 않은 감정이나 경험은 지어내지 마."
         if korean
-        else "Respond conversationally in the user's language. Avoid assuming unstated "
-        "feelings or outcomes. If the topic is unclear, ask one brief question."
+        else "Respond naturally and concisely in the user's language. "
+        "Usually use one or two sentences; avoid lists unless requested. Do not turn casual "
+        "remarks into advice or emotional analysis. First react to what the user shared. "
+        "Ask a question only when it naturally helps the conversation, and do not invent "
+        "the user's feelings or experiences."
     )
     if memory is not None:
         excerpt = json.dumps(asdict(memory), ensure_ascii=False)
         guidance += (
-            " 과거 발췌는 주제를 파악하는 데만 참고하고 최근 대화를 우선해."
-            if korean
-            else " Use the past excerpt only to identify the topic. Prioritize recent dialogue."
+            (
+                " 과거 발췌는 관련 있을 때만 참고하고, 최근 대화의 흐름을 우선해."
+                if korean
+                else " Use the past excerpt only when relevant and prioritize recent dialogue."
+            )
         )
-        past_label = "과거 대화 발췌" if korean else "Past conversation excerpt"
-        guidance = f"{guidance}\n\n{past_label}:\n{excerpt}"
-    current_label = "현재 사용자 메시지" if korean else "Current user message"
-    current = f"{guidance}\n\n{current_label}:\n{current}"
-    return [*history, {"role": "user", "content": current}]
+        guidance += f"\n\nPast conversation excerpt:\n{excerpt}"
+    return [
+        {"role": "system", "content": guidance},
+        *history,
+        {"role": "user", "content": current},
+    ]

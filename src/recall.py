@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict
 from time import perf_counter
 
-from .chat import MAX_MESSAGE_BYTES, memory_decision, recall_query
+from .chat import MAX_MESSAGE_BYTES, build_messages, memory_decision, recall_query
 from .memory import MemoryStore
 from .ollama import Message, Ollama, OllamaError, Reply, ToolCall
 
@@ -66,7 +66,7 @@ def respond_with_memory(
     *,
     show_memory: bool,
 ) -> tuple[Reply, bool]:
-    messages: list[Message] = [*history, {"role": "user", "content": current}]
+    messages = build_messages(history, current, None)
     reply = ollama.chat(
         messages,
         temperature=0,

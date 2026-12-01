@@ -291,13 +291,14 @@ class ChatTest(unittest.TestCase):
 
         self.assertEqual(len(chats), 2)
         self.assertEqual(
-            chats[1][:2],
+            chats[1][1:3],
             [
                 {"role": "user", "content": "내일 면접이라 긴장돼."},
                 {"role": "assistant", "content": "면접 이야기구나."},
             ],
         )
-        self.assertIn("오늘 보고 왔어.", chats[1][-1]["content"])
+        self.assertIn("한두 문장", chats[1][0]["content"])
+        self.assertEqual(chats[1][-1], {"role": "user", "content": "오늘 보고 왔어."})
 
     def test_live_context_keeps_the_exact_prefix_after_three_turns(self) -> None:
         payloads: list[dict[str, object]] = []
@@ -327,7 +328,10 @@ class ChatTest(unittest.TestCase):
             restored.assert_called_once()
 
         self.assertEqual(len(payloads), len(inputs))
-        expected = []
+        system_prompt = payloads[0]["messages"][0]
+        self.assertEqual(system_prompt["role"], "system")
+        self.assertIn("one or two sentences", system_prompt["content"])
+        expected = [system_prompt]
         for current, payload in zip(inputs, payloads, strict=True):
             expected.append({"role": "user", "content": current})
             self.assertEqual(payload["messages"], expected)

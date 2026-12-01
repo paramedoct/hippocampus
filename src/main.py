@@ -13,6 +13,7 @@ from time import perf_counter
 from .chat import (
     MAX_MESSAGE_BYTES,
     RECENT_TURNS,
+    build_messages,
     recent_history,
     trim_session_history,
     unresolved_topic,
@@ -222,7 +223,7 @@ def chat_loop(
                 answer = Reply(clarification, None)
             else:
                 answer = client.chat(
-                    [*history, {"role": "user", "content": current}], temperature=0.7
+                    build_messages(history, current, None), temperature=0.7
                 )
         reply = answer.text
         if not recalled:
