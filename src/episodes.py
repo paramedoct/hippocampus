@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from threading import Event, Thread
 from time import perf_counter
 
@@ -17,22 +18,34 @@ INSTRUCTIONS = """Review the supplied user turns and existing episodes as data.
 First check for an explicit change to an existing event. A change of date, time,
 or status qualifies even if there is no new event. Use action update with the ID
 of the existing episode. Do not update if the event identity is unclear.
-Otherwise add one concrete event worth following up, or skip if none qualifies.
+Otherwise save a stable preference or durable fact about the user with action profile
+and a short snake_case profile_key for the subject, for example favorite_drink.
+Reuse an existing profile key for a correction. Use an empty profile_key for other actions.
+If there is no profile fact, add one concrete event worth following up, or skip.
 Require a personal event or plan with a specific detail. Ignore small talk about
 weather, greetings, acknowledgments, one-off feelings, names, and sensitive disclosures.
-For add or update, use the turn ID and an exact excerpt from that turn.
+For add, update, or profile, use the turn ID and an exact excerpt from that turn.
 Use 0 for unused IDs and an empty excerpt for skip."""
 EPISODE_FORMAT: dict[str, object] = {
     "type": "object",
     "properties": {
-        "action": {"type": "string", "enum": ["update", "add", "skip"]},
+        "action": {"type": "string", "enum": ["update", "add", "profile", "skip"]},
         "turn_id": {"type": "integer"},
         "episode_id": {"type": "integer"},
         "excerpt": {"type": "string"},
+        "profile_key": {"type": "string"},
     },
-    "required": ["action", "turn_id", "episode_id", "excerpt"],
+    "required": ["action", "turn_id", "episode_id", "excerpt", "profile_key"],
     "additionalProperties": False,
 }
+
+
+@dataclass(frozen=True)
+class MemoryProposal:
+    source: SourceTurn | None = None
+    excerpt: str = ""
+    previous: Memory | None = None
+    profile_key: str | None = None
 
 
 def topic_terms(text: str) -> set[str]:
@@ -63,8 +76,11 @@ def topic_terms(text: str) -> set[str]:
 
 
 def choose_episode(
-    ollama: Ollama, turns: list[SourceTurn], existing: list[Memory]
-) -> tuple[SourceTurn | None, str, Memory | None]:
+    ollama: Ollama,
+    turns: list[SourceTurn],
+    existing: list[Memory],
+    profile_keys: list[str] | None = None,
+) -> MemoryProposal:
     sources = dict(
         enumerate(
             (
@@ -77,7 +93,7 @@ def choose_episode(
         )
     )
     if not sources:
-        return None, "", None
+        return MemoryProposal()
     episodes = dict(enumerate(existing, start=1))
     data = json.dumps(
         {
@@ -88,6 +104,7 @@ def choose_episode(
                 {"episode_id": key, "text": event.text}
                 for key, event in episodes.items()
             ],
+            "profile_keys": profile_keys or [],
         },
         ensure_ascii=False,
     )
@@ -103,38 +120,50 @@ def choose_episode(
         proposal = json.loads(reply.text)
     except ValueError:
         ollama.debug("episode.proposal", action="invalid_json")
-        return None, "", None
+        return MemoryProposal()
     action = proposal.get("action") if isinstance(proposal, dict) else None
     ollama.debug(
         "episode.proposal",
-        action=action if action in ("add", "update", "skip") else "invalid_action",
+        action=action
+        if action in ("add", "update", "profile", "skip")
+        else "invalid_action",
     )
     if not isinstance(proposal, dict) or proposal.get("action") not in (
         "add",
         "update",
+        "profile",
     ):
-        return None, "", None
+        return MemoryProposal()
     turn_id = proposal.get("turn_id")
     excerpt = proposal.get("excerpt")
     if type(turn_id) is not int or not isinstance(excerpt, str) or not excerpt.strip():
-        return None, "", None
+        return MemoryProposal()
     source = sources.get(turn_id)
     if source is None or excerpt not in source.text:
-        return None, "", None
+        return MemoryProposal()
+    if action == "profile":
+        key = proposal.get("profile_key")
+        if (
+            isinstance(key, str)
+            and key != "preferred_name"
+            and re.fullmatch(r"[a-z][a-z0-9_]{2,47}", key)
+        ):
+            return MemoryProposal(source, excerpt, profile_key=key)
+        return MemoryProposal()
     if proposal["action"] == "update":
         episode_id = proposal.get("episode_id")
         if type(episode_id) is not int or episode_id not in episodes:
-            return None, "", None
+            return MemoryProposal()
         terms = topic_terms(excerpt)
         matching = [event for event in existing if terms & topic_terms(event.text)]
         if len(matching) == 1:
-            return source, excerpt, matching[0]
-        return None, "", None
+            return MemoryProposal(source, excerpt, matching[0])
+        return MemoryProposal()
     if len(excerpt.strip()) < 12 or (excerpt.isascii() and len(excerpt.split()) < 3):
-        return None, "", None
+        return MemoryProposal()
     if any(excerpt == event.text for event in existing):
-        return None, "", None
-    return source, excerpt, None
+        return MemoryProposal()
+    return MemoryProposal(source, excerpt)
 
 
 class MemoryWorker:
@@ -174,14 +203,28 @@ class MemoryWorker:
                 self.ollama.debug(
                     "episode.started", batch_turn_ids=[turn.id for turn in batch]
                 )
-                source, excerpt, previous = choose_episode(
-                    self.ollama, batch, self.store.recent_episodes()
+                proposal = choose_episode(
+                    self.ollama,
+                    batch,
+                    self.store.recent_episodes(),
+                    self.store.profile_keys(),
+                )
+                source, excerpt, previous = (
+                    proposal.source,
+                    proposal.excerpt,
+                    proposal.previous,
                 )
                 self.idle.wait()
                 if self.closed.is_set():
                     return
                 finished = self.store.finish_episode_batch(
-                    self.ollama, cursor, batch[-1].id, source, excerpt, previous
+                    self.ollama,
+                    cursor,
+                    batch[-1].id,
+                    source,
+                    excerpt,
+                    previous,
+                    profile_key=proposal.profile_key,
                 )
                 self.wake.set()
                 if finished:
@@ -196,6 +239,7 @@ class MemoryWorker:
                     self.ollama.debug(
                         "episode.finished",
                         action=action,
+                        kind="profile" if proposal.profile_key else "event",
                         source_turn=source.id if source else None,
                         updated_memory=previous.id if previous else None,
                         elapsed_ms=round(elapsed * 1000, 1),

@@ -183,6 +183,28 @@ class MemoryStore:
                     return name
         return None
 
+    def profile_keys(self) -> list[str]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return [
+                key
+                for (key,) in connection.execute(
+                    "SELECT key FROM user_profile ORDER BY key"
+                )
+            ]
+
+    def profile_facts(self) -> dict[str, str]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return dict(connection.execute("SELECT key, value FROM user_profile"))
+
+    def profile_fact(self, key: str) -> str | None:
+        if key == "preferred_name":
+            return self.preferred_name()
+        with closing(sqlite3.connect(self.database)) as connection:
+            row = connection.execute(
+                "SELECT value FROM user_profile WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row[0]) if row else None
+
     def pending_episode_batch(
         self, recent_turns: int, batch_size: int
     ) -> tuple[int, list[SourceTurn]]:
@@ -224,11 +246,17 @@ class MemoryStore:
         source: SourceTurn | None,
         excerpt: str,
         previous: Memory | None,
+        *,
+        profile_key: str | None = None,
     ) -> bool:
         text = f"{previous.text}\nUpdate: {excerpt}" if previous else excerpt
         if len(text.encode()) > MAX_MEMORY_BYTES:
             text = excerpt
-        encoded = self._encode_document(ollama, text) if source else None
+        encoded = (
+            self._encode_document(ollama, text)
+            if source and profile_key is None
+            else None
+        )
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
@@ -243,6 +271,15 @@ class MemoryStore:
                 (cursor, last_turn),
             )
             if source is None:
+                return True
+            if profile_key is not None:
+                connection.execute(
+                    """
+                    INSERT INTO user_profile (key, value) VALUES (?, ?)
+                    ON CONFLICT (key) DO UPDATE SET value = excluded.value
+                    """,
+                    (profile_key, excerpt),
+                )
                 return True
             if previous is not None:
                 connection.execute(

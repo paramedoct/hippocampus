@@ -266,12 +266,22 @@ class ChatTest(unittest.TestCase):
             body = request.data
             assert isinstance(body, bytes)
             payload = json.loads(body)
-            self.assertTrue(payload.get("tools"))
-            evidence = payload["messages"][-1]["content"].splitlines()[-1]
-            response = memory_tool_request(
-                "get_preferred_name",
-                {"evidence": evidence},
-            )
+            if payload.get("tools"):
+                self.assertEqual(
+                    [tool["function"]["name"] for tool in payload["tools"]],
+                    ["search_memories"],
+                )
+                evidence = payload["messages"][-1]["content"].splitlines()[-1]
+                response = memory_tool_request(
+                    "search_memories",
+                    {"evidence": evidence, "profile_key": "preferred_name"},
+                )
+            else:
+                fact = json.loads(payload["messages"][-1]["content"])["profile_fact"]
+                self.assertEqual(fact["key"], "preferred_name")
+                response = {
+                    "message": {"content": f"I have your name as {fact['value']}."}
+                }
             return io.BytesIO(json.dumps(response).encode())
 
         with tempfile.TemporaryDirectory() as directory:
@@ -282,9 +292,9 @@ class ChatTest(unittest.TestCase):
                 store.save_turn("I'm changing the subject.", "Okay.")
             self.assertNotIn("Alex", str(store.load_recent_messages(3)))
             args = ["--db", str(db), "chat"]
-            for question, name in (
-                ("hello. do you remember my name?", "Alex"),
-                ("Hey, what did I tell you to call me?", "Morgan"),
+            for question, name, calls in (
+                ("hello. do you remember my name?", "Alex", 1),
+                ("Hey, what did I tell you to call me?", "Morgan", 2),
             ):
                 output = io.StringIO()
                 with (
@@ -293,7 +303,7 @@ class ChatTest(unittest.TestCase):
                     redirect_stdout(output),
                 ):
                     self.assertEqual(main(args), 0)
-                    self.assertEqual(request.call_count, 1)
+                    self.assertEqual(request.call_count, calls)
                 self.assertIn(f"I have your name as {name}.", output.getvalue())
                 self.assertNotIn(
                     f"I have your name as {name}.", str(store.load_recent_messages(3))
@@ -327,8 +337,8 @@ class ChatTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store = MemoryStore(Path(directory) / "memory.sqlite3")
             response = memory_tool_request(
-                "get_preferred_name",
-                {"evidence": prior_question},
+                "search_memories",
+                {"evidence": prior_question, "profile_key": "preferred_name"},
             )
             with (
                 patch.object(
@@ -336,7 +346,7 @@ class ChatTest(unittest.TestCase):
                     "_post",
                     side_effect=[response, {"message": {"content": "Sounds nice."}}],
                 ),
-                patch.object(MemoryStore, "preferred_name") as lookup,
+                patch.object(MemoryStore, "profile_fact") as lookup,
             ):
                 answer = respond_with_memory(
                     ollama,
