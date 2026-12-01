@@ -19,6 +19,7 @@ from .chat import (
 from .episodes import MemoryWorker
 from .evaluation import run_evaluation
 from .memory import MemoryStore
+from .memory_test import run_memory_tests
 from .ollama import Ollama, OllamaError
 from .recall import respond_with_memory
 from .trace import Trace
@@ -79,6 +80,19 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     evaluate.add_argument(
         "--case", help="Run only the named case; omit to run the entire suite"
     )
+    memory_test = commands.add_parser(
+        "memory-test", help="Run randomized chat and restart memory trials (JSONL)"
+    )
+    memory_test.add_argument("--runs", type=int, default=1)
+    memory_test.add_argument(
+        "--seed", type=int, help="Reproduce the randomized case order"
+    )
+    memory_test.add_argument(
+        "--debug-context",
+        action="store_true",
+        help="Show raw model requests and replies",
+    )
+    add_search_options(memory_test)
     return parser.parse_args(argv)
 
 
@@ -207,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     url = args.url if "://" in args.url else f"http://{args.url}"
     ollama = Ollama(url, args.chat_model, args.embedding_model, args.timeout)
     try:
-        if args.command in ("chat", "evaluate") and (
+        if args.command in ("chat", "evaluate", "memory-test") and (
             not -1 <= args.min_score <= 1 or not 0 <= args.min_gap <= 2
         ):
             raise ValueError("Use a score from -1 to 1 and a gap from 0 to 2")
@@ -225,6 +239,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Saved memory {memory.id}")
         elif args.command == "evaluate":
             run_evaluation(ollama, args.case, args.min_score, args.min_gap)
+        elif args.command == "memory-test":
+            return run_memory_tests(
+                ollama,
+                args.runs,
+                args.seed,
+                args.min_score,
+                args.min_gap,
+                debug_context=args.debug_context,
+            )
         else:
             run_chat(args, ollama)
     except (OllamaError, OSError, sqlite3.Error, ValueError) as error:

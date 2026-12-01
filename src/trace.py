@@ -52,10 +52,11 @@ class Trace:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             os.close(fd)
 
-    def answer(self, reply: str) -> None:
+    def answer(self, reply: str, *, stream: TextIO | None = None) -> None:
+        output = stream if stream is not None else sys.stdout
         with self.lock:
-            label = terminal_style("Assistant:", "1;7", sys.stdout)
-            print(f"\n{label} {reply}\n", flush=True)
+            label = terminal_style("Assistant:", "1;7", output)
+            print(f"\n{label} {reply}\n", file=output, flush=True)
 
     def read_input(self) -> str:
         with self.lock:
