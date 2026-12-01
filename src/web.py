@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
 from queue import Queue
+from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 from time import monotonic
 from typing import Protocol
@@ -45,12 +46,36 @@ class ChatRunner(Protocol):
     ) -> None: ...
 
 
+def recall_settings(payload: object) -> tuple[float, float]:
+    if not isinstance(payload, dict):
+        raise ValueError("Expected recall settings.")
+    score, gap = payload.get("min_score"), payload.get("min_gap")
+    if (
+        not isinstance(score, (int, float))
+        or not isinstance(gap, (int, float))
+        or isinstance(score, bool)
+        or isinstance(gap, bool)
+        or not -1 <= score <= 1
+        or not 0 <= gap <= 2
+    ):
+        raise ValueError("Use a score from -1 to 1 and a gap from 0 to 2.")
+    return float(score), float(gap)
+
+
 class WebSession:
     def __init__(
         self, args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner
     ) -> None:
         self.store = MemoryStore(args.db)
         self.lock = Lock()
+        self.args = args
+        self.settings_path = args.db.with_suffix(args.db.suffix + ".recall.json")
+        self.settings = (getattr(args, "min_score", 0.55), getattr(args, "min_gap", 0.04))
+        if self.settings_path.exists():
+            self.settings = recall_settings(
+                json.loads(self.settings_path.read_text(encoding="utf-8"))
+            )
+        args.min_score, args.min_gap = self.settings
         self.messages: Queue[str | None] = Queue()
         self.events: list[dict[str, object]] = []
         self.pending_at: float | None = None
@@ -81,10 +106,26 @@ class WebSession:
                 self.closed = True
                 self.pending_at = None
 
+    def save_settings(self, settings: tuple[float, float]) -> None:
+        with self.lock:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.settings_path.parent, delete=False
+            ) as file:
+                temporary = Path(file.name)
+                try:
+                    json.dump({"min_score": settings[0], "min_gap": settings[1]}, file)
+                    file.flush()
+                    temporary.replace(self.settings_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            self.settings = settings
+
     def _read_input(self) -> str:
         message = self.messages.get()
         if message is None:
             raise EOFError
+        with self.lock:
+            self.args.min_score, self.args.min_gap = self.settings
         return message
 
     def _receive_chunk(self, text: str | None) -> None:
@@ -118,6 +159,9 @@ class WebSession:
                 if self.pending_at is not None
                 else None,
                 "draft": self.draft,
+                "recall_settings": {
+                    "min_score": self.settings[0], "min_gap": self.settings[1]
+                },
                 "error": self.error,
                 "closed": self.closed,
             }
@@ -215,7 +259,7 @@ class WebHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._allowed():
             return
-        if self.path not in ("/api/messages", "/api/conversation/new"):
+        if self.path not in ("/api/messages", "/api/conversation/new", "/api/recall/settings"):
             self._json(404, {"error": "Route not found."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -226,6 +270,16 @@ class WebHandler(BaseHTTPRequestHandler):
             if not 0 < length <= MAX_MESSAGE_BYTES * 8:
                 raise ValueError
             payload = json.loads(self.rfile.read(length))
+            if self.path == "/api/recall/settings":
+                try:
+                    self.server.session.save_settings(recall_settings(payload))
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except OSError:
+                    self._json(503, {"error": "Unable to save recall settings."})
+                else:
+                    self._json(200, {"saved": True})
+                return
             message = (
                 "/new"
                 if self.path == "/api/conversation/new" and payload == {}

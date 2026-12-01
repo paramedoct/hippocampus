@@ -49,6 +49,15 @@
         <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Stored memory</button>
       </div>
       <div class="inspection-content">
+        <details class="detail recall-tuning">
+          <summary>Recall settings</summary>
+          <form id="recall-tuning">
+            <label>Minimum score <input name="min_score" type="number" min="-1" max="1" step="any" required></label>
+            <label>Minimum gap <input name="min_gap" type="number" min="0" max="2" step="any" required></label>
+            <button class="pill follow" type="submit" disabled>Save settings</button>
+            <p id="tuning-status" role="status"></p>
+          </form>
+        </details>
         <div id="view-turn" role="tabpanel" aria-labelledby="tab-turn"></div>
         <div id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
           <label class="visually-hidden" for="memory-filter">Filter memories</label>

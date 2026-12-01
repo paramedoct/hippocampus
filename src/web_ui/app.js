@@ -16,7 +16,9 @@ let sending = false;
 let connected = false;
 let closed = false;
 let draftMessage = null;
-let recallSettings = null;
+const tuning = byId("recall-tuning");
+let tuningEdited = false;
+let tuningSaving = false;
 
 function make(tag, className, text) {
   const node = document.createElement(tag);
@@ -119,7 +121,6 @@ function consume(event) {
     selection = null;
     follow = true;
   }
-  if (event.event === "session.start") recallSettings = event;
   if (event.scope === "background") {
     background.push(event);
     if (background.length > 30) background.shift();
@@ -247,8 +248,8 @@ function renderTurn(events, cache) {
     const candidates = search?.candidates || [];
     if (candidates.length) {
       recall.append(make("h4", "score-label", "Cosine similarity · −1 to 1"));
-      if (Number.isFinite(recallSettings?.min_score) && Number.isFinite(recallSettings?.min_gap)) {
-        recall.append(make("p", "memory-meta", `Minimum score ${recallSettings.min_score} · minimum gap ${recallSettings.min_gap}`));
+      if (Number.isFinite(search.min_score) && Number.isFinite(search.min_gap)) {
+        recall.append(make("p", "memory-meta", `Minimum score ${search.min_score} · minimum gap ${search.min_gap}`));
       }
       for (const { id, score } of candidates) {
         const row = make("div", "score-row");
@@ -371,6 +372,7 @@ function renderConnection() {
   indicator.querySelector("span").textContent = !connected ? "Disconnected" : closed ? "Stopped" : busy !== null ? "Generating" : "Ready";
   const unavailable = sending || !connected || closed || busy !== null;
   byId("new-conversation").disabled = unavailable;
+  tuning.querySelector("button").disabled = unavailable || tuningSaving;
   byId("send").disabled = unavailable || !byId("message").value.trim();
 }
 
@@ -383,6 +385,10 @@ async function poll() {
     closed = state.closed;
     busy = state.busy_ms;
     byId("model").textContent = state.model;
+    if (state.recall_settings && !tuningEdited && !tuningSaving) {
+      tuning.elements.namedItem("min_score").value = state.recall_settings.min_score;
+      tuning.elements.namedItem("min_gap").value = state.recall_settings.min_gap;
+    }
     if (state.error) showError(state.error);
     else if (closed) showError("The chat has stopped. Restart the local inspector.");
     if (session !== null && state.session !== session) {
@@ -463,6 +469,38 @@ byId("composer").addEventListener("submit", (event) => {
   event.preventDefault();
   const message = byId("message").value.trim();
   if (message && !byId("send").disabled) submitChatAction("/api/messages", { message });
+});
+tuning.addEventListener("input", () => {
+  tuningEdited = true;
+  byId("tuning-status").textContent = "";
+});
+tuning.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = tuning.querySelector("button");
+  if (button.disabled) return;
+  const fields = tuning.querySelectorAll("input");
+  const settings = Object.fromEntries([...fields].map((field) => [field.name, field.valueAsNumber]));
+  const status = byId("tuning-status");
+  tuningSaving = true;
+  fields.forEach((field) => { field.disabled = true; });
+  renderConnection();
+  try {
+    const response = await fetch("/api/recall/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    tuningEdited = false;
+    status.textContent = "Saved. Applies to the next message.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    tuningSaving = false;
+    fields.forEach((field) => { field.disabled = false; });
+    renderConnection();
+  }
 });
 renderSelection();
 poll();

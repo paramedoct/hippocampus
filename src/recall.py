@@ -140,6 +140,8 @@ def respond_with_memory(
 
 
 def continue_with_memory(
+        min_score=min_score,
+        min_gap=min_gap,
     ollama: Ollama, messages: list[Message], call: ToolCall, result: str, *, found: bool
 ) -> Reply:
     ollama.debug("tool.followup", tool=call.name, memory_included=found)

@@ -156,3 +156,10 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .bubble table { border-collapse: collapse; }
 .bubble blockquote { border-left: 2px solid var(--line); padding-inline-start: .75rem; }
 .math-display { padding-block: .25rem; }
+
+.recall-tuning form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin-top: .65rem; }
+.recall-tuning label { color: var(--muted); font-size: .8rem; }
+.recall-tuning input { display: block; width: 100%; margin-top: .2rem; padding: .3rem .45rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: .35rem; }
+.recall-tuning button, #tuning-status { grid-column: 1 / -1; justify-self: start; }
+#tuning-status { color: var(--muted); font-size: .8rem; }
+#tuning-status:empty { display: none; }
