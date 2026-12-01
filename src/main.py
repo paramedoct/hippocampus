@@ -83,15 +83,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
-    if args.debug or args.debug_context or args.trace_file is not None:
-        ollama = replace(
-            ollama,
-            trace=Trace(
-                terminal=args.debug or args.debug_context,
-                path=args.trace_file,
-                context=args.debug_context,
-            ),
-        )
+    console = Trace(
+        terminal=args.debug or args.debug_context,
+        path=args.trace_file,
+        context=args.debug_context,
+    )
+    if console.terminal or args.trace_file is not None:
+        ollama = replace(ollama, trace=console)
     store = MemoryStore(args.db) if args.memory == "semantic" else None
     ollama.debug(
         "session.start",
@@ -107,13 +105,14 @@ def run_chat(args: argparse.Namespace, ollama: Ollama) -> None:
         MemoryWorker(
             store,
             replace(ollama, trace_scope="background"),
+            console=console,
             show_memory=args.show_memory,
         )
         if store
         else None
     )
     try:
-        chat_loop(args, ollama, store, worker)
+        chat_loop(args, ollama, store, worker, console)
     finally:
         if worker is not None:
             worker.close()
@@ -125,6 +124,7 @@ def chat_loop(
     ollama: Ollama,
     store: MemoryStore | None,
     worker: MemoryWorker | None,
+    console: Trace,
 ) -> None:
     history = store.load_recent_messages(RECENT_TURNS) if store else []
     ollama.debug("context.restored", messages=len(history), detail={"history": history})
@@ -133,7 +133,7 @@ def chat_loop(
         if worker is not None:
             worker.resume()
         try:
-            current = input("› ").strip()
+            current = console.read_input().strip()
         except EOFError:
             return
         if worker is not None:
@@ -189,8 +189,8 @@ def chat_loop(
                 {"role": "user", "content": current},
                 {"role": "assistant", "content": reply},
             ]
-        if ollama.trace is not None and ollama.trace.terminal:
-            ollama.trace.answer(reply)
+        if console.terminal:
+            console.answer(reply)
         else:
             print(f"Assistant: {reply}", flush=True)
         client.debug(

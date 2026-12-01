@@ -187,6 +187,31 @@ class ChatTest(unittest.TestCase):
                     self.assertIn("\x1b[1;35m[TOOL · 1]", stderr.getvalue())
                     self.assertIn("\x1b[1;7mAssistant:", stdout.getvalue())
 
+    def test_background_logs_wait_for_input_but_trace_file_does_not(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "trace.jsonl"
+            trace = Trace(terminal=True, path=path, context=False)
+            stderr = io.StringIO()
+
+            def enter_message(prompt: str) -> str:
+                self.assertEqual(prompt, "› ")
+                trace.emit("episode.started", scope="background")
+                trace.background_line("Memory review: saved")
+                self.assertEqual(stderr.getvalue(), "")
+                record = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(record["event"], "episode.started")
+                return ""
+
+            with (
+                redirect_stderr(stderr),
+                patch("builtins.input", side_effect=enter_message),
+            ):
+                self.assertEqual(trace.read_input(), "")
+            self.assertIn(
+                "[BACKGROUND] episode.started\nMemory review: saved\n",
+                stderr.getvalue(),
+            )
+
     def test_chat_resumes_saved_turn_without_remember_command(self) -> None:
         chats: list[list[dict[str, str]]] = []
 

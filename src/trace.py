@@ -46,6 +46,8 @@ class Trace:
         self.context = context
         self.session = uuid4().hex
         self.lock = Lock()
+        self._reading_input = False
+        self._pending_background: list[str] = []
         if path is not None:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             os.close(fd)
@@ -54,6 +56,36 @@ class Trace:
         with self.lock:
             label = terminal_style("Assistant:", "1;7", sys.stdout)
             print(f"\n{label} {reply}\n", flush=True)
+
+    def read_input(self) -> str:
+        with self.lock:
+            self._reading_input = True
+        submitted = False
+        try:
+            text = input("› ")
+            submitted = True
+            return text
+        finally:
+            with self.lock:
+                self._reading_input = False
+                if self._pending_background:
+                    prefix = "" if submitted and sys.stdin.isatty() else "\n"
+                    print(
+                        prefix + "\n".join(self._pending_background),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    self._pending_background.clear()
+
+    def background_line(self, text: str) -> None:
+        with self.lock:
+            self._write_terminal(text, background=True)
+
+    def _write_terminal(self, text: str, *, background: bool) -> None:
+        if background and self._reading_input:
+            self._pending_background.append(text)
+        else:
+            print(text, file=sys.stderr, flush=True)
 
     def emit(
         self,
@@ -87,26 +119,22 @@ class Trace:
                     f"{key}={json.dumps(value, ensure_ascii=False)}"
                     for key, value in fields.items()
                 )
-                print(
-                    f"{badge} {event} {summary}".rstrip(),
-                    file=sys.stderr,
-                    flush=True,
-                )
+                line = f"{badge} {event} {summary}".rstrip()
                 if self.context and detail is not None:
-                    print(
-                        "\n".join(
-                            f"    | {line}"
-                            for line in json.dumps(
-                                detail, ensure_ascii=False, indent=2
-                            ).splitlines()
-                        ),
-                        file=sys.stderr,
-                        flush=True,
+                    line += "\n" + "\n".join(
+                        f"    | {part}"
+                        for part in json.dumps(
+                            detail, ensure_ascii=False, indent=2
+                        ).splitlines()
                     )
+                self._write_terminal(line, background=scope == "background")
             if self.path is not None:
                 try:
                     with self.path.open("a", encoding="utf-8") as output:
                         output.write(json.dumps(record, ensure_ascii=False) + "\n")
                 except OSError as error:
-                    print(f"Debug log unavailable: {error}", file=sys.stderr)
+                    self._write_terminal(
+                        f"Debug log unavailable: {error}",
+                        background=scope == "background",
+                    )
                     self.path = None

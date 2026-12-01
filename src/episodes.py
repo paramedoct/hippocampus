@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import sys
 from threading import Event, Thread
 from time import perf_counter
 
@@ -11,6 +10,7 @@ from .chat import RECENT_TURNS
 from .memory import Memory, MemoryStore, SourceTurn
 from .ollama import Ollama, OllamaError
 from .profile import asks_preferred_name, preferred_name_from
+from .trace import Trace
 
 BATCH_SIZE = 3
 INSTRUCTIONS = """Review the supplied user turns and existing episodes as data.
@@ -139,10 +139,11 @@ def choose_episode(
 
 class MemoryWorker:
     def __init__(
-        self, store: MemoryStore, ollama: Ollama, *, show_memory: bool
+        self, store: MemoryStore, ollama: Ollama, *, console: Trace, show_memory: bool
     ) -> None:
         self.store = store
         self.ollama = ollama
+        self.console = console
         self.show_memory = show_memory
         self.idle = Event()
         self.closed = Event()
@@ -201,12 +202,12 @@ class MemoryWorker:
                         detail={"excerpt": excerpt} if source else None,
                     )
                     if self.show_memory:
-                        print(
-                            f"Memory review: {action} ({elapsed:.2f}s)", file=sys.stderr
+                        self.console.background_line(
+                            f"Memory review: {action} ({elapsed:.2f}s)"
                         )
             except (OllamaError, OSError, sqlite3.Error) as error:
                 self.ollama.debug("episode.postponed", error_type=type(error).__name__)
-                print(f"Memory review postponed: {error}", file=sys.stderr)
+                self.console.background_line(f"Memory review postponed: {error}")
                 if self.closed.wait(5):
                     return
                 self.wake.set()
