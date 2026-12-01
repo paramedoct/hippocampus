@@ -178,7 +178,7 @@ function eventSummary(event) {
     case "memory.skipped": return event.reason.replaceAll("_", " ");
     case "memory.disabled": return "Memory disabled";
     case "episode.started": return `Reviewing turns ${event.batch_turn_ids.join(", ")}`;
-    case "episode.finished": return `${event.action} · ${event.kind || "event"} · ${duration(event.elapsed_ms)}`;
+    case "episode.finished": return `Turn #${event.source_turn ?? "?"} · ${event.reason === "one_off_request" ? "One-off request" : event.action} · ${duration(event.elapsed_ms)}`;
     case "episode.proposal": return event.action;
     case "episode.postponed": return event.error_type;
     case "turn.finished": return `${duration(event.elapsed_ms)} total · ${event.eligible_for_next_context ? "in next context" : "excluded from next context"}${event.output_limit_reached ? " · output limit reached" : ""}`;
@@ -278,6 +278,7 @@ function renderTurn(events, cache) {
   const backgroundRow = make("div", "hud-row hud-status");
   const backgroundStatus = job?.event === "episode.started" ? "Reviewing turns"
     : job?.event === "episode.postponed" ? "Postponed"
+    : job?.reason === "one_off_request" ? "Skipped · one-off request"
     : job?.event === "episode.finished" ? job.action.replaceAll("_", " ") : "Idle";
   backgroundRow.dataset.active = String(job?.event === "episode.started");
   backgroundRow.append(make("strong", "", "Background memory"), make("span", "", backgroundStatus));

@@ -17,7 +17,9 @@ or status qualifies even if there is no new event. Use action update with the ID
 of the existing episode. Do not update if the event identity is unclear.
 Otherwise add one stable preference, durable personal fact, or concrete event
 worth following up, or skip. Ignore greetings, questions, acknowledgments,
-one-off feelings, and sensitive disclosures. For add or update, use the turn ID
+one-off feelings, and sensitive disclosures. Skip requests that only ask for
+an answer, a recommendation, or an action now. If a request also states a durable
+preference or fact, extract that statement alone. For add or update, use the turn ID
 and an exact excerpt from that turn.
 Use 0 for unused IDs and an empty excerpt for skip."""
 EPISODE_FORMAT: dict[str, object] = {
@@ -38,10 +40,18 @@ class MemoryProposal:
     source: SourceTurn | None = None
     excerpt: str = ""
     previous: Memory | None = None
+    reason: str | None = None
 
 
 def is_question(text: str) -> bool:
     return text.rstrip().endswith(("?", "？"))
+
+
+ONE_OFF_RECOMMENDATION = re.compile(
+    r"(?:[^.!?。！？\n,;:]+추천해\s*(?:줘|주세요)[.!。]?|"
+    r"(?:please\s+)?(?:recommend|suggest)\s+[^.!?\n,;:]+[.!]?)",
+    re.IGNORECASE,
+)
 
 
 def topic_terms(text: str) -> set[str]:
@@ -76,6 +86,8 @@ def choose_episode(
     turns: list[SourceTurn],
     existing: list[Memory],
 ) -> MemoryProposal:
+    if len(turns) == 1 and ONE_OFF_RECOMMENDATION.fullmatch(turns[0].text.strip()):
+        return MemoryProposal(reason="one_off_request")
     sources = dict(enumerate(turns, start=1))
     if not sources:
         return MemoryProposal()
@@ -216,7 +228,8 @@ class MemoryWorker:
                         "episode.finished",
                         action=action,
                         kind="episode",
-                        source_turn=source.id if source else None,
+                        reason=proposal.reason,
+                        source_turn=source.id if source else batch[-1].id,
                         updated_memory=previous.id if previous else None,
                         elapsed_ms=round(elapsed * 1000, 1),
                         detail={"excerpt": excerpt} if source else None,

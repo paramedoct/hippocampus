@@ -15,6 +15,24 @@ class EpisodeTest(unittest.TestCase):
             "http://localhost", "lfm3:1.7b", "lfm2.5-embedding-350m", 1
         )
 
+    def test_one_off_request_skips_without_model_review(self) -> None:
+        turn = SourceTurn(1, "오늘 밤에 볼 영화 하나 추천해 줘.", "2026-12-01")
+        with patch.object(Ollama, "chat") as chat:
+            proposal = choose_episode(self.ollama, [turn], [])
+        chat.assert_not_called()
+        self.assertEqual(proposal, MemoryProposal(reason="one_off_request"))
+
+    def test_request_with_durable_preference_can_keep_preference(self) -> None:
+        text = "I prefer films with open endings."
+        turn = SourceTurn(1, f"{text} Recommend a movie.", "2026-12-01")
+        decision = {"action": "add", "turn_id": 1, "excerpt": text}
+        with patch.object(
+            Ollama, "chat", return_value=Reply(json.dumps(decision), None)
+        ):
+            self.assertEqual(
+                choose_episode(self.ollama, [turn], []), MemoryProposal(turn, text)
+            )
+
     def test_rejects_excerpts_missing_from_source(self) -> None:
         turn = SourceTurn(1, "I have an interview on Thursday.", "2026-12-01")
         decision = {"action": "add", "turn_id": 1, "excerpt": "I passed the interview."}
