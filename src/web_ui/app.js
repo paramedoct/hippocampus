@@ -142,21 +142,53 @@ function consume(event) {
 function renderResponseTime(events) {
   const completed = events.find((event) => event.event === "turn.finished");
   const latest = selection !== null && selection === [...turns.keys()].at(-1);
-  showDuration("time-total", completed?.elapsed_ms ?? (latest ? busy : null));
+  const total = completed?.elapsed_ms ?? (latest ? busy : null);
+  showDuration("time-total", total);
+  return total;
+}
+
+function renderTimingTrack(total, prefill, generate, other) {
+  const track = byId("timing-track");
+  const values = [prefill, generate, other];
+  const known = values.filter(Number.isFinite);
+  const sum = known.reduce((amount, value) => amount + value, 0);
+  const scale = Math.max(Number.isFinite(total) ? total : 0, sum);
+  const [prefillSegment, generateSegment, otherSegment] = track.children;
+  [prefillSegment, generateSegment, otherSegment].forEach((segment, index) => {
+    const value = values[index];
+    segment.style.flexBasis = Number.isFinite(value) && scale > 0
+      ? `${(value / scale) * 100}%`
+      : "0%";
+  });
+  track.setAttribute(
+    "aria-label",
+    `Response ${duration(total)}; prefill ${duration(prefill)}; generate ${duration(generate)}; other ${duration(other)}`,
+  );
 }
 
 function renderMetrics(events) {
-  renderResponseTime(events);
+  const total = renderResponseTime(events);
   const calls = events.filter((event) => event.event === "ollama.response" && event.endpoint === "/api/chat");
   const sum = (key) => {
     const values = calls.map((row) => row[key]).filter(Number.isFinite);
     return values.length ? values.reduce((total, value) => total + value, 0) : null;
   };
-  showDuration("time-prefill", sum("prefill_ms"));
-  showDuration("time-decode", sum("decode_ms"));
+  const prefill = sum("prefill_ms");
+  const generate = sum("decode_ms");
+  const other = events.some((event) => event.event === "turn.finished")
+    && calls.length && Number.isFinite(total)
+    ? Math.max(0, total - (prefill ?? 0) - (generate ?? 0))
+    : null;
+  showDuration("time-prefill", prefill);
+  showDuration("time-decode", generate);
+  showDuration("time-other", other);
+  renderTimingTrack(total, prefill, generate, other);
   const cached = sum("cached_tokens");
   const tokens = sum("prompt_tokens");
-  return cached === null ? null : `${cached} / ${tokens ?? "?"} tokens cached`;
+  const meter = byId("cache-meter");
+  meter.hidden = cached === null || !tokens || cached < 0 || cached > tokens;
+  meter.value = meter.hidden ? 0 : cached / tokens;
+  byId("status-cache").textContent = cached === null ? "—" : `${cached} / ${tokens ?? "?"}`;
 }
 
 function eventSummary(event) {
@@ -218,7 +250,7 @@ function replacePanel(panel, nodes) {
   }
 }
 
-function renderTurn(events, cache) {
+function renderTurn(events) {
   const nodes = [];
   const find = (name) => events.find((event) => event.event === name);
   const tool = find("tool.requested");
@@ -229,6 +261,15 @@ function renderTurn(events, cache) {
   const jobs = background.filter((event) => event.event.startsWith("episode."));
   const job = jobs.filter((event) => event.event !== "episode.proposal").at(-1);
 
+  const recallStatus = byId("status-recall");
+  recallStatus.textContent = "—";
+  recallStatus.dataset.state = "";
+  const toolValue = byId("status-tool");
+  const contextValue = byId("status-context");
+  toolValue.textContent = contextValue.textContent = "—";
+  toolValue.dataset.state = contextValue.dataset.state = "";
+  toolValue.title = "";
+
   if (events.length) {
     const selected = search?.selected != null;
     const status = selected ? `Selected #${search.selected}`
@@ -237,11 +278,10 @@ function renderTurn(events, cache) {
       : find("memory.disabled") ? "Disabled"
       : finished ? "No recall"
       : tool && !rejected ? "Checking memory" : "Waiting for decision";
-    const recall = make("section", "recall-card");
-    recall.dataset.state = selected ? "hit" : "neutral";
-    const header = make("div", "hud-row");
-    header.append(make("h3", "", status), make("span", "memory-meta", duration(search?.elapsed_ms)));
-    recall.append(header);
+    recallStatus.textContent = Number.isFinite(search?.elapsed_ms)
+      ? `${status} · ${duration(search.elapsed_ms)}` : status;
+    recallStatus.dataset.state = selected ? "hit" : search?.status === "error" ? "error" : "";
+    const recall = make("div", "recall-details");
     const excerpt = search?.context?.selected_excerpt?.text;
     if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
     if (followup) recall.append(make("p", "memory-meta", followup.memory_included ? "Sent to model" : "No memory sent"));
@@ -263,26 +303,26 @@ function renderTurn(events, cache) {
         recall.append(row);
       }
     }
-    nodes.push(recall);
-    const toolStatus = rejected ? "Rejected" : tool
-      ? `${tool.tool.replaceAll("_", " ")} · ${tool.source.replaceAll("_", " ")}`
-      : find("tool.none") || find("memory.disabled") || finished ? "No call" : "Pending";
-    const toolRow = make("div", "hud-row hud-status");
-    toolRow.append(make("strong", "", "Tool"), make("span", "", toolStatus));
-    nodes.push(toolRow);
-    if (cache) nodes.push(make("p", "memory-meta cache-line", cache));
-  } else {
-    nodes.push(make("p", "inspector-empty", "Send a message to inspect memory recall."));
+    if (recall.childElementCount) nodes.push(expandable("Recall details", `recall-${selection}`, recall));
+    const toolDone = find("tool.none") || find("memory.disabled") || finished;
+    toolValue.textContent = rejected ? "Rejected" : tool
+      ? (tool.source === "fallback" ? "Fallback" : "Called")
+      : toolDone ? "No call" : "Pending";
+    toolValue.dataset.state = rejected ? "error" : tool ? "hit" : toolDone ? "" : "busy";
+    toolValue.title = tool?.tool ?? "";
+    contextValue.textContent = followup?.memory_included ? "Memory sent"
+      : followup || finished ? "No memory" : "—";
+    contextValue.dataset.state = followup?.memory_included ? "hit" : "";
+    if (!selected && !search && !finished && !toolDone) recallStatus.dataset.state = "busy";
   }
 
-  const backgroundRow = make("div", "hud-row hud-status");
   const backgroundStatus = job?.event === "episode.started" ? "Reviewing turns"
     : job?.event === "episode.postponed" ? "Postponed"
     : job?.reason === "one_off_request" ? "Skipped · one-off request"
     : job?.event === "episode.finished" ? job.action.replaceAll("_", " ") : "Idle";
-  backgroundRow.dataset.active = String(job?.event === "episode.started");
-  backgroundRow.append(make("strong", "", "Background memory"), make("span", "", backgroundStatus));
-  nodes.push(backgroundRow);
+  const backgroundValue = byId("status-background");
+  backgroundValue.textContent = backgroundStatus;
+  backgroundValue.dataset.state = job?.event === "episode.started" ? "busy" : "";
 
   if (events.length || jobs.length) {
     const log = make("div", "event-log");
@@ -295,7 +335,7 @@ function renderTurn(events, cache) {
     }), ...jobs.slice(-6).reverse().map(card));
     nodes.push(expandable("Event log", `trace-${selection}`, log));
   }
-  replacePanel(byId("view-turn"), nodes);
+  replacePanel(byId("turn-details"), nodes);
 }
 
 function renderMemory() {
@@ -347,8 +387,8 @@ function renderSelection() {
   for (const button of document.querySelectorAll(".turn-link")) {
     button.setAttribute("aria-pressed", String(Number(button.dataset.turn) === selection));
   }
-  const cache = renderMetrics(events);
-  if (view === "turn") renderTurn(events, cache);
+  renderMetrics(events);
+  if (view === "turn") renderTurn(events);
 }
 
 function selectTab(name, focus = false) {
@@ -415,7 +455,7 @@ async function poll() {
         refreshMemory().catch(() => {});
       }
     } else {
-      renderResponseTime(turns.get(selection) || []);
+      renderMetrics(turns.get(selection) || []);
     }
   } catch (error) {
     renderHostMetrics(null);

@@ -43,26 +43,61 @@
         </div>
         <button class="pill follow" id="follow" type="button" aria-pressed="true">Live</button>
       </header>
-      <div class="metrics" aria-label="Turn metrics">
-        <div class="metric"><span>Response</span><strong id="time-total">—</strong></div>
-        <div class="metric"><span>Prefill</span><strong id="time-prefill">—</strong></div>
-        <div class="metric"><span>Generate</span><strong id="time-decode">—</strong></div>
-      </div>
       <div class="tabs" role="tablist" aria-label="Inspector views">
-        <button id="tab-turn" type="button" role="tab" aria-controls="view-turn" aria-selected="true">Recall</button>
+        <button id="tab-turn" type="button" role="tab" aria-controls="view-turn" aria-selected="true">Overview</button>
         <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Stored memory</button>
       </div>
       <div class="inspection-content">
-        <details class="detail recall-tuning">
-          <summary>Recall settings</summary>
-          <form id="recall-tuning">
-            <label>Minimum score <input name="min_score" type="number" min="-1" max="1" step="any" required></label>
-            <label>Minimum gap <input name="min_gap" type="number" min="0" max="2" step="any" required></label>
-            <button class="pill follow" type="submit" disabled>Save settings</button>
-            <p id="tuning-status" role="status"></p>
-          </form>
-        </details>
-        <div id="view-turn" role="tabpanel" aria-labelledby="tab-turn"></div>
+        <div id="view-turn" role="tabpanel" aria-labelledby="tab-turn">
+          <section class="metrics" role="group" aria-label="Turn timing">
+            <div class="metric-total">
+              <span>Response</span>
+              <strong id="time-total">—</strong>
+            </div>
+            <div class="timing-track" id="timing-track" role="img" aria-label="Response timing breakdown">
+              <span class="timing-segment prefill"></span>
+              <span class="timing-segment generate"></span>
+              <span class="timing-segment other"></span>
+            </div>
+            <div class="metric-breakdown">
+              <div class="metric-part" data-part="prefill">
+                <span>Prefill</span><strong id="time-prefill">—</strong>
+              </div>
+              <div class="metric-part" data-part="generate">
+                <span>Generate</span><strong id="time-decode">—</strong>
+              </div>
+              <div class="metric-part" data-part="other">
+                <span title="Model load, memory and tool work, and request overhead">Other</span>
+                <strong id="time-other">—</strong>
+              </div>
+            </div>
+          </section>
+          <section class="hud-diagnostics" aria-label="Memory and cache">
+            <ol class="memory-flow" aria-label="Memory recall path">
+              <li><span>Tool</span><strong id="status-tool">—</strong></li>
+              <li><span>Recall</span><strong id="status-recall">—</strong></li>
+              <li><span>Model input</span><strong id="status-context">—</strong></li>
+            </ol>
+            <div class="hud-cache">
+              <label for="cache-meter">Tokens cached</label>
+              <strong id="status-cache">—</strong>
+              <meter id="cache-meter" min="0" max="1" value="0" hidden></meter>
+            </div>
+            <div class="hud-background">
+              <span>Background memory</span><strong id="status-background">Idle</strong>
+            </div>
+          </section>
+          <details class="recall-tuning">
+            <summary>Recall settings</summary>
+            <form id="recall-tuning">
+              <label>Minimum score <input name="min_score" type="number" min="-1" max="1" step="any" required></label>
+              <label>Minimum gap <input name="min_gap" type="number" min="0" max="2" step="any" required></label>
+              <button class="pill follow" type="submit" disabled>Save settings</button>
+              <p id="tuning-status" role="status"></p>
+            </form>
+          </details>
+          <div id="turn-details"></div>
+        </div>
         <div id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
           <label class="visually-hidden" for="memory-filter">Filter memories</label>
           <input type="search" id="memory-filter" placeholder="Filter stored memories">
