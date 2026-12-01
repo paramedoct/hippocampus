@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import asdict
 from time import perf_counter
@@ -14,6 +15,23 @@ EVIDENCE_FIELD = {
     "type": "string",
     "description": "Exact words from the latest user message that require recalling this information.",
 }
+
+
+WEEKDAYS = tuple(
+    zip(
+        "월화수목금토일",
+        ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+        strict=True,
+    )
+)
+
+
+def mentioned_weekdays(text: str) -> set[str]:
+    return {
+        english
+        for korean, english in WEEKDAYS
+        if f"{korean}요일" in text or re.search(rf"\b{english}\b", text, re.IGNORECASE)
+    }
 
 
 def memory_tools() -> list[dict[str, object]]:
@@ -92,7 +110,11 @@ def respond_with_memory(
             messages, temperature=0, max_tokens=CHAT_OUTPUT_TOKENS
         ), False
 
+    weekdays = mentioned_weekdays(current)
+    if weekdays:
+        query = current
     matches = []
+    excluded_ids: list[int] = []
     started = perf_counter()
     search_status = "invalid_query"
     if (
@@ -102,6 +124,14 @@ def respond_with_memory(
     ):
         try:
             matches = store.search(ollama, query.strip())
+            if weekdays:
+                eligible = []
+                for match in matches:
+                    if weekdays & mentioned_weekdays(match.memory.text):
+                        eligible.append(match)
+                    else:
+                        excluded_ids.append(match.memory.id)
+                matches = eligible
             search_status = "completed"
         except OllamaError as error:
             search_status = "error"
@@ -110,6 +140,8 @@ def respond_with_memory(
     memory = matches[0].memory if decision == "selected" else None
     ollama.debug(
         "memory.search",
+        min_score=min_score,
+        min_gap=min_gap,
         status=search_status,
         decision=decision,
         selected=memory.id if memory else None,
@@ -118,6 +150,7 @@ def respond_with_memory(
             for match in matches[:3]
         ],
         candidate_count=len(matches),
+        excluded_weekday_ids=excluded_ids,
         elapsed_ms=round((perf_counter() - started) * 1000, 1),
         detail={"query": query, "selected_excerpt": asdict(memory) if memory else None},
     )
@@ -140,8 +173,6 @@ def respond_with_memory(
 
 
 def continue_with_memory(
-        min_score=min_score,
-        min_gap=min_gap,
     ollama: Ollama, messages: list[Message], call: ToolCall, result: str, *, found: bool
 ) -> Reply:
     ollama.debug("tool.followup", tool=call.name, memory_included=found)
