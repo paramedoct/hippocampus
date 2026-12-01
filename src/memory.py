@@ -240,9 +240,7 @@ class MemoryStore:
                 """,
                 (cursor, recent_turns - 1, batch_size),
             ).fetchall()
-        return cursor, [SourceTurn(*row) for row in rows] if len(
-            rows
-        ) == batch_size else []
+        return cursor, [SourceTurn(*row) for row in rows]
 
     def recent_episodes(self) -> list[Memory]:
         with closing(sqlite3.connect(self.database)) as connection:
