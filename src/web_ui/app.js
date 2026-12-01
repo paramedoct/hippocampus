@@ -297,6 +297,8 @@ function renderMemory() {
   const fits = (...values) => values.join(" ").toLowerCase().includes(search);
   const profile = Object.entries(memory.profile).filter(([key, value]) => fits(key, key.replaceAll("_", " "), value));
   const records = memory.records.filter((item) => fits(item.text, item.kind, item.speaker, item.id));
+  const searchable = records.filter((item) => item.kind === "manual" || item.kind === "episode");
+  const archived = records.filter((item) => item.kind !== "manual" && item.kind !== "episode");
   const nodes = [make("h3", "section-title", `Profile · ${profile.length}`)];
   for (const [key, value] of profile) {
     const item = make("article", "memory-record");
@@ -304,21 +306,29 @@ function renderMemory() {
     nodes.push(item);
   }
   if (!profile.length) nodes.push(make("p", "inspector-empty", "No matching profile facts."));
-  nodes.push(make("h3", "section-title", `Stored excerpts · ${records.length}`));
-  for (const record of records) {
+  function excerptCard(record, showKind) {
     const item = make("article", "memory-record");
     const heading = make("div", "memory-head");
-    const label = record.kind === "legacy" ? "Legacy · excluded from search" : record.kind;
     const time = new Date(record.spoken_at);
     heading.append(
-      make("span", "memory-title", `#${record.id} · ${label}`),
+      make("span", "memory-title", showKind ? `#${record.id} · ${record.kind}` : `#${record.id}`),
       make("span", "memory-meta", Number.isNaN(time.getTime()) ? record.spoken_at : time.toLocaleString()),
     );
     item.append(heading, make("p", "memory-text", record.text));
-    nodes.push(item);
+    return item;
   }
-  if (!records.length) nodes.push(make("p", "inspector-empty", "No matching excerpts."));
-  byId("memory-list").replaceChildren(...nodes);
+  nodes.push(make("h3", "section-title", `Searchable excerpts · ${searchable.length}`));
+  nodes.push(...searchable.map((record) => excerptCard(record, true)));
+  if (!searchable.length) nodes.push(make("p", "inspector-empty", search ? "No matching searchable excerpts." : "No searchable excerpts yet."));
+  const panel = byId("memory-list");
+  if (archived.length) {
+    const list = make("div", "event-log");
+    list.append(...archived.map((record) => excerptCard(record, false)));
+    const archive = expandable(`Archive · ${archived.length} excluded from recall`, "archived-memory", list);
+    archive.open = Boolean(search) || Boolean(panel.querySelector("details")?.open);
+    nodes.push(archive);
+  }
+  panel.replaceChildren(...nodes);
 }
 
 async function refreshMemory() {
