@@ -10,7 +10,6 @@ from .chat import MAX_MESSAGE_BYTES, memory_decision, recall_query
 from .memory import MemoryStore
 from .ollama import Message, Ollama, OllamaError, Reply, ToolCall
 
-CHAT_OUTPUT_TOKENS = 128
 EVIDENCE_FIELD = {
     "type": "string",
     "description": "Exact words from the latest user message that require recalling this information.",
@@ -71,7 +70,6 @@ def respond_with_memory(
     reply = ollama.chat(
         messages,
         temperature=0,
-        max_tokens=CHAT_OUTPUT_TOKENS,
         tools=memory_tools(),
     )
     call = reply.tool_call
@@ -106,9 +104,7 @@ def respond_with_memory(
         )
         if reply.text:
             return reply, False
-        return ollama.chat(
-            messages, temperature=0, max_tokens=CHAT_OUTPUT_TOKENS
-        ), False
+        return ollama.chat(messages, temperature=0), False
 
     weekdays = mentioned_weekdays(current)
     if weekdays:
@@ -179,6 +175,5 @@ def continue_with_memory(
     return ollama.chat(
         messages,
         temperature=0,
-        max_tokens=CHAT_OUTPUT_TOKENS,
         tool_result=(call, result),
     )

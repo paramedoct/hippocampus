@@ -98,6 +98,7 @@ def choose_episode(
             {"role": "user", "content": data},
         ],
         temperature=0,
+        max_tokens=256,
         response_format=EPISODE_FORMAT,
     )
     try:

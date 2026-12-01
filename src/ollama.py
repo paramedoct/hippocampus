@@ -203,7 +203,7 @@ class Ollama:
         *,
         temperature: float,
         seed: int = 0,
-        max_tokens: int = 256,
+        max_tokens: int = -1,
         response_format: dict[str, object] | None = None,
         tools: list[dict[str, object]] | None = None,
         tool_result: tuple[ToolCall, str] | None = None,
