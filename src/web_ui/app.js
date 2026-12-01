@@ -15,6 +15,7 @@ let sending = false;
 let connected = false;
 let closed = false;
 let draftMessage = null;
+let recallSettings = null;
 
 function make(tag, className, text) {
   const node = document.createElement(tag);
@@ -110,6 +111,7 @@ function showError(text = "") {
 }
 
 function consume(event) {
+  if (event.event === "session.start") recallSettings = event;
   if (event.scope === "background") {
     background.push(event);
     if (background.length > 30) background.shift();
@@ -208,86 +210,86 @@ function replacePanel(panel, nodes) {
   }
 }
 
-function activityRow(label, value, kind) {
-  const row = make("div", "activity-row");
-  row.dataset.kind = kind;
-  row.append(make("dt", "", label), make("dd", "", value));
-  return row;
-}
-
 function renderTurn(events, cache) {
   const nodes = [];
-  const context = events.find((event) => event.event === "context.selected");
-  const tool = events.find((event) => event.event === "tool.requested");
-  const rejected = events.some((event) => event.event === "tool.rejected");
-  const search = events.find((event) => event.event === "memory.search");
-  const lookup = events.find((event) => event.event === "memory.lookup");
-  const followup = events.find((event) => event.event === "tool.followup");
-  const disabled = events.some((event) => event.event === "memory.disabled");
-  const finished = events.some((event) => event.event === "turn.finished");
-  if (context) {
-    const list = make("dl", "activity");
-    const history = `${context.messages} prior ${context.messages === 1 ? "message" : "messages"}${context.dropped_messages ? ` · ${context.dropped_messages} dropped` : ""}`;
-    const toolStatus = tool ? `${tool.tool.replaceAll("_", " ")}${rejected ? " · rejected" : ""}`
-      : finished || events.some((event) => event.event === "tool.none") ? "No call" : "—";
-    const memoryStatus = search?.selected != null ? `Selected #${search.selected}`
-      : followup?.memory_included || lookup?.found ? "Recalled"
-      : search || lookup ? "No match"
-      : disabled ? "Off" : finished ? "Unused" : "—";
-    list.append(
-      activityRow("Context", cache ? `${history} · ${cache}` : history, "context"),
-      activityRow("Tool", toolStatus, "tool"),
-      activityRow("Memory", memoryStatus, "memory"),
-    );
-    nodes.push(list);
-  } else {
-    nodes.push(make("p", "inspector-empty", "Turn details appear after you send a message."));
-  }
-  const jobs = background.filter((event) => event.event.startsWith("episode.")).slice(-6).reverse();
+  const find = (name) => events.find((event) => event.event === name);
+  const tool = find("tool.requested");
+  const search = find("memory.search");
+  const lookup = find("memory.lookup");
+  const followup = find("tool.followup");
+  const rejected = find("tool.rejected");
+  const finished = find("turn.finished");
+  const jobs = background.filter((event) => event.event.startsWith("episode."));
+  const job = jobs.filter((event) => event.event !== "episode.proposal").at(-1);
+
   if (events.length) {
-    const log = make("div", "event-log");
-    log.append(...events.map(card));
-    nodes.push(expandable(`Trace · ${events.length}`, `trace-${selection}`, log));
+    const selected = search?.selected != null;
+    const status = selected ? `Selected #${search.selected}`
+      : lookup?.found ? "Profile match"
+      : search?.status === "error" ? "Search failed"
+      : search ? search.decision.replaceAll("_", " ")
+      : find("memory.disabled") ? "Disabled"
+      : lookup ? "No profile match"
+      : finished ? "No recall"
+      : tool && !rejected ? "Checking memory" : "Waiting for decision";
+    const recall = make("section", "recall-card");
+    recall.dataset.state = selected || lookup?.found ? "hit" : "neutral";
+    const header = make("div", "hud-row");
+    header.append(make("h3", "", status), make("span", "memory-meta", duration(search?.elapsed_ms ?? lookup?.elapsed_ms)));
+    recall.append(header);
+    const excerpt = search?.context?.selected_excerpt?.text;
+    if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
+    if (followup) recall.append(make("p", "memory-meta", followup.memory_included ? "Sent to model" : "No memory sent"));
+    const candidates = search?.candidates || [];
+    if (candidates.length) {
+      recall.append(make("h4", "score-label", "Cosine similarity · −1 to 1"));
+      if (Number.isFinite(recallSettings?.min_score) && Number.isFinite(recallSettings?.min_gap)) {
+        recall.append(make("p", "memory-meta", `Minimum score ${recallSettings.min_score} · minimum gap ${recallSettings.min_gap}`));
+      }
+      for (const { id, score } of candidates) {
+        const row = make("div", "score-row");
+        row.dataset.selected = String(id === search.selected);
+        const bar = make("meter");
+        bar.min = -1;
+        bar.max = 1;
+        bar.value = score;
+        bar.setAttribute("aria-label", `Memory ${id} cosine similarity`);
+        row.append(make("span", "", `#${id}`), bar, make("span", "", score.toFixed(3)));
+        recall.append(row);
+      }
+    }
+    nodes.push(recall);
+    const toolStatus = rejected ? "Rejected" : tool
+      ? `${tool.tool.replaceAll("_", " ")} · ${tool.source.replaceAll("_", " ")}`
+      : find("tool.none") || find("memory.disabled") || finished ? "No call" : "Pending";
+    const toolRow = make("div", "hud-row hud-status");
+    toolRow.append(make("strong", "", "Tool"), make("span", "", toolStatus));
+    nodes.push(toolRow);
+    if (cache) nodes.push(make("p", "memory-meta cache-line", cache));
+  } else {
+    nodes.push(make("p", "inspector-empty", "Send a message to inspect memory recall."));
   }
-  if (jobs.length) {
+
+  const backgroundRow = make("div", "hud-row hud-status");
+  const backgroundStatus = job?.event === "episode.started" ? "Reviewing turns"
+    : job?.event === "episode.postponed" ? "Postponed"
+    : job?.event === "episode.finished" ? job.action.replaceAll("_", " ") : "Idle";
+  backgroundRow.dataset.active = String(job?.event === "episode.started");
+  backgroundRow.append(make("strong", "", "Background memory"), make("span", "", backgroundStatus));
+  nodes.push(backgroundRow);
+
+  if (events.length || jobs.length) {
     const log = make("div", "event-log");
-    log.append(...jobs.map(card));
-    nodes.push(expandable("Background activity", "background", log));
+    log.append(...events.map((event, index) => {
+      const entry = card(event);
+      if (event.context && /^(memory|tool)\./.test(event.event)) {
+        entry.append(rawDetail("Details", `event-${selection}-${index}`, event.context));
+      }
+      return entry;
+    }), ...jobs.slice(-6).reverse().map(card));
+    nodes.push(expandable("Event log", `trace-${selection}`, log));
   }
   replacePanel(byId("view-turn"), nodes);
-}
-
-function renderContext(events) {
-  const requests = events.filter((event) => event.event === "ollama.request" && event.endpoint === "/api/chat" && event.context?.request);
-  const nodes = [];
-  requests.forEach((event, index) => {
-    const request = event.context.request;
-    const group = make("div");
-    for (const message of request.messages || []) {
-      const line = make("div", "context-line");
-      const title = message.tool_name ? `${message.role} · ${message.tool_name}` : message.role;
-      line.append(make("div", "context-role", title), make("p", "", message.content || "Tool call"));
-      group.append(line);
-    }
-    group.append(rawDetail("Raw JSON", `request-${selection}-${index}`, request));
-    const count = request.messages.length;
-    nodes.push(expandable(`Request ${index + 1} · ${count} ${count === 1 ? "message" : "messages"}`, `context-${selection}-${index}`, group));
-  });
-  if (!requests.length) nodes.push(make("p", "inspector-empty", "No Ollama chat request for this turn."));
-  replacePanel(byId("view-context"), nodes);
-}
-
-function renderTools(events) {
-  const actions = events.filter((event) =>
-    (event.event.startsWith("tool.") || event.event.startsWith("memory."))
-    && !["tool.none", "memory.skipped"].includes(event.event));
-  const nodes = [];
-  actions.forEach((event, index) => {
-    nodes.push(card(event));
-    if (event.context) nodes.push(rawDetail("Details", `tool-${selection}-${index}`, event.context));
-  });
-  if (!nodes.length) nodes.push(make("p", "inspector-empty", "No tool or memory activity for this turn."));
-  replacePanel(byId("view-tools"), nodes);
 }
 
 function renderMemory() {
@@ -338,8 +340,6 @@ function renderSelection() {
   }
   const cache = renderMetrics(events);
   if (view === "turn") renderTurn(events, cache);
-  if (view === "context") renderContext(events);
-  if (view === "tools") renderTools(events);
 }
 
 function selectTab(name, focus = false) {

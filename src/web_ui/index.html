@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Hippocampus · Chat inspector</title>
+  <title>Memory HUD</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/vendor/markdown-it-15.0.3.min.js" defer></script>
   <script src="/vendor/katex-0.19.1.min.js" defer></script>
@@ -12,16 +12,6 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <h1>Hippocampus</h1>
-    </div>
-    <div class="runtime">
-      <span id="model" class="model mono">Connecting</span>
-      <span id="connection" class="connection" role="status"><i></i><span>Connecting</span></span>
-    </div>
-  </header>
   <main class="workspace">
     <section class="panel conversation" aria-labelledby="chat-heading">
       <h2 id="chat-heading" class="visually-hidden">Conversation</h2>
@@ -37,7 +27,13 @@
     </section>
     <section class="panel inspector" aria-labelledby="inspect-heading">
       <header class="panel-heading">
-        <h2 id="inspect-heading">Inspector <span id="selection"></span></h2>
+        <div class="hud-heading">
+          <h2 id="inspect-heading">Memory HUD <span id="selection"></span></h2>
+          <div class="runtime">
+            <span id="model" class="model"></span>
+            <span id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>Connecting</span></span>
+          </div>
+        </div>
         <button class="pill follow" id="follow" type="button" aria-pressed="true">Live</button>
       </header>
       <div class="metrics" aria-label="Turn metrics">
@@ -46,15 +42,11 @@
         <div class="metric"><span>Generate</span><strong id="time-decode">—</strong></div>
       </div>
       <div class="tabs" role="tablist" aria-label="Inspector views">
-        <button id="tab-turn" type="button" role="tab" aria-controls="view-turn" aria-selected="true">Overview</button>
-        <button id="tab-context" type="button" role="tab" aria-controls="view-context" aria-selected="false" tabindex="-1">Context</button>
-        <button id="tab-tools" type="button" role="tab" aria-controls="view-tools" aria-selected="false" tabindex="-1">Tools</button>
-        <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Memory</button>
+        <button id="tab-turn" type="button" role="tab" aria-controls="view-turn" aria-selected="true">Recall</button>
+        <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Stored memory</button>
       </div>
       <div class="inspection-content">
         <div id="view-turn" role="tabpanel" aria-labelledby="tab-turn"></div>
-        <div id="view-context" role="tabpanel" aria-labelledby="tab-context" hidden></div>
-        <div id="view-tools" role="tabpanel" aria-labelledby="tab-tools" hidden></div>
         <div id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
           <label class="visually-hidden" for="memory-filter">Filter memories</label>
           <input type="search" id="memory-filter" placeholder="Filter stored memories">
