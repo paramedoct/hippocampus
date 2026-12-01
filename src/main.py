@@ -133,7 +133,7 @@ def chat_loop(
         if worker is not None:
             worker.resume()
         try:
-            current = input("You: ").strip()
+            current = input("› ").strip()
         except EOFError:
             return
         if worker is not None:

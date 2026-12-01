@@ -117,7 +117,9 @@ class ChatTest(unittest.TestCase):
                     stderr = io.StringIO()
                     with (
                         patch("src.ollama.urlopen", side_effect=respond),
-                        patch("builtins.input", side_effect=[raw_input, "/quit"]),
+                        patch(
+                            "builtins.input", side_effect=[raw_input, "/quit"]
+                        ) as read_input,
                         redirect_stdout(io.StringIO()),
                         redirect_stderr(stderr),
                     ):
@@ -130,6 +132,7 @@ class ChatTest(unittest.TestCase):
                             *flags,
                         ]
                         self.assertEqual(main(args), 0)
+                    read_input.assert_called_with("› ")
                     output = trace.read_text(encoding="utf-8")
                     events = {
                         record["event"]: record
@@ -141,9 +144,11 @@ class ChatTest(unittest.TestCase):
                         events["memory.skipped"]["reason"], "no_lookup_requested"
                     )
                     self.assertEqual(events["turn.finished"]["turn"], 1)
-                    self.assertIn("[debug turn 1]", stderr.getvalue())
-                    self.assertIn("[CONTEXT] context.selected", stderr.getvalue())
-                    self.assertIn("[MODEL] ollama.response", stderr.getvalue())
+                    self.assertTrue(
+                        stderr.getvalue().startswith("[SESSION] session.start")
+                    )
+                    self.assertIn("\n[CONTEXT · 1] context.selected", stderr.getvalue())
+                    self.assertIn("\n[MODEL · 1] ollama.response", stderr.getvalue())
                     self.assertNotIn("\x1b[", output)
                     self.assertEqual(raw_input in output, raw)
                     self.assertEqual(raw_input in stderr.getvalue(), raw)
@@ -171,15 +176,15 @@ class ChatTest(unittest.TestCase):
                     trace.emit("tool.requested", turn=1)
                     trace.emit("episode.started", scope="background")
                     trace.answer("Hello.")
-                self.assertIn("[MEMORY]", stderr.getvalue())
-                self.assertIn("[TOOL]", stderr.getvalue())
+                self.assertIn("[MEMORY · 1]", stderr.getvalue())
+                self.assertIn("[TOOL · 1]", stderr.getvalue())
                 self.assertIn("[BACKGROUND]", stderr.getvalue())
                 if no_color:
                     self.assertEqual(stdout.getvalue(), "\nAssistant: Hello.\n\n")
                     self.assertNotIn("\x1b[", stderr.getvalue())
                 else:
-                    self.assertIn("\x1b[1;33m[MEMORY]", stderr.getvalue())
-                    self.assertIn("\x1b[1;35m[TOOL]", stderr.getvalue())
+                    self.assertIn("\x1b[1;33m[MEMORY · 1]", stderr.getvalue())
+                    self.assertIn("\x1b[1;35m[TOOL · 1]", stderr.getvalue())
                     self.assertIn("\x1b[1;7mAssistant:", stdout.getvalue())
 
     def test_chat_resumes_saved_turn_without_remember_command(self) -> None:

@@ -15,6 +15,8 @@ EVENT_COLORS = {
     "tool": "35",
     "model": "36",
     "background": "32",
+    "session": "39",
+    "turn": "39",
     "status": "39",
     "error": "31",
 }
@@ -74,17 +76,19 @@ class Trace:
             record["context"] = detail
         with self.lock:
             if self.terminal:
-                label = f"turn {turn}" if turn is not None else scope
                 category = event_category(event, scope)
+                label = category.upper()
+                if turn is not None:
+                    label = f"{label} · {turn}"
                 badge = terminal_style(
-                    f"[{category.upper()}]", f"1;{EVENT_COLORS[category]}", sys.stderr
+                    f"[{label}]", f"1;{EVENT_COLORS[category]}", sys.stderr
                 )
                 summary = " ".join(
                     f"{key}={json.dumps(value, ensure_ascii=False)}"
                     for key, value in fields.items()
                 )
                 print(
-                    f"[debug {label}] {badge} {event} {summary}".rstrip(),
+                    f"{badge} {event} {summary}".rstrip(),
                     file=sys.stderr,
                     flush=True,
                 )
