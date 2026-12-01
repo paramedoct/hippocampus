@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .ollama import Message, Ollama
-from .profile import preferred_name_from
 
 MAX_MEMORY_BYTES = 1000
 
@@ -94,13 +93,13 @@ class MemoryStore:
             }:
                 connection.execute(
                     "ALTER TABLE conversation_turns ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0"
+                )
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS conversation_boundary (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     last_turn INTEGER NOT NULL
                 )
                 """)
-                )
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS episode_progress (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -111,14 +110,6 @@ class MemoryStore:
                 INSERT OR IGNORE INTO episode_progress (id, last_turn)
                 SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
                 """)
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS user_profile (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-                """
-            )
 
     def memory_inventory(self) -> dict[str, int]:
         with closing(sqlite3.connect(self.database)) as connection:
@@ -136,6 +127,15 @@ class MemoryStore:
                     "id": memory_id,
                     "kind": kind,
                     "speaker": speaker,
+                    "spoken_at": spoken_at,
+                    "text": text,
+                }
+                for memory_id, kind, speaker, spoken_at, text in connection.execute("""
+                    SELECT id, kind, speaker, spoken_at, text FROM memories
+                    ORDER BY spoken_at DESC, id DESC
+                """)
+            ]
+
     def start_conversation(self) -> None:
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("""
@@ -144,24 +144,15 @@ class MemoryStore:
                 ON CONFLICT(id) DO UPDATE SET last_turn = excluded.last_turn
                 """)
 
-                    "spoken_at": spoken_at,
-                    "text": text,
-                }
-                for memory_id, kind, speaker, spoken_at, text in connection.execute("""
-                    SELECT id, kind, speaker, spoken_at, text FROM memories
-                    ORDER BY spoken_at DESC, id DESC
-                    WHERE id > COALESCE(
-                        (SELECT last_turn FROM conversation_boundary WHERE id = 1), 0
-                    )
-                """)
-            ]
-
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(
                 """
                 SELECT user_text, assistant_text FROM (
                     SELECT id, user_text, assistant_text, recalled FROM conversation_turns
+                    WHERE id > COALESCE(
+                        (SELECT last_turn FROM conversation_boundary WHERE id = 1), 0
+                    )
                     ORDER BY id DESC LIMIT ?
                 ) WHERE recalled = 0 ORDER BY id DESC
                 """,
@@ -190,56 +181,9 @@ class MemoryStore:
                     recalled,
                 ),
             )
-            name = preferred_name_from(user_text)
-            if name is not None:
-                connection.execute(
-                    """
-                    INSERT INTO user_profile (key, value) VALUES ('preferred_name', ?)
-                    ON CONFLICT (key) DO UPDATE SET value = excluded.value
-                    """,
-                    (name,),
-                )
-
-    def preferred_name(self) -> str | None:
-        with closing(sqlite3.connect(self.database)) as connection:
-            row = connection.execute(
-                "SELECT value FROM user_profile WHERE key = 'preferred_name'"
-            ).fetchone()
-            if row:
-                return str(row[0])
-            # Existing databases may have introductions saved before profiles existed.
-            for (user_text,) in connection.execute(
-                "SELECT user_text FROM conversation_turns ORDER BY id DESC"
-            ):
-                name = preferred_name_from(user_text)
-                if name is not None:
-                    return name
-        return None
-
-    def profile_keys(self) -> list[str]:
-        with closing(sqlite3.connect(self.database)) as connection:
-            return [
-                key
-                for (key,) in connection.execute(
-                    "SELECT key FROM user_profile ORDER BY key"
-                )
-            ]
-
-    def profile_facts(self) -> dict[str, str]:
-        with closing(sqlite3.connect(self.database)) as connection:
-            return dict(connection.execute("SELECT key, value FROM user_profile"))
-
-    def profile_fact(self, key: str) -> str | None:
-        if key == "preferred_name":
-            return self.preferred_name()
-        with closing(sqlite3.connect(self.database)) as connection:
-            row = connection.execute(
-                "SELECT value FROM user_profile WHERE key = ?", (key,)
-            ).fetchone()
-        return str(row[0]) if row else None
 
     def pending_episode_batch(
-        self, recent_turns: int, batch_size: int
+        self, batch_size: int
     ) -> tuple[int, list[SourceTurn]]:
         with closing(sqlite3.connect(self.database)) as connection:
             cursor = int(
@@ -250,12 +194,10 @@ class MemoryStore:
             rows = connection.execute(
                 """
                 SELECT id, user_text, spoken_at FROM conversation_turns
-                WHERE id > ? AND id < (
-                    SELECT id FROM conversation_turns ORDER BY id DESC LIMIT 1 OFFSET ?
-                )
+                WHERE id > ?
                 ORDER BY id LIMIT ?
                 """,
-                (cursor, recent_turns - 1, batch_size),
+                (cursor, batch_size),
             ).fetchall()
         return cursor, [SourceTurn(*row) for row in rows]
 
@@ -277,17 +219,11 @@ class MemoryStore:
         source: SourceTurn | None,
         excerpt: str,
         previous: Memory | None,
-        *,
-        profile_key: str | None = None,
     ) -> bool:
         text = f"{previous.text}\nUpdate: {excerpt}" if previous else excerpt
         if len(text.encode()) > MAX_MEMORY_BYTES:
             text = excerpt
-        encoded = (
-            self._encode_document(ollama, text)
-            if source and profile_key is None
-            else None
-        )
+        encoded = self._encode_document(ollama, text) if source else None
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
@@ -297,20 +233,7 @@ class MemoryStore:
             )
             if result.rowcount == 0:
                 return False
-            connection.execute(
-                "DELETE FROM conversation_turns WHERE id > ? AND id <= ? AND spoken_at IS NOT NULL",
-                (cursor, last_turn),
-            )
             if source is None:
-                return True
-            if profile_key is not None:
-                connection.execute(
-                    """
-                    INSERT INTO user_profile (key, value) VALUES (?, ?)
-                    ON CONFLICT (key) DO UPDATE SET value = excluded.value
-                    """,
-                    (profile_key, excerpt),
-                )
                 return True
             if previous is not None:
                 connection.execute(

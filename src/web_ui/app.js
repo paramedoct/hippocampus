@@ -5,7 +5,7 @@ const tabs = [...document.querySelectorAll('[role="tab"]')];
 const turns = new Map();
 const emptyChat = byId("empty-chat").cloneNode(true);
 const background = [];
-let memory = { profile: {}, records: [] };
+let memory = { records: [] };
 let cursor = 0;
 let session = null;
 let selection = null;
@@ -174,7 +174,6 @@ function eventSummary(event) {
       const decision = event.selected == null ? event.decision.replaceAll("_", " ") : `Selected #${event.selected}`;
       return `${decision} · ${duration(event.elapsed_ms)}${candidates ? ` · ${candidates}` : ""}`;
     }
-    case "memory.lookup": return `${event.mode} · ${event.found ? "found" : "missing"} · ${duration(event.elapsed_ms)}`;
     case "memory.skipped": return event.reason.replaceAll("_", " ");
     case "memory.disabled": return "Memory disabled";
     case "episode.started": return `Reviewing turns ${event.batch_turn_ids.join(", ")}`;
@@ -223,7 +222,6 @@ function renderTurn(events, cache) {
   const find = (name) => events.find((event) => event.event === name);
   const tool = find("tool.requested");
   const search = find("memory.search");
-  const lookup = find("memory.lookup");
   const followup = find("tool.followup");
   const rejected = find("tool.rejected");
   const finished = find("turn.finished");
@@ -233,17 +231,15 @@ function renderTurn(events, cache) {
   if (events.length) {
     const selected = search?.selected != null;
     const status = selected ? `Selected #${search.selected}`
-      : lookup?.found ? "Profile match"
       : search?.status === "error" ? "Search failed"
       : search ? search.decision.replaceAll("_", " ")
       : find("memory.disabled") ? "Disabled"
-      : lookup ? "No profile match"
       : finished ? "No recall"
       : tool && !rejected ? "Checking memory" : "Waiting for decision";
     const recall = make("section", "recall-card");
-    recall.dataset.state = selected || lookup?.found ? "hit" : "neutral";
+    recall.dataset.state = selected ? "hit" : "neutral";
     const header = make("div", "hud-row");
-    header.append(make("h3", "", status), make("span", "memory-meta", duration(search?.elapsed_ms ?? lookup?.elapsed_ms)));
+    header.append(make("h3", "", status), make("span", "memory-meta", duration(search?.elapsed_ms)));
     recall.append(header);
     const excerpt = search?.context?.selected_excerpt?.text;
     if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
@@ -303,17 +299,10 @@ function renderTurn(events, cache) {
 function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
   const fits = (...values) => values.join(" ").toLowerCase().includes(search);
-  const profile = Object.entries(memory.profile).filter(([key, value]) => fits(key, key.replaceAll("_", " "), value));
   const records = memory.records.filter((item) => fits(item.text, item.kind, item.speaker, item.id));
   const searchable = records.filter((item) => item.kind === "manual" || item.kind === "episode");
   const archived = records.filter((item) => item.kind !== "manual" && item.kind !== "episode");
-  const nodes = [make("h3", "section-title", `Profile · ${profile.length}`)];
-  for (const [key, value] of profile) {
-    const item = make("article", "memory-record");
-    item.append(make("div", "memory-title", key.replaceAll("_", " ")), make("p", "memory-text", value));
-    nodes.push(item);
-  }
-  if (!profile.length) nodes.push(make("p", "inspector-empty", "No matching profile facts."));
+  const nodes = [];
   function excerptCard(record, showKind) {
     const item = make("article", "memory-record");
     const heading = make("div", "memory-head");
@@ -454,15 +443,6 @@ async function submitChatAction(path, payload) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-}
-
-byId("new-conversation").addEventListener("click", () => {
-  if (!byId("new-conversation").disabled) submitChatAction("/api/conversation/new", {});
-});
-byId("composer").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const message = byId("message").value.trim();
-  if (message && !byId("send").disabled) submitChatAction("/api/messages", { message });
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || "Unable to update the conversation.");
     if (!payload.message || input.value.trim() === payload.message) input.value = "";
@@ -474,6 +454,15 @@ byId("composer").addEventListener("submit", (event) => {
     sending = false;
     renderConnection();
   }
+}
+
+byId("new-conversation").addEventListener("click", () => {
+  if (!byId("new-conversation").disabled) submitChatAction("/api/conversation/new", {});
+});
+byId("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const message = byId("message").value.trim();
+  if (message && !byId("send").disabled) submitChatAction("/api/messages", { message });
 });
 renderSelection();
 poll();

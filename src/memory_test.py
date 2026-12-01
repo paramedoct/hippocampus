@@ -14,7 +14,6 @@ from time import monotonic, sleep
 from typing import Any
 
 from .chat import RECENT_TURNS
-from .episodes import BATCH_SIZE
 from .memory import MemoryStore
 from .ollama import Ollama
 from .trace import Trace
@@ -190,10 +189,8 @@ def score_recall(events: list[dict[str, Any]], expected: str) -> dict[str, objec
                 and contains(message.get("content", ""), expected)
                 for message in sent
             )
-        if event in ("memory.lookup", "memory.search") and turn == 2:
+        if event == "memory.search" and turn == 2:
             control_lookup = True
-        if event == "memory.lookup" and turn == 1:
-            lookup_decision = "profile_found" if row["found"] else "profile_missing"
         if event == "memory.search" and turn == 1:
             lookup_decision = row["decision"]
         if event == "turn.finished" and turn == 1:
@@ -241,7 +238,7 @@ def run_memory_trial(
             "--min-gap",
             str(min_gap),
         ]
-        filler_count = RECENT_TURNS + BATCH_SIZE - 1
+        filler_count = RECENT_TURNS
         inputs = (case.statement, *islice(cycle(FILLER), filler_count))
         store_events = run_chat_process(
             command,
@@ -259,7 +256,6 @@ def run_memory_trial(
         saved = any(
             contains(text, case.expected)
             for text in (
-                *store.profile_facts().values(),
                 *(event.text for event in store.recent_episodes()),
             )
         )

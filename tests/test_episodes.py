@@ -7,7 +7,6 @@ from unittest.mock import patch
 from src.episodes import MemoryProposal, choose_episode
 from src.memory import Memory, MemoryStore, SourceTurn
 from src.ollama import Ollama, Reply
-from src.recall import profile_candidate
 
 
 class EpisodeTest(unittest.TestCase):
@@ -55,7 +54,7 @@ class EpisodeTest(unittest.TestCase):
             for message in (text, "Thanks!", "Good night.", "Hello.", "Okay.", "Bye."):
                 store.save_turn(message, "Okay.")
             store = MemoryStore(db)
-            cursor, batch = store.pending_episode_batch(3, 3)
+            cursor, batch = store.pending_episode_batch(3)
             self.assertEqual(
                 [turn.text for turn in batch], [text, "Thanks!", "Good night."]
             )
@@ -77,8 +76,8 @@ class EpisodeTest(unittest.TestCase):
                 )
                 embed.assert_called_once_with(f"document: {text}")
             self.assertEqual([event.text for event in store.recent_episodes()], [text])
-            self.assertEqual(store.pending_episode_batch(3, 3), (batch[-1].id, []))
-            self.assertEqual(len(store.load_recent_messages(100)), 6)
+            self.assertEqual(len(store.pending_episode_batch(3)[1]), 3)
+            self.assertEqual(len(store.load_recent_messages(100)), 12)
 
             update = "The interview moved to Friday."
             for message in (
@@ -90,14 +89,14 @@ class EpisodeTest(unittest.TestCase):
                 "Bye.",
             ):
                 store.save_turn(message, "Okay.")
-            cursor, batch = store.pending_episode_batch(3, 3)
+            cursor, batch = store.pending_episode_batch(3)
             with patch.object(Ollama, "embed", return_value=(1.0, 0.0)):
                 self.assertTrue(
                     store.finish_episode_batch(
                         self.ollama, cursor, batch[-1].id, None, "", None
                     )
                 )
-                cursor, batch = store.pending_episode_batch(3, 3)
+                cursor, batch = store.pending_episode_batch(3)
                 existing = store.recent_episodes()[0]
                 decision = {
                     "action": "update",
@@ -125,47 +124,27 @@ class EpisodeTest(unittest.TestCase):
                 [(existing.id, f"{text}\nUpdate: {update}")],
             )
 
-    def test_durable_preference_is_saved_and_loaded_without_embedding(self) -> None:
+    def test_first_turn_can_be_saved_as_searchable_preference(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "memory.sqlite3"
             store = MemoryStore(db)
             text = "I prefer jasmine tea to coffee."
-            for turn in (text, "Thanks.", "Okay.", "Hello.", "Sure.", "Bye."):
-                store.save_turn(turn, "Okay.")
-            cursor, batch = store.pending_episode_batch(3, 3)
-            decision = {
-                "action": "profile",
-                "turn_id": 1,
-                "excerpt": text,
-                "profile_key": "preferred_drink",
-            }
+            store.save_turn(text, "Okay.")
+            cursor, batch = store.pending_episode_batch(1)
+            decision = {"action": "add", "turn_id": 1, "excerpt": text}
             with (
-                patch.object(
-                    Ollama, "chat", return_value=Reply(json.dumps(decision), None)
-                ),
-                patch.object(Ollama, "embed") as embed,
+                patch.object(Ollama, "chat", return_value=Reply(json.dumps(decision), None)),
+                patch.object(Ollama, "embed", return_value=(1.0, 0.0)) as embed,
             ):
                 proposal = choose_episode(self.ollama, batch, [])
                 self.assertTrue(
                     store.finish_episode_batch(
-                        self.ollama,
-                        cursor,
-                        batch[-1].id,
-                        proposal.source,
-                        proposal.excerpt,
-                        proposal.previous,
-                        profile_key=proposal.profile_key,
+                        self.ollama, cursor, batch[0].id, proposal.source,
+                        proposal.excerpt, proposal.previous,
                     )
                 )
-                embed.assert_not_called()
+                embed.assert_called_once_with(f"document: {text}")
             reopened = MemoryStore(db)
-            self.assertEqual(reopened.profile_keys(), ["preferred_drink"])
-            self.assertEqual(reopened.profile_fact("preferred_drink"), text)
-            self.assertNotIn(text, str(reopened.load_recent_messages(3)))
-            self.assertEqual(
-                profile_candidate(reopened, "What do I prefer instead of coffee?"),
-                ("preferred_drink", text),
-            )
-            self.assertIsNone(
-                profile_candidate(reopened, "Can I brew coffee in a French press?")
-            )
+            self.assertEqual([item.text for item in reopened.recent_episodes()], [text])
+            self.assertIn(text, str(reopened.load_recent_messages(3)))
+            self.assertEqual(reopened.pending_episode_batch(1), (batch[0].id, []))

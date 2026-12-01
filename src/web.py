@@ -202,7 +202,6 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json(
                     200,
                     {
-                        "profile": store.profile_facts(),
                         "records": store.memory_records(),
                     },
                 )

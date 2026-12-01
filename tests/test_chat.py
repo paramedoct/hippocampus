@@ -341,55 +341,6 @@ class ChatTest(unittest.TestCase):
         self.assertIsNone(select_memory([Match(a, 0.8), Match(b, 0.79)], 0.55, 0.04))
         self.assertEqual(select_memory([Match(a, 0.8), Match(b, 0.6)], 0.55, 0.04), a)
 
-    def test_name_lookup_outside_recent_context_and_after_update(self) -> None:
-        def respond(request: Request, *, timeout: float) -> io.BytesIO:
-            body = request.data
-            assert isinstance(body, bytes)
-            payload = json.loads(body)
-            if payload.get("tools"):
-                self.assertEqual(
-                    [tool["function"]["name"] for tool in payload["tools"]],
-                    ["search_memories"],
-                )
-                evidence = payload["messages"][-1]["content"].splitlines()[-1]
-                response = memory_tool_request(
-                    "search_memories",
-                    {"evidence": evidence, "profile_key": "preferred_name"},
-                )
-            else:
-                fact = json.loads(payload["messages"][-1]["content"])["profile_fact"]
-                self.assertEqual(fact["key"], "preferred_name")
-                response = {
-                    "message": {"content": f"I have your name as {fact['value']}."}
-                }
-            return io.BytesIO(json.dumps(response).encode())
-
-        with tempfile.TemporaryDirectory() as directory:
-            db = Path(directory) / "memory.sqlite3"
-            store = MemoryStore(db)
-            store.save_turn("My name is Alex.", "Hello.")
-            for _ in range(4):
-                store.save_turn("I'm changing the subject.", "Okay.")
-            self.assertNotIn("Alex", str(store.load_recent_messages(3)))
-            args = ["--db", str(db), "chat"]
-            for question, name, calls in (
-                ("hello. do you remember my name?", "Alex", 1),
-                ("Hey, what did I tell you to call me?", "Morgan", 2),
-            ):
-                output = io.StringIO()
-                with (
-                    patch("builtins.input", side_effect=[question, "/quit"]),
-                    patch("src.ollama.urlopen", side_effect=respond) as request,
-                    redirect_stdout(output),
-                ):
-                    self.assertEqual(main(args), 0)
-                    self.assertEqual(request.call_count, calls)
-                self.assertIn(f"I have your name as {name}.", output.getvalue())
-                self.assertNotIn(
-                    f"I have your name as {name}.", str(store.load_recent_messages(3))
-                )
-                store.save_turn("Call me Morgan.", "Okay.")
-
     def test_search_reindexes_an_existing_memory_once(self) -> None:
         old = Ollama("http://localhost", "lfm3:1.7b", "embeddinggemma:300m", 1)
         new = Ollama("http://localhost", "lfm3:1.7b", "lfm2.5-embedding-350m:q8_0", 1)
@@ -418,7 +369,7 @@ class ChatTest(unittest.TestCase):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
             response = memory_tool_request(
                 "search_memories",
-                {"evidence": prior_question, "profile_key": "preferred_name"},
+                {"evidence": prior_question, "query": "preferred name"},
             )
             with (
                 patch.object(
@@ -426,7 +377,7 @@ class ChatTest(unittest.TestCase):
                     "_post",
                     side_effect=[response, {"message": {"content": "Sounds nice."}}],
                 ),
-                patch.object(MemoryStore, "profile_fact") as lookup,
+                patch.object(MemoryStore, "search") as lookup,
             ):
                 answer = respond_with_memory(
                     ollama,

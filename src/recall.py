@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from dataclasses import asdict
 from time import perf_counter
@@ -11,59 +10,25 @@ from .memory import MemoryStore
 from .ollama import Message, Ollama, OllamaError, Reply, ToolCall
 
 CHAT_OUTPUT_TOKENS = 128
-PERSONAL = re.compile(r"\b(?:i|my|me|mine)\b", re.IGNORECASE)
-RECALL_CUES = re.compile(
-    r"\b(?:remember|recall|said|tell|told|prefer|favorite|usually|like)\b",
-    re.IGNORECASE,
-)
-GENERAL_WORDS = {
-    "what",
-    "when",
-    "where",
-    "which",
-    "does",
-    "want",
-    "know",
-    "about",
-    "that",
-    "this",
-    "like",
-    "prefer",
-    "preferred",
-    "favorite",
-    "usually",
-    "instead",
-    "remember",
-    "recall",
-    "tell",
-    "told",
-    "said",
-    "you",
-}
 EVIDENCE_FIELD = {
     "type": "string",
     "description": "Exact words from the latest user message that require recalling this information.",
 }
 
 
-def memory_tools(keys: list[str]) -> list[dict[str, object]]:
-    available = ", ".join(keys) or "none"
+def memory_tools() -> list[dict[str, object]]:
     return [
         {
             "type": "function",
             "function": {
                 "name": "search_memories",
-                "description": "Recall a personal fact, preference, or older event needed for the current turn. Use profile_key for a matching stored field, or query for semantic search.",
+                "description": "Recall a personal fact, preference, or older event needed for the current turn. Use query for semantic search.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
                             "description": "Topic for semantic search.",
-                        },
-                        "profile_key": {
-                            "type": "string",
-                            "description": f"Exact stored field to look up. Available fields: {available}.",
                         },
                         "evidence": EVIDENCE_FIELD,
                     },
@@ -72,39 +37,6 @@ def memory_tools(keys: list[str]) -> list[dict[str, object]]:
             },
         }
     ]
-
-
-def profile_candidate(store: MemoryStore, current: str) -> tuple[str, str] | None:
-    if (
-        "?" not in current
-        or not PERSONAL.search(current)
-        or not RECALL_CUES.search(current)
-    ):
-        return None
-    terms = set(re.findall(r"[a-z]{3,}", current.casefold())) - GENERAL_WORDS
-    matches = [
-        (key, value)
-        for key, value in store.profile_facts().items()
-        if terms.intersection(re.findall(r"[a-z]{3,}", f"{key} {value}".casefold()))
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
-def use_profile_fact(
-    ollama: Ollama,
-    messages: list[Message],
-    call: ToolCall,
-    key: str,
-    value: str,
-    *,
-    show_memory: bool,
-) -> Reply:
-    if show_memory:
-        print("Memory lookup: found", file=sys.stderr)
-    result = json.dumps(
-        {"profile_fact": {"key": key, "value": value}}, ensure_ascii=False
-    )
-    return continue_with_memory(ollama, messages, call, result, found=True)
 
 
 def respond_with_memory(
@@ -118,40 +50,11 @@ def respond_with_memory(
     show_memory: bool,
 ) -> tuple[Reply, bool]:
     messages: list[Message] = [*history, {"role": "user", "content": current}]
-    started = perf_counter()
-    profile = profile_candidate(store, current)
-    if profile is not None:
-        matched_key, matched_value = profile
-        matched_call = ToolCall(
-            "search_memories", {"profile_key": matched_key, "evidence": current}
-        )
-        ollama.debug(
-            "tool.requested",
-            tool=matched_call.name,
-            source="profile_match",
-            detail={"arguments": matched_call.arguments},
-        )
-        ollama.debug(
-            "memory.lookup",
-            mode="profile",
-            found=True,
-            elapsed_ms=round((perf_counter() - started) * 1000, 1),
-        )
-        return use_profile_fact(
-            ollama,
-            messages,
-            matched_call,
-            matched_key,
-            matched_value,
-            show_memory=show_memory,
-        ), True
-
-    keys = store.profile_keys()
     reply = ollama.chat(
         messages,
         temperature=0,
         max_tokens=CHAT_OUTPUT_TOKENS,
-        tools=memory_tools(keys),
+        tools=memory_tools(),
     )
     call = reply.tool_call
     source = "model"
@@ -191,19 +94,6 @@ def respond_with_memory(
 
     matches = []
     started = perf_counter()
-    key = call.arguments.get("profile_key", query)
-    if isinstance(key, str) and key in keys:
-        value = store.profile_fact(key)
-        ollama.debug(
-            "memory.lookup",
-            mode="profile",
-            found=value is not None,
-            elapsed_ms=round((perf_counter() - started) * 1000, 1),
-        )
-        if value is not None:
-            return use_profile_fact(
-                ollama, messages, call, key, value, show_memory=show_memory
-            ), True
     search_status = "invalid_query"
     if (
         isinstance(query, str)
