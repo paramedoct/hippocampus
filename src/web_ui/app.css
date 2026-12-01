@@ -27,6 +27,8 @@ h1, h2, h3, p { margin: 0; }
 pre, code { font-family: inherit; }
 .hud-heading { min-width: 0; }
 .runtime { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .65rem; margin-top: .2rem; }
+.host-metrics { color: var(--muted); font-size: .8rem; }
+.host-metrics strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .model, .connection { color: var(--muted); font-size: .8rem; }
 .model { overflow-wrap: anywhere; }
 .connection, .pill { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }

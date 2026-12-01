@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -44,6 +45,34 @@ class ChatRunner(Protocol):
         console: Trace,
         read_input: Callable[[], str],
     ) -> None: ...
+
+
+@lru_cache(maxsize=1)
+def host_metrics(_sample_interval: int) -> dict[str, int | float | None]:
+    metrics: dict[str, int | float | None] = {
+        "ram_used_bytes": None,
+        "ram_total_bytes": None,
+        "cpu_temp_c": None,
+    }
+    try:
+        values = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in ("MemTotal", "MemAvailable"):
+                values[key] = int(value.split()[0]) * 1024
+        total, available = values["MemTotal"], values["MemAvailable"]
+        metrics["ram_total_bytes"] = total
+        metrics["ram_used_bytes"] = max(0, total - available)
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
+        try:
+            if (zone / "type").read_text().strip() == "cpu-thermal":
+                metrics["cpu_temp_c"] = int((zone / "temp").read_text()) / 1000
+                break
+        except (OSError, ValueError):
+            continue
+    return metrics
 
 
 def recall_settings(payload: object) -> tuple[float, float]:
@@ -239,7 +268,9 @@ class WebHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._json(400, {"error": "Invalid event cursor."})
                 return
-            self._json(200, self.server.session.snapshot(after))
+            state = self.server.session.snapshot(after)
+            state["host_metrics"] = host_metrics(int(monotonic() // 2))
+            self._json(200, state)
         elif url.path == "/api/memories":
             store = self.server.session.store
             try:

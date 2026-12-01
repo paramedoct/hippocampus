@@ -376,6 +376,14 @@ function renderConnection() {
   byId("send").disabled = unavailable || !byId("message").value.trim();
 }
 
+function renderHostMetrics(metrics) {
+  const gib = (bytes) => (bytes / 2 ** 30).toFixed(1);
+  const { ram_used_bytes: used, ram_total_bytes: total, cpu_temp_c: temperature } = metrics || {};
+  byId("host-ram").textContent = Number.isFinite(used) && Number.isFinite(total)
+    ? `${gib(used)} / ${gib(total)} GiB` : "—";
+  byId("host-temp").textContent = Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : "—";
+}
+
 async function poll() {
   try {
     const response = await fetch(`/api/state?after=${cursor}`, { signal: AbortSignal.timeout(5000) });
@@ -385,6 +393,7 @@ async function poll() {
     closed = state.closed;
     busy = state.busy_ms;
     byId("model").textContent = state.model;
+    renderHostMetrics(state.host_metrics);
     if (state.recall_settings && !tuningEdited && !tuningSaving) {
       tuning.elements.namedItem("min_score").value = state.recall_settings.min_score;
       tuning.elements.namedItem("min_gap").value = state.recall_settings.min_gap;
@@ -408,6 +417,7 @@ async function poll() {
       renderResponseTime(turns.get(selection) || []);
     }
   } catch (error) {
+    renderHostMetrics(null);
     console.warn("Unable to update live chat state", error);
     connected = false;
   } finally {
