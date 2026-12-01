@@ -94,6 +94,12 @@ class MemoryStore:
             }:
                 connection.execute(
                     "ALTER TABLE conversation_turns ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0"
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS conversation_boundary (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    last_turn INTEGER NOT NULL
+                )
+                """)
                 )
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS episode_progress (
@@ -130,12 +136,23 @@ class MemoryStore:
                     "id": memory_id,
                     "kind": kind,
                     "speaker": speaker,
+    def start_conversation(self) -> None:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("""
+                INSERT INTO conversation_boundary (id, last_turn)
+                VALUES (1, (SELECT COALESCE(MAX(id), 0) FROM conversation_turns))
+                ON CONFLICT(id) DO UPDATE SET last_turn = excluded.last_turn
+                """)
+
                     "spoken_at": spoken_at,
                     "text": text,
                 }
                 for memory_id, kind, speaker, spoken_at, text in connection.execute("""
                     SELECT id, kind, speaker, spoken_at, text FROM memories
                     ORDER BY spoken_at DESC, id DESC
+                    WHERE id > COALESCE(
+                        (SELECT last_turn FROM conversation_boundary WHERE id = 1), 0
+                    )
                 """)
             ]
 

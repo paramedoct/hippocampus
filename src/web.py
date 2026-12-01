@@ -94,7 +94,7 @@ class WebSession:
     def _record(self, event: dict[str, object]) -> None:
         with self.lock:
             self.events.append(deepcopy(event))
-            if event["event"] == "turn.finished":
+            if event["event"] in ("turn.finished", "context.reset"):
                 self.draft = ""
                 self.pending_at = None
 
@@ -216,7 +216,7 @@ class WebHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._allowed():
             return
-        if self.path != "/api/messages":
+        if self.path not in ("/api/messages", "/api/conversation/new"):
             self._json(404, {"error": "Route not found."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -227,7 +227,13 @@ class WebHandler(BaseHTTPRequestHandler):
             if not 0 < length <= MAX_MESSAGE_BYTES * 8:
                 raise ValueError
             payload = json.loads(self.rfile.read(length))
-            message = payload.get("message") if isinstance(payload, dict) else None
+            message = (
+                "/new"
+                if self.path == "/api/conversation/new" and payload == {}
+                else payload.get("message")
+                if self.path == "/api/messages" and isinstance(payload, dict)
+                else None
+            )
             if (
                 not isinstance(message, str)
                 or not message.strip()

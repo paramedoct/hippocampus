@@ -14,7 +14,10 @@
 <body>
   <main class="workspace">
     <section class="panel conversation" aria-labelledby="chat-heading">
-      <h2 id="chat-heading" class="visually-hidden">Conversation</h2>
+      <header class="panel-heading">
+        <h2 id="chat-heading">Conversation</h2>
+        <button class="pill follow" id="new-conversation" type="button" disabled>New chat</button>
+      </header>
       <div id="transcript" class="transcript" role="log" aria-label="Conversation" aria-live="polite">
         <div class="empty-chat" id="empty-chat"><h3>Start a conversation</h3></div>
       </div>

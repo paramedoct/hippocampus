@@ -174,6 +174,12 @@ def chat_loop(
             worker.idle.clear()
         if current == "/quit":
             return
+        if current == "/new":
+            if store is not None:
+                store.start_conversation()
+            history.clear()
+            ollama.debug("context.reset")
+            continue
         if not current:
             continue
         if len(current.encode()) > MAX_MESSAGE_BYTES:

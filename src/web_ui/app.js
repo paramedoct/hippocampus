@@ -3,6 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const turns = new Map();
+const emptyChat = byId("empty-chat").cloneNode(true);
 const background = [];
 let memory = { profile: {}, records: [] };
 let cursor = 0;
@@ -111,6 +112,13 @@ function showError(text = "") {
 }
 
 function consume(event) {
+  if (event.event === "context.reset") {
+    byId("transcript").replaceChildren(emptyChat.cloneNode(true));
+    draftMessage = null;
+    turns.clear();
+    selection = null;
+    follow = true;
+  }
   if (event.event === "session.start") recallSettings = event;
   if (event.scope === "background") {
     background.push(event);
@@ -372,7 +380,9 @@ function renderConnection() {
   const indicator = byId("connection");
   indicator.dataset.state = !connected || closed ? "error" : busy !== null ? "busy" : "ready";
   indicator.querySelector("span").textContent = !connected ? "Disconnected" : closed ? "Stopped" : busy !== null ? "Generating" : "Ready";
-  byId("send").disabled = sending || !connected || closed || busy !== null || !byId("message").value.trim();
+  const unavailable = sending || !connected || closed || busy !== null;
+  byId("new-conversation").disabled = unavailable;
+  byId("send").disabled = unavailable || !byId("message").value.trim();
 }
 
 async function poll() {
@@ -433,23 +443,29 @@ byId("message").addEventListener("keydown", (event) => {
     if (!byId("send").disabled) byId("composer").requestSubmit();
   }
 });
-byId("composer").addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function submitChatAction(path, payload) {
   const input = byId("message");
-  const message = input.value.trim();
-  if (!message || byId("send").disabled) return;
   sending = true;
   showError();
   renderConnection();
   try {
-    const response = await fetch("/api/messages", {
+    const response = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(payload),
     });
+}
+
+byId("new-conversation").addEventListener("click", () => {
+  if (!byId("new-conversation").disabled) submitChatAction("/api/conversation/new", {});
+});
+byId("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const message = byId("message").value.trim();
+  if (message && !byId("send").disabled) submitChatAction("/api/messages", { message });
     const state = await response.json();
-    if (!response.ok) throw new Error(state.error || "Unable to send the message.");
-    if (input.value.trim() === message) input.value = "";
+    if (!response.ok) throw new Error(state.error || "Unable to update the conversation.");
+    if (!payload.message || input.value.trim() === payload.message) input.value = "";
     busy = 0;
     input.focus();
   } catch (error) {
