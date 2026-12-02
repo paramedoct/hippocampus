@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict, replace
 from time import perf_counter
 
-from .chat import MAX_MESSAGE_BYTES, build_messages, memory_decision, recall_query
+from .chat import HANGUL, MAX_MESSAGE_BYTES, build_messages, memory_decision
 from .memory import MemoryStore
 from .ollama import Message, Ollama, OllamaError, Reply, ToolCall
 
@@ -39,17 +39,17 @@ def memory_tools() -> list[dict[str, object]]:
             "type": "function",
             "function": {
                 "name": "search_memories",
-                "description": "Recall a personal fact, preference, or older event needed for the current turn. Use query for semantic search.",
+                "description": "Search the user's saved memories for a personal fact, preference, plan, or event missing from the current conversation.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Topic for semantic search.",
+                            "description": "Specific person, event, or topic to look up.",
                         },
                         "evidence": EVIDENCE_FIELD,
                     },
-                    "required": ["evidence"],
+                    "required": ["query", "evidence"],
                 },
             },
         }
@@ -67,11 +67,25 @@ def respond_with_memory(
     show_memory: bool,
 ) -> tuple[Reply, bool]:
     messages = build_messages(history, current, None)
-    fallback = recall_query(history, current)
-    # A fallback lookup can supersede the initial reply.
+    memory_guidance = (
+        "사용자가 자신이 정하거나 고르거나 겪은 일의 구체적인 내용을 묻고 "
+        "현재 대화에 답이 없으면 첫 응답으로 search_memories 도구를 호출해. "
+        "예를 들어 '내가 정한 만남 장소가 어디야?'에는 만남 장소를 검색해. "
+        "답을 추측하거나 되묻기 전에 도구를 사용해. "
+        "일반 지식 질문이나 현재 대화에 답이 있는 질문은 바로 답해."
+        if HANGUL.search(current)
+        else "If the user asks about something they decided, chose, or experienced "
+        "and the answer is missing from this conversation, call search_memories "
+        "as your first response. For example, for 'Where did I decide to meet?', "
+        "search for the meeting location. Use the tool before guessing or asking "
+        "the user to repeat the information. Answer directly when general knowledge "
+        "or the current conversation is sufficient."
+    )
+    messages[0]["content"] = f"{memory_guidance}\n\n{messages[0]['content']}"
+    # Wait for the tool decision before showing any text from this request.
     initial = (
         replace(ollama, on_chat_chunk=None)
-        if fallback is not None and ollama.on_chat_chunk is not None
+        if ollama.on_chat_chunk is not None
         else ollama
     )
     reply = initial.chat(
@@ -80,18 +94,14 @@ def respond_with_memory(
         tools=memory_tools(),
     )
     call = reply.tool_call
-    source = "model"
     if call is None:
         ollama.debug("tool.none")
-        if fallback is None:
-            ollama.debug("memory.skipped", reason="no_lookup_requested")
-            return reply, False
-        source = "fallback"
-        call = ToolCall("search_memories", {"query": fallback, "evidence": current})
+        ollama.debug("memory.skipped", reason="no_lookup_requested")
+        return reply, False
     ollama.debug(
         "tool.requested",
         tool=call.name if call.name == "search_memories" else "unknown",
-        source=source,
+        source="model",
         detail={"name": call.name, "arguments": call.arguments},
     )
 
@@ -164,8 +174,6 @@ def respond_with_memory(
             f"Memory candidates: {preview or 'none'}; selected: {memory.id if memory else 'none'}",
             file=sys.stderr,
         )
-    if reply.tool_call is None and memory is None:
-        return reply, False
     result = json.dumps(
         {"past_excerpt": asdict(memory) if memory else None}, ensure_ascii=False
     )

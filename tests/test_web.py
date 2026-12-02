@@ -15,12 +15,16 @@ from src.web import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
-    def test_fallback_only_streams_the_reply_with_memory(self) -> None:
+    def test_model_tool_call_only_streams_the_reply_with_memory(self) -> None:
         received: list[str | None] = []
         ollama = Ollama(
             "http://localhost", "chat", "embed", 1, on_chat_chunk=received.append
         )
-        initial = BytesIO(b'{"message":{"content":"What did you get back from?"}}')
+        initial = BytesIO(
+            b'{"message":{"content":"Draft","tool_calls":[{"function":'
+            b'{"name":"search_memories","arguments":{"query":"meeting with Sam",'
+            b'"evidence":"talking with Sam"}}}]}}'
+        )
         final = BytesIO(b'{"message":{"content":"How did it go?"},"done":true}\n')
         memory = Memory(3, "user", "2026-01-01", "I have a meeting with Sam.")
         with (
@@ -41,6 +45,28 @@ class WebSessionTest(unittest.TestCase):
         self.assertTrue(followed_up)
         self.assertEqual(reply.text, "How did it go?")
         self.assertEqual(received, [None, "How did it go?"])
+
+    def test_past_reference_does_not_trigger_a_search_without_a_tool_call(self) -> None:
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        response = BytesIO(b'{"message":{"content":"Which gift do you mean?"}}')
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen", return_value=response),
+            patch.object(MemoryStore, "search") as search,
+        ):
+            reply, followed_up = respond_with_memory(
+                ollama,
+                MemoryStore(Path(directory) / "test.sqlite3"),
+                [],
+                "What did I tell you about the gift before?",
+                0.55,
+                0.04,
+                show_memory=False,
+            )
+
+        search.assert_not_called()
+        self.assertFalse(followed_up)
+        self.assertEqual(reply.text, "Which gift do you mean?")
 
     def test_web_turns_track_busy_state_and_preserve_recorded_context(self) -> None:
         received, release, finished = Event(), Event(), Event()
