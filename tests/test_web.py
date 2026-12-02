@@ -7,12 +7,41 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
+from src.memory import Match, Memory, MemoryStore
 from src.ollama import Ollama
+from src.recall import respond_with_memory
 from src.trace import Trace
 from src.web import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
+    def test_fallback_only_streams_the_reply_with_memory(self) -> None:
+        received: list[str | None] = []
+        ollama = Ollama(
+            "http://localhost", "chat", "embed", 1, on_chat_chunk=received.append
+        )
+        initial = BytesIO(b'{"message":{"content":"What did you get back from?"}}')
+        final = BytesIO(b'{"message":{"content":"How did it go?"},"done":true}\n')
+        memory = Memory(3, "user", "2026-01-01", "I have a meeting with Sam.")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen", side_effect=[initial, final]),
+            patch.object(MemoryStore, "search", return_value=[Match(memory, 1.0)]),
+        ):
+            reply, followed_up = respond_with_memory(
+                ollama,
+                MemoryStore(Path(directory) / "test.sqlite3"),
+                [],
+                "I just got back from talking with Sam.",
+                0.55,
+                0.04,
+                show_memory=False,
+            )
+
+        self.assertTrue(followed_up)
+        self.assertEqual(reply.text, "How did it go?")
+        self.assertEqual(received, [None, "How did it go?"])
+
     def test_web_turns_track_busy_state_and_preserve_recorded_context(self) -> None:
         received, release, finished = Event(), Event(), Event()
 

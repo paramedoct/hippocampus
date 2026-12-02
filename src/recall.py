@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from time import perf_counter
 
 from .chat import MAX_MESSAGE_BYTES, build_messages, memory_decision, recall_query
@@ -67,7 +67,14 @@ def respond_with_memory(
     show_memory: bool,
 ) -> tuple[Reply, bool]:
     messages = build_messages(history, current, None)
-    reply = ollama.chat(
+    fallback = recall_query(history, current)
+    # A fallback lookup can supersede the initial reply.
+    initial = (
+        replace(ollama, on_chat_chunk=None)
+        if fallback is not None and ollama.on_chat_chunk is not None
+        else ollama
+    )
+    reply = initial.chat(
         messages,
         temperature=0,
         tools=memory_tools(),
@@ -76,7 +83,6 @@ def respond_with_memory(
     source = "model"
     if call is None:
         ollama.debug("tool.none")
-        fallback = recall_query(history, current)
         if fallback is None:
             ollama.debug("memory.skipped", reason="no_lookup_requested")
             return reply, False
