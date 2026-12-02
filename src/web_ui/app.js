@@ -265,22 +265,24 @@ function renderTurn(events) {
   recallStatus.textContent = "—";
   recallStatus.dataset.state = "";
   const toolValue = byId("status-tool");
-  const contextValue = byId("status-context");
-  toolValue.textContent = contextValue.textContent = "—";
-  toolValue.dataset.state = contextValue.dataset.state = "";
-  toolValue.title = "";
+  toolValue.hidden = !tool;
 
   if (events.length) {
+    const disabled = find("memory.disabled");
     const selected = search?.selected != null;
-    const status = selected ? `Selected #${search.selected}`
+    const status = selected ? `Recalled #${search.selected}`
       : search?.status === "error" ? "Search failed"
-      : search ? search.decision.replaceAll("_", " ")
-      : find("memory.disabled") ? "Disabled"
-      : finished ? "No recall"
-      : tool && !rejected ? "Checking memory" : "Waiting for decision";
+      : search?.decision === "below_min_score" ? "Low score"
+      : search?.decision === "ambiguous_scores" ? "Close scores"
+      : search ? "No match"
+      : disabled ? "Recall off"
+      : finished || rejected ? "No recall"
+      : tool ? "Searching…" : "Recall pending";
     recallStatus.textContent = Number.isFinite(search?.elapsed_ms)
       ? `${status} · ${duration(search.elapsed_ms)}` : status;
-    recallStatus.dataset.state = selected ? "hit" : search?.status === "error" ? "error" : "";
+    recallStatus.dataset.state = selected ? "hit"
+      : search?.status === "error" ? "error"
+      : !search && !disabled && !finished && !rejected ? "busy" : "";
     const recall = make("div", "recall-details");
     const excerpt = search?.context?.selected_excerpt?.text;
     if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
@@ -304,16 +306,10 @@ function renderTurn(events) {
       }
     }
     if (recall.childElementCount) nodes.push(expandable("Recall details", `recall-${selection}`, recall));
-    const toolDone = find("tool.none") || find("memory.disabled") || finished;
     toolValue.textContent = rejected ? "Rejected" : tool
-      ? (tool.source === "fallback" ? "Fallback" : "Called")
-      : toolDone ? "No call" : "Pending";
-    toolValue.dataset.state = rejected ? "error" : tool ? "hit" : toolDone ? "" : "busy";
+      ? (tool.source === "model" ? "Tool call" : "Fallback") : "";
+    toolValue.dataset.state = rejected ? "error" : "";
     toolValue.title = tool?.tool ?? "";
-    contextValue.textContent = followup?.memory_included ? "Memory sent"
-      : followup || finished ? "No memory" : "—";
-    contextValue.dataset.state = followup?.memory_included ? "hit" : "";
-    if (!selected && !search && !finished && !toolDone) recallStatus.dataset.state = "busy";
   }
 
   const backgroundStatus = job?.event === "episode.started" ? "Reviewing turns"

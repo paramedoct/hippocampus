@@ -60,24 +60,17 @@
               <span class="timing-segment other"></span>
             </div>
             <div class="metric-breakdown">
-              <div class="metric-part" data-part="prefill">
-                <span>Prefill</span><strong id="time-prefill">—</strong>
-              </div>
-              <div class="metric-part" data-part="generate">
-                <span>Generate</span><strong id="time-decode">—</strong>
-              </div>
-              <div class="metric-part" data-part="other">
-                <span title="Model load, memory and tool work, and request overhead">Other</span>
-                <strong id="time-other">—</strong>
-              </div>
+              <strong class="metric-part prefill" id="time-prefill" title="Prefill">—</strong>
+              <strong class="metric-part generate" id="time-decode" title="Generate">—</strong>
+              <strong class="metric-part other" id="time-other" title="Other · model load, memory, and request overhead">—</strong>
             </div>
           </section>
           <section class="hud-diagnostics" aria-label="Memory and cache">
-            <ol class="memory-flow" aria-label="Memory recall path">
-              <li><span>Tool</span><strong id="status-tool">—</strong></li>
-              <li><span>Recall</span><strong id="status-recall">—</strong></li>
-              <li><span>Model input</span><strong id="status-context">—</strong></li>
-            </ol>
+            <div class="memory-flow" role="group" aria-label="Memory recall">
+              <strong id="status-tool" hidden></strong>
+              <span class="memory-arrow" aria-hidden="true">→</span>
+              <strong id="status-recall">—</strong>
+            </div>
             <div class="hud-cache">
               <label for="cache-meter">Tokens cached</label>
               <strong id="status-cache">—</strong>
