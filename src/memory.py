@@ -107,6 +107,22 @@ class MemoryStore:
                 )
                 """)
             connection.execute("""
+                CREATE TABLE IF NOT EXISTS episode_revisions (
+                    memory_id INTEGER NOT NULL,
+                    source_turn INTEGER NOT NULL,
+                    excerpt TEXT NOT NULL,
+                    previous_text TEXT,
+                    PRIMARY KEY (memory_id, source_turn)
+                )
+                """)
+            connection.execute("""
+                CREATE TRIGGER IF NOT EXISTS delete_episode_revisions
+                AFTER DELETE ON memories
+                BEGIN
+                    DELETE FROM episode_revisions WHERE memory_id = OLD.id;
+                END
+                """)
+            connection.execute("""
                 INSERT OR IGNORE INTO episode_progress (id, last_turn)
                 SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
                 """)
@@ -219,11 +235,15 @@ class MemoryStore:
         source: SourceTurn | None,
         excerpt: str,
         previous: Memory | None,
+        *,
+        summary: str | None = None,
     ) -> bool:
-        text = f"{previous.text}\nUpdate: {excerpt}" if previous else excerpt
-        if len(text.encode()) > MAX_MEMORY_BYTES:
-            text = excerpt
-        encoded = self._encode_document(ollama, text) if source else None
+        text = summary if previous else excerpt
+        encoded = None
+        if source is not None:
+            if not text or not text.strip() or len(text.encode()) > MAX_MEMORY_BYTES:
+                raise ValueError("Invalid episode text")
+            encoded = self._encode_document(ollama, text)
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
@@ -236,13 +256,10 @@ class MemoryStore:
             if source is None:
                 return True
             if previous is not None:
-                connection.execute(
-                    "DELETE FROM memory_vectors WHERE memory_id = ?", (previous.id,)
-                )
-                connection.execute(
+                updated = connection.execute(
                     """
                     UPDATE memories SET spoken_at = ?, text = ?, embedding_model = ?, embedding = ?
-                    WHERE id = ? AND kind = 'episode'
+                    WHERE id = ? AND kind = 'episode' AND text = ? AND spoken_at = ?
                     """,
                     (
                         source.spoken_at,
@@ -250,10 +267,19 @@ class MemoryStore:
                         ollama.embedding_model,
                         json.dumps(encoded),
                         previous.id,
+                        previous.text,
+                        previous.spoken_at,
                     ),
                 )
-            else:
+                if updated.rowcount == 0:
+                    connection.rollback()
+                    return False
+                memory_id = previous.id
                 connection.execute(
+                    "DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,)
+                )
+            else:
+                inserted = connection.execute(
                     """
                     INSERT INTO memories (speaker, spoken_at, text, embedding_model, embedding, kind)
                     VALUES ('user', ?, ?, ?, ?, 'episode')
@@ -265,6 +291,14 @@ class MemoryStore:
                         json.dumps(encoded),
                     ),
                 )
+                memory_id = inserted.lastrowid
+            connection.execute(
+                """
+                INSERT INTO episode_revisions (memory_id, source_turn, excerpt, previous_text)
+                VALUES (?, ?, ?, ?)
+                """,
+                (memory_id, source.id, excerpt, previous.text if previous else None),
+            )
         return True
 
     @staticmethod
@@ -302,7 +336,9 @@ class MemoryStore:
             raise RuntimeError("SQLite did not return a memory ID")
         return Memory(memory_id, speaker, spoken_at, text)
 
-    def search(self, ollama: Ollama, query: str) -> list[Match]:
+    def search(
+        self, ollama: Ollama, query: str, *, episodes_only: bool = False
+    ) -> list[Match]:
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(
                 """
@@ -310,10 +346,10 @@ class MemoryStore:
                        CASE WHEN m.embedding_model = ? THEN m.embedding ELSE v.embedding END
                 FROM memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
-                WHERE m.kind IN ('manual', 'episode')
+                WHERE m.kind IN ('manual', 'episode') AND (? = 0 OR m.kind = 'episode')
                 ORDER BY m.id
                 """,
-                (ollama.embedding_model, ollama.embedding_model),
+                (ollama.embedding_model, ollama.embedding_model, episodes_only),
             ).fetchall()
         if not rows:
             return []

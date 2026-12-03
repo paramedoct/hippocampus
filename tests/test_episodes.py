@@ -1,6 +1,8 @@
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,34 +43,59 @@ class EpisodeTest(unittest.TestCase):
         ):
             self.assertEqual(choose_episode(self.ollama, [turn], []), MemoryProposal())
 
-    def test_update_requires_a_unique_topic_match(self) -> None:
-        turn = SourceTurn(7, "My job interview moved to Friday morning.", "2026-12-01")
+    def test_update_targets_the_selected_korean_episode(self) -> None:
+        turn = SourceTurn(7, "면접이 금요일 오전으로 바뀌었어.", "2026-12-01")
         other = Memory(8, "user", "2026-11-28", "Nice weather.")
         interview = Memory(
-            3, "user", "2026-11-29", "I have a job interview on Thursday."
+            3, "user", "2026-11-29", "은하연구소 면접이 목요일에 있어."
         )
         decision = {
             "action": "update",
             "turn_id": 1,
-            "episode_id": 1,
-            "excerpt": turn.text,
+            "episode_id": 2,
+            "excerpt": "면접이 금요일 오전으로 변경됐어.",
+            "summary": "은하연구소 면접은 금요일 오전에 있어.",
         }
         with patch.object(
-            Ollama, "chat", return_value=Reply(json.dumps(decision), None)
+            Ollama,
+            "chat",
+            side_effect=[
+                Reply(json.dumps(decision), None),
+                Reply(json.dumps({"summary": decision["summary"]}), None),
+                Reply(json.dumps(decision), None),
+            ],
         ):
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [other, interview]),
-                MemoryProposal(turn, turn.text, interview),
+                MemoryProposal(turn, turn.text, interview, summary=decision["summary"]),
             )
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [other]), MemoryProposal()
+            )
+
+    def test_new_detail_can_be_consolidated_with_an_existing_episode(self) -> None:
+        previous = Memory(1, "user", "2026-11-29", "I enrolled in pottery at Foxglove.")
+        turn = SourceTurn(7, "My Foxglove pottery class starts at six.", "2026-12-01")
+        proposed = {"action": "add", "turn_id": 1, "excerpt": turn.text}
+        summary = "I enrolled in pottery at Foxglove. Class starts at six."
+        with patch.object(
+            Ollama,
+            "chat",
+            side_effect=[
+                Reply(json.dumps(proposed), None),
+                Reply(json.dumps({"summary": summary}), None),
+            ],
+        ):
+            self.assertEqual(
+                choose_episode(self.ollama, [turn], [previous]),
+                MemoryProposal(turn, turn.text, previous, summary=summary),
             )
 
     def test_batch_survives_reopen_and_only_selected_event_is_indexed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "memory.sqlite3"
             store = MemoryStore(db)
-            text = "I have a job interview on Thursday."
+            text = "My Northwind job interview is on Thursday."
             for message in (text, "Thanks!", "Good night.", "Hello.", "Okay.", "Bye."):
                 store.save_turn(message, "Okay.")
             store = MemoryStore(db)
@@ -121,11 +148,17 @@ class EpisodeTest(unittest.TestCase):
                     "turn_id": 1,
                     "episode_id": 1,
                     "excerpt": update,
+                    "summary": "My Northwind job interview is on Friday.",
                 }
                 with patch.object(
-                    Ollama, "chat", return_value=Reply(json.dumps(decision), None)
+                    Ollama,
+                    "chat",
+                    side_effect=[
+                        Reply(json.dumps(decision), None),
+                        Reply(json.dumps({"summary": decision["summary"]}), None),
+                    ],
                 ):
-                    proposal = choose_episode(self.ollama, batch, [existing])
+                    proposal = choose_episode(self.ollama, batch, store=store)
                 self.assertTrue(
                     store.finish_episode_batch(
                         self.ollama,
@@ -134,13 +167,20 @@ class EpisodeTest(unittest.TestCase):
                         proposal.source,
                         proposal.excerpt,
                         proposal.previous,
+                        summary=proposal.summary,
                     )
                 )
             updated = store.recent_episodes()
             self.assertEqual(
                 [(event.id, event.text) for event in updated],
-                [(existing.id, f"{text}\nUpdate: {update}")],
+                [(existing.id, decision["summary"])],
             )
+            with closing(sqlite3.connect(db)) as connection:
+                revisions = connection.execute("""
+                    SELECT excerpt, previous_text FROM episode_revisions
+                    WHERE memory_id = ? ORDER BY source_turn
+                    """, (existing.id,)).fetchall()
+            self.assertEqual(revisions, [(text, None), (update, text)])
 
     def test_first_turn_can_be_saved_as_searchable_preference(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
