@@ -9,10 +9,11 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
-from ..chat import MAX_MESSAGE_BYTES
+from ..conversation.context import MAX_MESSAGE_BYTES
+from ..conversation.session import ConversationAction
 from ..ollama import Ollama
 from .metrics import host_metrics
-from .session import ChatRunner, WebSession, recall_settings
+from .session import WebSession, recall_settings
 
 ASSETS = Path(__file__).with_name("static")
 STATIC = {
@@ -143,38 +144,37 @@ class WebHandler(BaseHTTPRequestHandler):
                 else:
                     self._json(200, {"saved": True})
                 return
-            message = (
-                "/new"
-                if self.path == "/api/conversation/new" and payload == {}
-                else payload.get("message")
-                if self.path == "/api/messages" and isinstance(payload, dict)
-                else None
-            )
-            if (
-                not isinstance(message, str)
-                or not message.strip()
-                or len(message.encode()) > MAX_MESSAGE_BYTES
-            ):
-                raise ValueError
+            message: str | ConversationAction
+            if self.path == "/api/conversation/new":
+                if payload != {}:
+                    raise ValueError
+                message = ConversationAction.RESET
+            else:
+                text = payload.get("message") if isinstance(payload, dict) else None
+                if (
+                    not isinstance(text, str)
+                    or not text.strip()
+                    or len(text.encode()) > MAX_MESSAGE_BYTES
+                ):
+                    raise ValueError
+                message = text.strip()
         except (ValueError, UnicodeError):
             self._json(
                 400,
                 {"error": f"Enter a message of up to {MAX_MESSAGE_BYTES} UTF-8 bytes."},
             )
             return
-        if message.strip() == "/quit":
-            self._json(400, {"error": "Close the server from its terminal."})
-        elif self.server.session.submit(message.strip()):
+        if self.server.session.submit(message):
             self._json(202, {"accepted": True})
         else:
             self._json(409, {"error": "The chat is busy or has stopped."})
 
 
-def serve(args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner) -> None:
+def serve(args: argparse.Namespace, ollama: Ollama) -> None:
     if not 0 <= args.port <= 65535:
         raise ValueError("Use a port from 0 to 65535")
     host = IPv4Address(args.host)
-    session = WebSession(args, ollama, run_chat)
+    session = WebSession(args.db, ollama, settings=(args.min_score, args.min_gap))
     with WebServer(host, args.port, session) as server:
         address = "<pi-ip>" if host.is_unspecified else str(host)
         print(

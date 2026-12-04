@@ -6,7 +6,7 @@ from datetime import date
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
-from ...chat import HANGUL, build_messages
+from ...conversation.context import HANGUL, build_messages
 from ...ollama import Message, Ollama, Reply, ToolCall
 
 EVIDENCE_FIELD = {
@@ -76,7 +76,7 @@ class RecallRouter(Protocol):
 def recall_messages(
     history: list[Message], current: str, today: date, zone: ZoneInfo
 ) -> list[Message]:
-    messages = build_messages(history, current, None)
+    messages = build_messages(history, current)
     memory_guidance = (
         "사용자가 자신이 정하거나 고르거나 겪은 일의 구체적인 내용을 묻고 "
         "현재 대화에 답이 없으면 첫 응답으로 search_memories 도구를 호출해. "

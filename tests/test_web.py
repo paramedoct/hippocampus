@@ -1,16 +1,16 @@
-import argparse
+import json
 import tempfile
 import unittest
-from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 from threading import Event
+from time import monotonic, sleep
 from unittest.mock import patch
 
+from src.conversation.session import ConversationAction, ReadInput, TurnInput
 from src.memory import Match, Memory, MemoryStore
 from src.memory.recall.service import respond_with_memory
 from src.ollama import Ollama
-from src.trace import Trace
 from src.web.session import WebSession
 
 
@@ -39,7 +39,6 @@ class WebSessionTest(unittest.TestCase):
                 "I just got back from talking with Sam.",
                 0.55,
                 0.04,
-                show_memory=False,
             )
 
         self.assertTrue(followed_up)
@@ -61,7 +60,6 @@ class WebSessionTest(unittest.TestCase):
                 "What did I tell you about the gift before?",
                 0.55,
                 0.04,
-                show_memory=False,
             )
 
         search.assert_not_called()
@@ -72,27 +70,27 @@ class WebSessionTest(unittest.TestCase):
         received, release, finished = Event(), Event(), Event()
 
         def run_chat(
-            args: argparse.Namespace,
+            store: MemoryStore,
             ollama: Ollama,
-            *,
-            console: Trace,
-            read_input: Callable[[], str],
+            read_input: ReadInput,
+            initial_settings: tuple[float, float],
         ) -> None:
             history: list[str] = []
-            console.emit("context.restored", detail={"history": history})
+            ollama.debug("context.restored", detail={"history": history})
             message = read_input()
+            assert isinstance(message, TurnInput)
             assert ollama.on_chat_chunk is not None
             ollama.on_chat_chunk("Hel")
             received.set()
             if release.wait(3):
-                history.append(message)
-                console.emit("turn.finished", turn=1, detail={"reply": message})
+                history.append(message.text)
+                ollama.debug("turn.finished", detail={"reply": message.text})
                 finished.set()
 
         with tempfile.TemporaryDirectory() as directory:
-            args = argparse.Namespace(db=Path(directory) / "test.sqlite3")
+            database = Path(directory) / "test.sqlite3"
             ollama = Ollama("http://localhost", "chat", "embed", 1)
-            session = WebSession(args, ollama, run_chat)
+            session = WebSession(database, ollama, run=run_chat)
             session.thread.start()
             try:
                 self.assertTrue(session.submit("Hello."))
@@ -111,6 +109,103 @@ class WebSessionTest(unittest.TestCase):
             finally:
                 release.set()
                 session.close()
+
+    def wait_for_event(
+        self, session: WebSession, name: str, *, after: int = 0
+    ) -> dict[str, object]:
+        deadline = monotonic() + 3
+        while monotonic() < deadline:
+            events = session.snapshot(after)["events"]
+            assert isinstance(events, list)
+            for event in events:
+                assert isinstance(event, dict)
+                if event["event"] == name:
+                    return event
+            sleep(0.01)
+        self.fail(f"Missing web event {name}: {session.snapshot(after)}")
+
+    def test_web_restarts_recalls_saved_memory_and_skips_general_questions(
+        self,
+    ) -> None:
+        fact = "My pottery class starts at Cedar Studio."
+        question = "Where is my pottery class?"
+        control = "How do I boil rice?"
+        lookup = {
+            "function": {
+                "name": "search_memories",
+                "arguments": {"query": "pottery class", "evidence": question},
+            }
+        }
+
+        def respond(
+            client: Ollama, path: str, payload: dict[str, object]
+        ) -> dict[str, object]:
+            if path == "/api/embed":
+                return {"embeddings": [[1, 0]]}
+            assert path == "/api/chat"
+            messages = payload["messages"]
+            assert isinstance(messages, list)
+            if payload.get("format"):
+                proposal = {"action": "add", "turn_id": 1, "excerpt": fact}
+                return {"message": {"content": json.dumps(proposal)}}
+            if messages[-1]["role"] == "tool":
+                excerpt = json.loads(messages[-1]["content"])["past_excerpt"]
+                assert excerpt["text"] == fact
+                return {"message": {"content": "Cedar Studio."}}
+            if messages[-1]["content"] == question:
+                assert fact not in str(messages)
+                return {"message": {"content": "", "tool_calls": [lookup]}}
+            return {"message": {"content": "Okay."}}
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Ollama, "_post", autospec=True, side_effect=respond),
+        ):
+            database = Path(directory) / "test.sqlite3"
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            first = WebSession(database, ollama)
+            first.thread.start()
+            try:
+                first.save_settings((0.50, 0.06))
+                self.assertTrue(first.submit(fact))
+                self.assertEqual(
+                    self.wait_for_event(first, "episode.finished")["action"], "saved"
+                )
+            finally:
+                first.close()
+
+            second = WebSession(database, ollama)
+            second.thread.start()
+            try:
+                self.assertEqual(
+                    second.snapshot(0)["recall_settings"],
+                    {"min_score": 0.50, "min_gap": 0.06},
+                )
+                restored = self.wait_for_event(second, "context.restored")["context"]
+                self.assertIn(fact, str(restored))
+                self.assertTrue(second.submit(ConversationAction.RESET))
+                self.wait_for_event(second, "context.reset")
+                self.assertTrue(second.submit(question))
+                self.assertEqual(
+                    self.wait_for_event(second, "turn.finished")["context"],
+                    {"reply": "Cedar Studio."},
+                )
+                search = self.wait_for_event(second, "memory.search")
+                self.assertEqual(search["decision"], "selected")
+                self.assertEqual(search["min_score"], 0.50)
+                cursor = second.snapshot(0)["cursor"]
+                assert isinstance(cursor, int)
+                self.assertTrue(second.submit(control))
+                skipped = self.wait_for_event(second, "memory.skipped", after=cursor)
+                self.assertEqual(skipped["reason"], "no_lookup_requested")
+                self.wait_for_event(second, "turn.finished", after=cursor)
+                events = second.snapshot(cursor)["events"]
+                assert isinstance(events, list)
+                self.assertFalse(
+                    any(event["event"] == "memory.search" for event in events)
+                )
+            finally:
+                second.close()
 
     def test_stream_preserves_final_text_and_tool_metadata(self) -> None:
         received: list[str | None] = []

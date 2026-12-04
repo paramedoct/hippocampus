@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from dataclasses import asdict
 from datetime import datetime
 from time import perf_counter
 
-from ...chat import MAX_MESSAGE_BYTES
+from ...conversation.context import MAX_MESSAGE_BYTES
 from ...ollama import Message, Ollama, OllamaError, Reply, ToolCall
 from .. import MemoryStore
 from ..temporal import (
@@ -46,7 +45,6 @@ def respond_with_memory(
     min_score: float,
     min_gap: float,
     *,
-    show_memory: bool,
     router: RecallRouter | None = None,
     selector: RecallSelector | None = None,
 ) -> tuple[Reply, bool]:
@@ -147,9 +145,8 @@ def respond_with_memory(
                         excluded_ids.append(match.memory.id)
                 matches = eligible
             search_status = "completed"
-        except OllamaError as error:
+        except OllamaError:
             search_status = "error"
-            print(f"Memory search unavailable: {error}", file=sys.stderr)
     memory, decision = choose_memory(
         current,
         query.strip() if isinstance(query, str) else "",
@@ -183,14 +180,6 @@ def respond_with_memory(
         version=version if version == "previous" else None,
         detail={"query": query, "selected_excerpt": excerpt},
     )
-    if show_memory:
-        preview = ", ".join(
-            f"{match.memory.id}={match.score:.3f}" for match in matches[:3]
-        )
-        print(
-            f"Memory candidates: {preview or 'none'}; selected: {selected_id or 'none'}",
-            file=sys.stderr,
-        )
     result: dict[str, object] = {result_key: excerpt}
     if date_filter is not None:
         result["date_filter"] = {

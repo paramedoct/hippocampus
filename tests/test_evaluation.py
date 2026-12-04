@@ -1,19 +1,17 @@
 import io
 import json
-import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from src.evaluation import Case
-from src.main import main
+from tests.evaluation.offline import Case, main
 
 
 class EvaluationTest(unittest.TestCase):
     def test_all_conditions_use_the_same_generation_settings(self) -> None:
-        fixture = Path(__file__).parents[1] / "src" / "cases.json"
+        fixture = Path(__file__).with_name("evaluation") / "cases.json"
         cases: list[Case] = json.loads(fixture.read_text(encoding="utf-8"))
         vectors: dict[str, list[int]] = {}
         for case in cases:
@@ -44,13 +42,10 @@ class EvaluationTest(unittest.TestCase):
 
         output = io.StringIO()
         with (
-            tempfile.TemporaryDirectory() as directory,
             patch("src.ollama.urlopen", side_effect=respond),
             redirect_stdout(output),
         ):
-            db = Path(directory) / "personal.sqlite3"
-            self.assertEqual(main(["--db", str(db), "evaluate"]), 0)
-            self.assertFalse(db.exists())
+            self.assertEqual(main([]), 0)
 
         records = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(len(records), len(cases) * 3)

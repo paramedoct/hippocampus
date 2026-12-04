@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import argparse
 import json
 import sqlite3
-from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -11,22 +9,16 @@ from queue import Queue
 from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 from time import monotonic
-from typing import Protocol
 
+from ..conversation.session import (
+    ConversationAction,
+    ConversationRunner,
+    TurnInput,
+    run_conversation,
+)
+from ..events import Trace
 from ..memory import MemoryStore
 from ..ollama import Ollama, OllamaError
-from ..trace import Trace
-
-
-class ChatRunner(Protocol):
-    def __call__(
-        self,
-        args: argparse.Namespace,
-        ollama: Ollama,
-        *,
-        console: Trace,
-        read_input: Callable[[], str],
-    ) -> None: ...
 
 
 def recall_settings(payload: object) -> tuple[float, float]:
@@ -47,22 +39,22 @@ def recall_settings(payload: object) -> tuple[float, float]:
 
 class WebSession:
     def __init__(
-        self, args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner
+        self,
+        database: Path,
+        ollama: Ollama,
+        *,
+        settings: tuple[float, float] = (0.55, 0.04),
+        run: ConversationRunner = run_conversation,
     ) -> None:
-        self.store = MemoryStore(args.db)
+        self.store = MemoryStore(database)
         self.lock = Lock()
-        self.args = args
-        self.settings_path = args.db.with_suffix(args.db.suffix + ".recall.json")
-        self.settings = (
-            getattr(args, "min_score", 0.55),
-            getattr(args, "min_gap", 0.04),
-        )
+        self.settings_path = database.with_suffix(database.suffix + ".recall.json")
+        self.settings = settings
         if self.settings_path.exists():
             self.settings = recall_settings(
                 json.loads(self.settings_path.read_text(encoding="utf-8"))
             )
-        args.min_score, args.min_gap = self.settings
-        self.messages: Queue[str | None] = Queue()
+        self.messages: Queue[str | ConversationAction | None] = Queue()
         self.events: list[dict[str, object]] = []
         self.pending_at: float | None = None
         self.draft = ""
@@ -70,19 +62,13 @@ class WebSession:
         self.closed = False
         self.model = ollama.chat_model
         self.embedding_model = ollama.embedding_model
-        self.trace = Trace(
-            terminal=False, path=None, context=True, listener=self._record
-        )
-        ollama = replace(ollama, on_chat_chunk=self._receive_chunk)
-        self.thread = Thread(
-            target=self._run, args=(args, ollama, run_chat), daemon=True
-        )
+        self.trace = Trace(context=True, listener=self._record)
+        client = replace(ollama, trace=self.trace, on_chat_chunk=self._receive_chunk)
+        self.thread = Thread(target=self._run, args=(client, run), daemon=True)
 
-    def _run(
-        self, args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner
-    ) -> None:
+    def _run(self, ollama: Ollama, run: ConversationRunner) -> None:
         try:
-            run_chat(args, ollama, console=self.trace, read_input=self._read_input)
+            run(self.store, ollama, self._read_input, self.settings)
         except (OllamaError, OSError, sqlite3.Error, ValueError) as error:
             with self.lock:
                 self.error = str(error)
@@ -106,13 +92,12 @@ class WebSession:
                     temporary.unlink(missing_ok=True)
             self.settings = settings
 
-    def _read_input(self) -> str:
+    def _read_input(self) -> TurnInput | ConversationAction | None:
         message = self.messages.get()
-        if message is None:
-            raise EOFError
+        if not isinstance(message, str):
+            return message
         with self.lock:
-            self.args.min_score, self.args.min_gap = self.settings
-        return message
+            return TurnInput(message, *self.settings)
 
     def _receive_chunk(self, text: str | None) -> None:
         with self.lock:
@@ -125,7 +110,7 @@ class WebSession:
                 self.draft = ""
                 self.pending_at = None
 
-    def submit(self, message: str) -> bool:
+    def submit(self, message: str | ConversationAction) -> bool:
         with self.lock:
             if self.pending_at is not None or self.closed:
                 return False

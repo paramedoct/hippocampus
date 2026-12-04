@@ -5,7 +5,6 @@ from threading import Event, Thread
 from time import perf_counter
 
 from ...ollama import Ollama, OllamaError
-from ...trace import Trace
 from .. import MemoryStore
 from .classifier import EpisodeClassifier
 from .review import choose_episode
@@ -17,14 +16,10 @@ class MemoryWorker:
         store: MemoryStore,
         ollama: Ollama,
         *,
-        console: Trace,
-        show_memory: bool,
         classifier: EpisodeClassifier | None = None,
     ) -> None:
         self.store = store
         self.ollama = ollama
-        self.console = console
-        self.show_memory = show_memory
         self.classifier = classifier
         self.idle = Event()
         self.closed = Event()
@@ -98,13 +93,8 @@ class MemoryWorker:
                         if source
                         else None,
                     )
-                    if self.show_memory:
-                        self.console.background_line(
-                            f"Memory review: {action} ({elapsed:.2f}s)"
-                        )
             except (OllamaError, OSError, sqlite3.Error) as error:
                 self.ollama.debug("episode.postponed", error_type=type(error).__name__)
-                self.console.background_line(f"Memory review postponed: {error}")
                 if self.closed.wait(5):
                     return
                 self.wake.set()

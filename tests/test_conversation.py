@@ -1,0 +1,255 @@
+import io
+import json
+import tempfile
+import unittest
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import Request
+
+from src.conversation.context import trim_session_history
+from src.conversation.session import TurnInput, run_conversation
+from src.events import Trace
+from src.memory import Match, Memory, MemoryStore
+from src.memory.recall.routing import RecallLookup
+from src.memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
+from src.memory.recall.service import respond_with_memory
+from src.ollama import Message, Ollama, Reply
+
+
+def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, object]:
+    return {
+        "message": {
+            "content": "",
+            "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
+        }
+    }
+
+
+class ConversationTest(unittest.TestCase):
+    def test_session_context_only_trims_after_the_byte_budget_is_exceeded(self) -> None:
+        history: list[Message] = []
+        for _ in range(6):
+            history.extend(
+                (
+                    {"role": "user", "content": "a" * 1000},
+                    {"role": "assistant", "content": "b" * 1000},
+                )
+            )
+        self.assertEqual(trim_session_history(history[:10]), history[:10])
+        self.assertEqual(trim_session_history(history), history[6:])
+
+    def test_rejected_tool_preserves_reply_paragraphs_and_output_limit(self) -> None:
+        reply = "The zeta function is defined by the series:\n\nζ(s) = ∑ n^(-s)."
+        question = "Define the zeta function."
+        events: list[dict[str, object]] = []
+        payloads: list[dict[str, object]] = []
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            assert isinstance(request.data, bytes)
+            payload = json.loads(request.data)
+            payloads.append(payload)
+            response = (
+                memory_tool_request("search_memories", {"query": "unrelated"})
+                if payload.get("tools")
+                else {"message": {"content": reply}, "done_reason": "length"}
+            )
+            return io.BytesIO(json.dumps(response).encode())
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen", side_effect=respond),
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            trace = Trace(listener=events.append, context=True)
+            ollama = Ollama("http://localhost", "chat", "embed", 1, trace=trace)
+            turns = iter([TurnInput(question, 0.55, 0.04)])
+            run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
+
+        self.assertEqual(len(payloads), 2)
+        for payload in payloads:
+            options = payload["options"]
+            assert isinstance(options, dict)
+            self.assertNotIn("stop", options)
+        finished = next(event for event in events if event["event"] == "turn.finished")
+        self.assertEqual(finished["context"], {"reply": reply})
+        self.assertIs(finished["output_limit_reached"], True)
+
+    def test_model_events_include_context_only_when_enabled(self) -> None:
+        private_message = "A distinctive private test message."
+        with tempfile.TemporaryDirectory() as directory:
+            for context in (False, True):
+                with (
+                    self.subTest(context=context),
+                    patch(
+                        "src.ollama.urlopen",
+                        return_value=io.BytesIO(
+                            b'{"message":{"content":"Private reply."},"prompt_eval_count":20}'
+                        ),
+                    ),
+                ):
+                    events: list[dict[str, object]] = []
+                    trace = Trace(listener=events.append, context=context)
+                    ollama = Ollama("http://localhost", "chat", "embed", 1, trace=trace)
+                    store = MemoryStore(Path(directory) / f"{context}.sqlite3")
+                    turns = iter([TurnInput(private_message, 0.55, 0.04)])
+
+                    def read_input(
+                        pending: Iterator[TurnInput] = turns,
+                    ) -> TurnInput | None:
+                        return next(pending, None)
+
+                    run_conversation(store, ollama, read_input, (0.55, 0.04))
+                    by_name = {event["event"]: event for event in events}
+                    self.assertEqual(by_name["ollama.response"]["prompt_tokens"], 20)
+                    self.assertEqual(by_name["turn.finished"]["turn"], 1)
+                    self.assertEqual(private_message in json.dumps(events), context)
+
+    def test_live_context_keeps_the_exact_prefix_after_three_turns(self) -> None:
+        payloads: list[dict[str, object]] = []
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            assert isinstance(request.data, bytes)
+            payloads.append(json.loads(request.data))
+            return io.BytesIO(b'{"message":{"content":"Okay."}}')
+
+        inputs = ["First.", "Second.", "Third.", "Fourth.", "Fifth."]
+        load_recent = MemoryStore.load_recent_messages
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ollama.urlopen", side_effect=respond),
+            patch.object(
+                MemoryStore,
+                "load_recent_messages",
+                autospec=True,
+                side_effect=load_recent,
+            ) as restored,
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            turns = iter(TurnInput(text, 0.55, 0.04) for text in inputs)
+            run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
+            restored.assert_called_once()
+
+        self.assertEqual(len(payloads), len(inputs))
+        messages = payloads[0]["messages"]
+        assert isinstance(messages, list)
+        system_prompt = messages[0]
+        self.assertEqual(system_prompt["role"], "system")
+        self.assertIn("one or two sentences", system_prompt["content"])
+        expected = [system_prompt]
+        for current, payload in zip(inputs, payloads, strict=True):
+            expected.append({"role": "user", "content": current})
+            self.assertEqual(payload["messages"], expected)
+            self.assertEqual(payload["tools"], payloads[0]["tools"])
+            expected.append({"role": "assistant", "content": "Okay."})
+
+    def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:
+        a = Memory(1, "user", "2026-01-01T00:00:00+00:00", "Interview")
+        b = Memory(2, "user", "2026-01-01T00:00:00+00:00", "Presentation")
+        selector = ScoreSelector(0.55, 0.04)
+        self.assertEqual(
+            choose_memory("Interview?", "interview", [Match(a, 0.4)], selector),
+            (None, "below_min_score"),
+        )
+        self.assertEqual(
+            choose_memory(
+                "Interview?", "interview", [Match(a, 0.8), Match(b, 0.79)], selector
+            ),
+            (None, "ambiguous_scores"),
+        )
+        self.assertEqual(
+            choose_memory(
+                "Interview?", "interview", [Match(a, 0.8), Match(b, 0.6)], selector
+            ),
+            (a, "selected"),
+        )
+
+    def test_custom_recall_only_passes_through_known_candidates(self) -> None:
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        current = "When is my interview?"
+        choices = [
+            Match(Memory(1, "user", "2026-12-01", "First interview."), 0.8),
+            Match(Memory(2, "user", "2026-12-01", "Second interview."), 0.79),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            for selected_id in (2, 99):
+                with (
+                    self.subTest(selected_id=selected_id),
+                    patch.object(MemoryStore, "search", return_value=choices),
+                    patch.object(
+                        Ollama, "chat", return_value=Reply("Answer", None)
+                    ) as chat,
+                ):
+                    respond_with_memory(
+                        ollama,
+                        store,
+                        [],
+                        current,
+                        0.55,
+                        0.04,
+                        router=lambda history, message: RecallLookup(
+                            "interview", message
+                        ),
+                        selector=lambda message, query, candidates, candidate_id=selected_id: (
+                            CandidateSelection(candidate_id, "selected")
+                        ),
+                    )
+                    chat.assert_called_once()
+                    _, result = chat.call_args.kwargs["tool_result"]
+                    excerpt = json.loads(result)["past_excerpt"]
+                    if selected_id == 2:
+                        self.assertEqual(excerpt["id"], 2)
+                    else:
+                        self.assertIsNone(excerpt)
+
+    def test_search_reindexes_an_existing_memory_once(self) -> None:
+        old = Ollama("http://localhost", "lfm3:1.7b", "embeddinggemma:300m", 1)
+        new = Ollama("http://localhost", "lfm3:1.7b", "lfm2.5-embedding-350m:q8_0", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            with patch.object(Ollama, "embed", return_value=(1.0, 0.0)):
+                memory = store.remember(
+                    old, "user", "2026-01-01", "I have an interview."
+                )
+            with patch.object(Ollama, "embed", return_value=(1.0, 0.0, 0.0)) as embed:
+                self.assertEqual(store.search(new, "interview"), [Match(memory, 1.0)])
+                self.assertEqual(store.search(new, "interview"), [Match(memory, 1.0)])
+                self.assertEqual(
+                    [call.args[0] for call in embed.call_args_list],
+                    [
+                        "query: interview",
+                        "document: I have an interview.",
+                        "query: interview",
+                    ],
+                )
+
+    def test_recall_rejects_evidence_from_an_older_turn(self) -> None:
+        ollama = Ollama("http://localhost", "lfm3:1.7b", "lfm2.5-embedding-350m", 1)
+        prior_question = "What did I tell you to call me?"
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            response = memory_tool_request(
+                "search_memories",
+                {"evidence": prior_question, "query": "preferred name"},
+            )
+            with (
+                patch.object(
+                    Ollama,
+                    "_post",
+                    side_effect=[response, {"message": {"content": "Sounds nice."}}],
+                ),
+                patch.object(MemoryStore, "search") as lookup,
+            ):
+                answer = respond_with_memory(
+                    ollama,
+                    store,
+                    [{"role": "user", "content": prior_question}],
+                    "I bought a book.",
+                    0.55,
+                    0.04,
+                )
+                self.assertEqual(answer[0].text, "Sounds nice.")
+                self.assertFalse(answer[1])
+                lookup.assert_not_called()

@@ -95,9 +95,7 @@ class TemporalMemoryTest(unittest.TestCase):
                 "chat",
                 side_effect=[Reply("", None, tool_call=call), Reply("19:20", None)],
             ) as chat:
-                respond_with_memory(
-                    ollama, store, [], question, 0.55, 0.04, show_memory=False
-                )
+                respond_with_memory(ollama, store, [], question, 0.55, 0.04)
             _, tool_result = chat.call_args.kwargs["tool_result"]
             payload = json.loads(tool_result)
             self.assertNotIn("past_excerpt", payload)
@@ -113,9 +111,7 @@ class TemporalMemoryTest(unittest.TestCase):
                 "chat",
                 side_effect=[Reply("", None, tool_call=call), Reply("20:00", None)],
             ) as chat:
-                respond_with_memory(
-                    ollama, store, [], question, 0.55, 0.04, show_memory=False
-                )
+                respond_with_memory(ollama, store, [], question, 0.55, 0.04)
             _, tool_result = chat.call_args.kwargs["tool_result"]
             payload = json.loads(tool_result)
             self.assertEqual(
