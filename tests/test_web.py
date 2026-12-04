@@ -11,7 +11,7 @@ from src.memory import Match, Memory, MemoryStore
 from src.memory.recall.service import respond_with_memory
 from src.ollama import Ollama
 from src.trace import Trace
-from src.web import WebSession
+from src.web.session import WebSession
 
 
 class WebSessionTest(unittest.TestCase):

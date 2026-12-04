@@ -3,26 +3,18 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-from collections.abc import Callable
-from copy import deepcopy
-from dataclasses import replace
-from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
-from queue import Queue
-from tempfile import NamedTemporaryFile
-from threading import Lock, Thread
 from time import monotonic
-from typing import Protocol
 from urllib.parse import parse_qs, urlsplit
 
-from .chat import MAX_MESSAGE_BYTES
-from .memory import MemoryStore
-from .ollama import Ollama, OllamaError
-from .trace import Trace
+from ..chat import MAX_MESSAGE_BYTES
+from ..ollama import Ollama
+from .metrics import host_metrics
+from .session import ChatRunner, WebSession, recall_settings
 
-ASSETS = Path(__file__).with_name("web_ui")
+ASSETS = Path(__file__).with_name("static")
 STATIC = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
@@ -34,170 +26,6 @@ STATIC = {
     ),
     "/vendor/katex-0.19.1.min.js": ("vendor/katex-0.19.1.min.js", "text/javascript"),
 }
-
-
-class ChatRunner(Protocol):
-    def __call__(
-        self,
-        args: argparse.Namespace,
-        ollama: Ollama,
-        *,
-        console: Trace,
-        read_input: Callable[[], str],
-    ) -> None: ...
-
-
-@lru_cache(maxsize=1)
-def host_metrics(_sample_interval: int) -> dict[str, int | float | None]:
-    metrics: dict[str, int | float | None] = {
-        "ram_used_bytes": None,
-        "ram_total_bytes": None,
-        "cpu_temp_c": None,
-    }
-    try:
-        values = {}
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            key, _, value = line.partition(":")
-            if key in ("MemTotal", "MemAvailable"):
-                values[key] = int(value.split()[0]) * 1024
-        total, available = values["MemTotal"], values["MemAvailable"]
-        metrics["ram_total_bytes"] = total
-        metrics["ram_used_bytes"] = max(0, total - available)
-    except (OSError, ValueError, KeyError, IndexError):
-        pass
-    for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
-        try:
-            if (zone / "type").read_text().strip() == "cpu-thermal":
-                metrics["cpu_temp_c"] = int((zone / "temp").read_text()) / 1000
-                break
-        except (OSError, ValueError):
-            continue
-    return metrics
-
-
-def recall_settings(payload: object) -> tuple[float, float]:
-    if not isinstance(payload, dict):
-        raise ValueError("Expected recall settings.")
-    score, gap = payload.get("min_score"), payload.get("min_gap")
-    if (
-        not isinstance(score, (int, float))
-        or not isinstance(gap, (int, float))
-        or isinstance(score, bool)
-        or isinstance(gap, bool)
-        or not -1 <= score <= 1
-        or not 0 <= gap <= 2
-    ):
-        raise ValueError("Use a score from -1 to 1 and a gap from 0 to 2.")
-    return float(score), float(gap)
-
-
-class WebSession:
-    def __init__(
-        self, args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner
-    ) -> None:
-        self.store = MemoryStore(args.db)
-        self.lock = Lock()
-        self.args = args
-        self.settings_path = args.db.with_suffix(args.db.suffix + ".recall.json")
-        self.settings = (getattr(args, "min_score", 0.55), getattr(args, "min_gap", 0.04))
-        if self.settings_path.exists():
-            self.settings = recall_settings(
-                json.loads(self.settings_path.read_text(encoding="utf-8"))
-            )
-        args.min_score, args.min_gap = self.settings
-        self.messages: Queue[str | None] = Queue()
-        self.events: list[dict[str, object]] = []
-        self.pending_at: float | None = None
-        self.draft = ""
-        self.error: str | None = None
-        self.closed = False
-        self.model = ollama.chat_model
-        self.embedding_model = ollama.embedding_model
-        self.trace = Trace(
-            terminal=False, path=None, context=True, listener=self._record
-        )
-        ollama = replace(ollama, on_chat_chunk=self._receive_chunk)
-        self.thread = Thread(
-            target=self._run, args=(args, ollama, run_chat), daemon=True
-        )
-
-    def _run(
-        self, args: argparse.Namespace, ollama: Ollama, run_chat: ChatRunner
-    ) -> None:
-        try:
-            run_chat(args, ollama, console=self.trace, read_input=self._read_input)
-        except (OllamaError, OSError, sqlite3.Error, ValueError) as error:
-            with self.lock:
-                self.error = str(error)
-        finally:
-            with self.lock:
-                self.draft = ""
-                self.closed = True
-                self.pending_at = None
-
-    def save_settings(self, settings: tuple[float, float]) -> None:
-        with self.lock:
-            with NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.settings_path.parent, delete=False
-            ) as file:
-                temporary = Path(file.name)
-                try:
-                    json.dump({"min_score": settings[0], "min_gap": settings[1]}, file)
-                    file.flush()
-                    temporary.replace(self.settings_path)
-                finally:
-                    temporary.unlink(missing_ok=True)
-            self.settings = settings
-
-    def _read_input(self) -> str:
-        message = self.messages.get()
-        if message is None:
-            raise EOFError
-        with self.lock:
-            self.args.min_score, self.args.min_gap = self.settings
-        return message
-
-    def _receive_chunk(self, text: str | None) -> None:
-        with self.lock:
-            self.draft = self.draft + text if text is not None else ""
-
-    def _record(self, event: dict[str, object]) -> None:
-        with self.lock:
-            self.events.append(deepcopy(event))
-            if event["event"] in ("turn.finished", "context.reset"):
-                self.draft = ""
-                self.pending_at = None
-
-    def submit(self, message: str) -> bool:
-        with self.lock:
-            if self.pending_at is not None or self.closed:
-                return False
-            self.pending_at = monotonic()
-            self.messages.put(message)
-            return True
-
-    def snapshot(self, after: int) -> dict[str, object]:
-        with self.lock:
-            return {
-                "model": self.model,
-                "embedding_model": self.embedding_model,
-                "session": self.trace.session,
-                "events": self.events[after:],
-                "cursor": len(self.events),
-                "busy_ms": round((monotonic() - self.pending_at) * 1000)
-                if self.pending_at is not None
-                else None,
-                "draft": self.draft,
-                "recall_settings": {
-                    "min_score": self.settings[0], "min_gap": self.settings[1]
-                },
-                "error": self.error,
-                "closed": self.closed,
-            }
-
-    def close(self) -> None:
-        self.messages.put(None)
-        self.thread.join(timeout=1)
 
 
 class WebServer(ThreadingHTTPServer):
@@ -290,7 +118,11 @@ class WebHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._allowed():
             return
-        if self.path not in ("/api/messages", "/api/conversation/new", "/api/recall/settings"):
+        if self.path not in (
+            "/api/messages",
+            "/api/conversation/new",
+            "/api/recall/settings",
+        ):
             self._json(404, {"error": "Route not found."})
             return
         if self.headers.get_content_type() != "application/json":

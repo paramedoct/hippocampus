@@ -306,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
                 debug_context=args.debug_context,
             )
         elif args.command == "web":
-            from .web import serve
+            from .web.server import serve
 
             serve(args, ollama, run_chat)
         else:
