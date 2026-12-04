@@ -8,8 +8,8 @@ from threading import Event
 from unittest.mock import patch
 
 from src.memory import Match, Memory, MemoryStore
+from src.memory.recall.service import respond_with_memory
 from src.ollama import Ollama
-from src.recall import respond_with_memory
 from src.trace import Trace
 from src.web import WebSession
 

@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import sqlite3
+from threading import Event, Thread
+from time import perf_counter
+
+from ...ollama import Ollama, OllamaError
+from ...trace import Trace
+from .. import MemoryStore
+from .classifier import EpisodeClassifier
+from .review import choose_episode
+
+
+class MemoryWorker:
+    def __init__(
+        self,
+        store: MemoryStore,
+        ollama: Ollama,
+        *,
+        console: Trace,
+        show_memory: bool,
+        classifier: EpisodeClassifier | None = None,
+    ) -> None:
+        self.store = store
+        self.ollama = ollama
+        self.console = console
+        self.show_memory = show_memory
+        self.classifier = classifier
+        self.idle = Event()
+        self.closed = Event()
+        self.wake = Event()
+        Thread(target=self._run, name="memory-worker", daemon=True).start()
+
+    def resume(self) -> None:
+        self.idle.set()
+        self.wake.set()
+
+    def close(self) -> None:
+        self.closed.set()
+        self.resume()
+
+    def _run(self) -> None:
+        while not self.closed.is_set():
+            self.wake.wait()
+            self.wake.clear()
+            if self.closed.wait(0.25) or not self.idle.is_set():
+                continue
+            try:
+                cursor, batch = self.store.pending_episode_batch(1)
+                if not batch or not self.idle.is_set():
+                    continue
+                started = perf_counter()
+                self.ollama.debug(
+                    "episode.started", batch_turn_ids=[turn.id for turn in batch]
+                )
+                proposal = choose_episode(
+                    self.ollama,
+                    batch,
+                    store=self.store,
+                    classifier=self.classifier,
+                )
+                source, excerpt, previous = (
+                    proposal.source,
+                    proposal.excerpt,
+                    proposal.previous,
+                )
+                self.idle.wait()
+                if self.closed.is_set():
+                    return
+                finished = self.store.finish_episode_batch(
+                    self.ollama,
+                    cursor,
+                    batch[-1].id,
+                    source,
+                    excerpt,
+                    previous,
+                    summary=proposal.summary,
+                )
+                self.wake.set()
+                if finished:
+                    action = (
+                        "skipped"
+                        if source is None
+                        else "updated"
+                        if previous
+                        else "saved"
+                    )
+                    elapsed = perf_counter() - started
+                    self.ollama.debug(
+                        "episode.finished",
+                        action=action,
+                        kind="episode",
+                        reason=proposal.reason,
+                        source_turn=source.id if source else batch[-1].id,
+                        updated_memory=previous.id if previous else None,
+                        elapsed_ms=round(elapsed * 1000, 1),
+                        detail={"excerpt": excerpt, "summary": proposal.summary}
+                        if source
+                        else None,
+                    )
+                    if self.show_memory:
+                        self.console.background_line(
+                            f"Memory review: {action} ({elapsed:.2f}s)"
+                        )
+            except (OllamaError, OSError, sqlite3.Error) as error:
+                self.ollama.debug("episode.postponed", error_type=type(error).__name__)
+                self.console.background_line(f"Memory review postponed: {error}")
+                if self.closed.wait(5):
+                    return
+                self.wake.set()

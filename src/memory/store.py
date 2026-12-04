@@ -4,42 +4,13 @@ import json
 import math
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .ollama import Message, Ollama
+from ..ollama import Message, Ollama
 from .temporal import DateFilter, EventTime, event_time_from_excerpt, memory_timezone
-
-MAX_MEMORY_BYTES = 1000
-
-
-@dataclass(frozen=True)
-class Memory:
-    id: int
-    speaker: str
-    spoken_at: str
-    text: str
-    event_date: str | None = None
-    event_time: str | None = None
-    event_timezone: str | None = None
-
-    @property
-    def schedule(self) -> EventTime:
-        return EventTime(self.event_date, self.event_time, self.event_timezone)
-
-
-@dataclass(frozen=True)
-class Match:
-    memory: Memory
-    score: float
-
-
-@dataclass(frozen=True)
-class SourceTurn:
-    id: int
-    text: str
-    spoken_at: str
+from .types import MAX_MEMORY_BYTES, Match, Memory, SourceTurn
 
 
 class MemoryStore:
@@ -172,8 +143,14 @@ class MemoryStore:
                     "event_timezone": event_timezone,
                 }
                 for (
-                    memory_id, kind, speaker, spoken_at, text,
-                    event_date, event_time, event_timezone,
+                    memory_id,
+                    kind,
+                    speaker,
+                    spoken_at,
+                    text,
+                    event_date,
+                    event_time,
+                    event_timezone,
                 ) in connection.execute("""
                     SELECT id, kind, speaker, spoken_at, text,
                            event_date, event_time, event_timezone FROM memories
@@ -227,9 +204,7 @@ class MemoryStore:
                 ),
             )
 
-    def pending_episode_batch(
-        self, batch_size: int
-    ) -> tuple[int, list[SourceTurn]]:
+    def pending_episode_batch(self, batch_size: int) -> tuple[int, list[SourceTurn]]:
         with closing(sqlite3.connect(self.database)) as connection:
             cursor = int(
                 connection.execute(
@@ -292,6 +267,7 @@ class MemoryStore:
                 return False
             if source is None:
                 return True
+            memory_id: int | None
             if previous is not None:
                 updated = connection.execute(
                     """
@@ -419,8 +395,13 @@ class MemoryStore:
         if memory_id is None:
             raise RuntimeError("SQLite did not return a memory ID")
         return Memory(
-            memory_id, speaker, spoken_at, text,
-            timing.event_date, timing.event_time, timing.event_timezone,
+            memory_id,
+            speaker,
+            spoken_at,
+            text,
+            timing.event_date,
+            timing.event_time,
+            timing.event_timezone,
         )
 
     def search(
@@ -433,7 +414,9 @@ class MemoryStore:
     ) -> list[Match]:
         constraints = ""
         parameters: list[str | bool] = [
-            ollama.embedding_model, ollama.embedding_model, episodes_only,
+            ollama.embedding_model,
+            ollama.embedding_model,
+            episodes_only,
         ]
         if date_filter is not None and date_filter.basis == "event":
             constraints = "AND m.event_date = ?"
@@ -480,8 +463,14 @@ class MemoryStore:
         vector = ollama.embed(query)
         matches = []
         for (
-            memory_id, speaker, spoken_at, text, event_date, event_time,
-            event_timezone, embedding,
+            memory_id,
+            speaker,
+            spoken_at,
+            text,
+            event_date,
+            event_time,
+            event_timezone,
+            embedding,
         ) in rows:
             if embedding is None:
                 stored = self._encode_document(ollama, text)
@@ -499,7 +488,13 @@ class MemoryStore:
                 raise ValueError("Stored vector size differs from the embedding model")
             score = math.fsum(a * b for a, b in zip(stored, vector, strict=True))
             memory = Memory(
-                memory_id, speaker, spoken_at, text, event_date, event_time, event_timezone
+                memory_id,
+                speaker,
+                spoken_at,
+                text,
+                event_date,
+                event_time,
+                event_timezone,
             )
             matches.append(Match(memory, score))
         matches.sort(key=lambda match: match.score, reverse=True)

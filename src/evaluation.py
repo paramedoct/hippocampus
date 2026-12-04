@@ -7,14 +7,9 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TypedDict, cast
 
-from .chat import (
-    build_messages,
-    recall_query,
-    recent_history,
-    select_memory,
-    unresolved_topic,
-)
+from .chat import build_messages, recall_query, recent_history, unresolved_topic
 from .memory import Match, Memory, MemoryStore
+from .memory.recall.selection import RecallSelector, ScoreSelector, choose_memory
 from .ollama import Message, Ollama, Reply
 
 
@@ -34,7 +29,13 @@ class Case(TypedDict):
 
 
 def evaluate_case(
-    ollama: Ollama, case: Case, min_score: float, min_gap: float, directory: Path
+    ollama: Ollama,
+    case: Case,
+    min_score: float,
+    min_gap: float,
+    directory: Path,
+    *,
+    selector: RecallSelector | None = None,
 ) -> None:
     store = MemoryStore(directory / "memory.sqlite3")
     memories = [
@@ -47,6 +48,8 @@ def evaluate_case(
     current = case["message"]
     query = recall_query(recent, current)
     fallback = unresolved_topic(recent, current)
+    if selector is None:
+        selector = ScoreSelector(min_score, min_gap)
 
     for condition in ("none", "oracle", "semantic"):
         selected: Memory | None = gold if condition == "oracle" else None
@@ -55,7 +58,7 @@ def evaluate_case(
         if condition == "semantic" and query is not None:
             started = perf_counter()
             matches = store.search(ollama, query)
-            selected = select_memory(matches, min_score, min_gap)
+            selected, _ = choose_memory(current, query, matches, selector)
             search_ms = (perf_counter() - started) * 1000
 
         started = perf_counter()

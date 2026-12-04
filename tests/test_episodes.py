@@ -6,8 +6,9 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from src.episodes import MemoryProposal, choose_episode
 from src.memory import Memory, MemoryStore, SourceTurn
+from src.memory.episodes.classifier import EpisodeDecision
+from src.memory.episodes.review import MemoryProposal, choose_episode
 from src.ollama import Ollama, Reply
 
 
@@ -46,32 +47,48 @@ class EpisodeTest(unittest.TestCase):
     def test_update_targets_the_selected_korean_episode(self) -> None:
         turn = SourceTurn(7, "면접이 금요일 오전으로 바뀌었어.", "2026-12-01")
         other = Memory(8, "user", "2026-11-28", "Nice weather.")
-        interview = Memory(
-            3, "user", "2026-11-29", "은하연구소 면접이 목요일에 있어."
-        )
+        interview = Memory(3, "user", "2026-11-29", "은하연구소 면접이 목요일에 있어.")
+        summary = "은하연구소 면접은 금요일 오전에 있어."
         decision = {
             "action": "update",
             "turn_id": 1,
             "episode_id": 2,
             "excerpt": "면접이 금요일 오전으로 변경됐어.",
-            "summary": "은하연구소 면접은 금요일 오전에 있어.",
+            "summary": summary,
         }
         with patch.object(
             Ollama,
             "chat",
             side_effect=[
                 Reply(json.dumps(decision), None),
-                Reply(json.dumps({"summary": decision["summary"]}), None),
+                Reply(json.dumps({"summary": summary}), None),
                 Reply(json.dumps(decision), None),
             ],
         ):
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [other, interview]),
-                MemoryProposal(turn, turn.text, interview, summary=decision["summary"]),
+                MemoryProposal(turn, turn.text, interview, summary=summary),
             )
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [other]), MemoryProposal()
             )
+
+    def test_custom_classifier_uses_same_source_validation(self) -> None:
+        turn = SourceTurn(7, "I prefer jasmine tea to coffee.", "2026-12-01")
+        with patch.object(Ollama, "chat") as chat:
+            for excerpt in (turn.text, "I prefer black tea to coffee."):
+                with self.subTest(excerpt=excerpt):
+                    proposal = choose_episode(
+                        self.ollama,
+                        [turn],
+                        classifier=lambda sources, episodes, zone, selected_excerpt=excerpt: (
+                            EpisodeDecision("add", turn_id=1, excerpt=selected_excerpt)
+                        ),
+                    )
+                    self.assertEqual(
+                        proposal.source, turn if excerpt == turn.text else None
+                    )
+            chat.assert_not_called()
 
     def test_new_detail_can_be_consolidated_with_an_existing_episode(self) -> None:
         previous = Memory(1, "user", "2026-11-29", "I enrolled in pottery at Foxglove.")
@@ -176,10 +193,13 @@ class EpisodeTest(unittest.TestCase):
                 [(existing.id, decision["summary"])],
             )
             with closing(sqlite3.connect(db)) as connection:
-                revisions = connection.execute("""
+                revisions = connection.execute(
+                    """
                     SELECT excerpt, previous_text FROM episode_revisions
                     WHERE memory_id = ? ORDER BY source_turn
-                    """, (existing.id,)).fetchall()
+                    """,
+                    (existing.id,),
+                ).fetchall()
             self.assertEqual(revisions, [(text, None), (update, text)])
 
     def test_first_turn_can_be_saved_as_searchable_preference(self) -> None:
@@ -191,14 +211,20 @@ class EpisodeTest(unittest.TestCase):
             cursor, batch = store.pending_episode_batch(1)
             decision = {"action": "add", "turn_id": 1, "excerpt": text}
             with (
-                patch.object(Ollama, "chat", return_value=Reply(json.dumps(decision), None)),
+                patch.object(
+                    Ollama, "chat", return_value=Reply(json.dumps(decision), None)
+                ),
                 patch.object(Ollama, "embed", return_value=(1.0, 0.0)) as embed,
             ):
                 proposal = choose_episode(self.ollama, batch, [])
                 self.assertTrue(
                     store.finish_episode_batch(
-                        self.ollama, cursor, batch[0].id, proposal.source,
-                        proposal.excerpt, proposal.previous,
+                        self.ollama,
+                        cursor,
+                        batch[0].id,
+                        proposal.source,
+                        proposal.excerpt,
+                        proposal.previous,
                     )
                 )
                 embed.assert_called_once_with(f"document: {text}")

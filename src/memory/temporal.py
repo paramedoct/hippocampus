@@ -64,7 +64,9 @@ def date_from_match(match: re.Match[str], anchor: date | None) -> date | None:
     try:
         if match["relative"]:
             if anchor is not None:
-                return anchor + timedelta(days=DAY_OFFSETS[match["relative"].casefold()])
+                return anchor + timedelta(
+                    days=DAY_OFFSETS[match["relative"].casefold()]
+                )
         elif match["iso"]:
             return date.fromisoformat(match["iso"])
         else:

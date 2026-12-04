@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import asdict
 
-from .memory import Match, Memory
+from .memory import Memory
 from .ollama import Message
 
 MAX_MESSAGE_BYTES = 1000
@@ -82,26 +82,6 @@ def search_query(history: list[Message], current: str) -> str:
     return "\n".join([*previous[-1:], current])
 
 
-def select_memory(
-    matches: list[Match], min_score: float, min_gap: float
-) -> Memory | None:
-    return (
-        matches[0].memory
-        if memory_decision(matches, min_score, min_gap) == "selected"
-        else None
-    )
-
-
-def memory_decision(matches: list[Match], min_score: float, min_gap: float) -> str:
-    if not matches:
-        return "no_candidates"
-    if matches[0].score < min_score:
-        return "below_min_score"
-    if len(matches) > 1 and matches[0].score - matches[1].score <= min_gap:
-        return "ambiguous_scores"
-    return "selected"
-
-
 def build_messages(
     history: list[Message], current: str, memory: Memory | None
 ) -> list[Message]:
@@ -123,11 +103,9 @@ def build_messages(
     if memory is not None:
         excerpt = json.dumps(asdict(memory), ensure_ascii=False)
         guidance += (
-            (
-                " 과거 발췌는 관련 있을 때만 참고하고, 최근 대화의 흐름을 우선해."
-                if korean
-                else " Use the past excerpt only when relevant and prioritize recent dialogue."
-            )
+            " 과거 발췌는 관련 있을 때만 참고하고, 최근 대화의 흐름을 우선해."
+            if korean
+            else " Use the past excerpt only when relevant and prioritize recent dialogue."
         )
         guidance += f"\n\nPast conversation excerpt:\n{excerpt}"
     return [

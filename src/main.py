@@ -18,12 +18,15 @@ from .chat import (
     trim_session_history,
     unresolved_topic,
 )
-from .episodes import MemoryWorker
 from .evaluation import run_evaluation
 from .memory import MemoryStore
+from .memory.episodes.classifier import EpisodeClassifier
+from .memory.episodes.worker import MemoryWorker
+from .memory.recall.routing import RecallRouter
+from .memory.recall.selection import RecallSelector
+from .memory.recall.service import respond_with_memory
 from .memory_test import run_memory_tests
 from .ollama import Ollama, OllamaError, Reply
-from .recall import respond_with_memory
 from .trace import Trace
 
 
@@ -113,6 +116,9 @@ def run_chat(
     *,
     console: Trace | None = None,
     read_input: Callable[[], str] | None = None,
+    recall_router: RecallRouter | None = None,
+    recall_selector: RecallSelector | None = None,
+    episode_classifier: EpisodeClassifier | None = None,
 ) -> None:
     if console is None:
         console = Trace(
@@ -139,12 +145,22 @@ def run_chat(
             replace(ollama, trace_scope="background", on_chat_chunk=None),
             console=console,
             show_memory=args.show_memory,
+            classifier=episode_classifier,
         )
         if store
         else None
     )
     try:
-        chat_loop(args, ollama, store, worker, console, read_input=read_input)
+        chat_loop(
+            args,
+            ollama,
+            store,
+            worker,
+            console,
+            read_input=read_input,
+            recall_router=recall_router,
+            recall_selector=recall_selector,
+        )
     finally:
         if worker is not None:
             worker.close()
@@ -159,6 +175,8 @@ def chat_loop(
     console: Trace,
     *,
     read_input: Callable[[], str] | None = None,
+    recall_router: RecallRouter | None = None,
+    recall_selector: RecallSelector | None = None,
 ) -> None:
     history = recent_history(store.load_recent_messages(RECENT_TURNS)) if store else []
     ollama.debug("context.restored", messages=len(history), detail={"history": history})
@@ -212,6 +230,8 @@ def chat_loop(
                 args.min_score,
                 args.min_gap,
                 show_memory=args.show_memory,
+                router=recall_router,
+                selector=recall_selector,
             )
             store.save_turn(current, answer.text, recalled=recalled)
         else:

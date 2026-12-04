@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime
 from time import perf_counter
 
-from .chat import HANGUL, MAX_MESSAGE_BYTES, build_messages, memory_decision
-from .memory import MemoryStore
-from .ollama import Message, Ollama, OllamaError, Reply, ToolCall
-from .temporal import (
+from ...chat import MAX_MESSAGE_BYTES
+from ...ollama import Message, Ollama, OllamaError, Reply, ToolCall
+from .. import MemoryStore
+from ..temporal import (
     DATE_PATTERN,
     PREVIOUS_VALUE,
     SPOKEN_DATE,
@@ -18,12 +18,8 @@ from .temporal import (
     date_from_match,
     explicit_date,
 )
-
-EVIDENCE_FIELD = {
-    "type": "string",
-    "description": "Exact words from the latest user message that require recalling this information.",
-}
-
+from .routing import RecallRouter, recall_messages, route_with_tools
+from .selection import RecallSelector, ScoreSelector, choose_memory
 
 WEEKDAYS = tuple(
     zip(
@@ -42,43 +38,6 @@ def mentioned_weekdays(text: str) -> set[str]:
     }
 
 
-def memory_tools() -> list[dict[str, object]]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": "search_memories",
-                "description": "Search the user's saved memories for a personal fact, preference, plan, or event missing from the current conversation.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Specific person, event, or topic to look up.",
-                        },
-                        "evidence": EVIDENCE_FIELD,
-                        "when": {
-                            "type": "string",
-                            "description": "Optional date from the question: today, tomorrow, yesterday, 오늘, 내일, 어제, or YYYY-MM-DD.",
-                        },
-                        "date_basis": {
-                            "type": "string",
-                            "enum": ["event", "spoken"],
-                            "description": "Defaults to event. Set spoken if the user is asking when they mentioned something.",
-                        },
-                        "version": {
-                            "type": "string",
-                            "enum": ["previous"],
-                            "description": "Use previous for the value before the latest change. Omit for the current value.",
-                        },
-                    },
-                    "required": ["query", "evidence"],
-                },
-            },
-        }
-    ]
-
-
 def respond_with_memory(
     ollama: Ollama,
     store: MemoryStore,
@@ -88,53 +47,23 @@ def respond_with_memory(
     min_gap: float,
     *,
     show_memory: bool,
+    router: RecallRouter | None = None,
+    selector: RecallSelector | None = None,
 ) -> tuple[Reply, bool]:
-    messages = build_messages(history, current, None)
     today = datetime.now(store.zone).date()
-    memory_guidance = (
-        "사용자가 자신이 정하거나 고르거나 겪은 일의 구체적인 내용을 묻고 "
-        "현재 대화에 답이 없으면 첫 응답으로 search_memories 도구를 호출해. "
-        "예를 들어 '내가 정한 만남 장소가 어디야?'에는 만남 장소를 검색해. "
-        "답을 추측하거나 되묻기 전에 도구를 사용해. "
-        "일반 지식 질문이나 현재 대화에 답이 있는 질문은 바로 답해."
-        if HANGUL.search(current)
-        else "If the user asks about something they decided, chose, or experienced "
-        "and the answer is missing from this conversation, call search_memories "
-        "as your first response. For example, for 'Where did I decide to meet?', "
-        "search for the meeting location. Use the tool before guessing or asking "
-        "the user to repeat the information. Answer directly when general knowledge "
-        "or the current conversation is sufficient."
-    )
-    temporal_guidance = (
-        f"오늘은 {today.isoformat()} ({store.zone.key})이야. 날짜가 지정된 기억 검색은 "
-        "when을 써. 사건 날짜가 기본이고, 말한 날짜는 date_basis를 spoken으로 써. "
-        "바뀌기 전 값을 묻고 현재 대화에 답이 없으면 version을 previous로 검색해. "
-        "검색 결과에 확정된 event_date 또는 event_time이 있으면 그 값을 사용해."
-        if HANGUL.search(current)
-        else f"Today is {today.isoformat()} ({store.zone.key}). For a dated recall, "
-        "use when for the event date. For when it was mentioned, also set "
-        "date_basis=spoken. Use version=previous for the value before the latest change if "
-        "it is missing from the conversation. Use the event_date and event_time "
-        "from the tool result when available."
-    )
-    messages[0]["content"] = (
-        f"{memory_guidance}\n{temporal_guidance}\n\n{messages[0]['content']}"
-    )
-    # Wait for the tool decision before showing any text from this request.
-    initial = (
-        replace(ollama, on_chat_chunk=None)
-        if ollama.on_chat_chunk is not None
-        else ollama
-    )
-    reply = initial.chat(
-        messages,
-        temperature=0,
-        tools=memory_tools(),
-    )
-    call = reply.tool_call
+    messages = recall_messages(history, current, today, store.zone)
+    if router is None:
+        reply = route_with_tools(ollama, messages)
+        call = reply.tool_call
+    else:
+        lookup = router(history, current)
+        reply = None
+        call = lookup.tool_call() if lookup is not None else None
     if call is None:
         ollama.debug("tool.none")
         ollama.debug("memory.skipped", reason="no_lookup_requested")
+        if reply is None:
+            reply = ollama.chat(messages, temperature=0)
         return reply, False
     ollama.debug(
         "tool.requested",
@@ -154,9 +83,9 @@ def respond_with_memory(
         ollama.debug(
             "tool.rejected",
             reason="unknown_tool_or_missing_current_evidence",
-            followup=not bool(reply.text),
+            followup=reply is None or not bool(reply.text),
         )
-        if reply.text:
+        if reply is not None and reply.text:
             return reply, False
         return ollama.chat(messages, temperature=0), False
 
@@ -187,7 +116,9 @@ def respond_with_memory(
         else:
             valid_temporal = False
     weekdays = (
-        mentioned_weekdays(current) if date_filter is None and version is None else set()
+        mentioned_weekdays(current)
+        if date_filter is None and version is None
+        else set()
     )
     if weekdays:
         query = current
@@ -219,8 +150,12 @@ def respond_with_memory(
         except OllamaError as error:
             search_status = "error"
             print(f"Memory search unavailable: {error}", file=sys.stderr)
-    decision = memory_decision(matches, min_score, min_gap)
-    memory = matches[0].memory if decision == "selected" else None
+    memory, decision = choose_memory(
+        current,
+        query.strip() if isinstance(query, str) else "",
+        matches,
+        selector if selector is not None else ScoreSelector(min_score, min_gap),
+    )
     excerpt: dict[str, object] | None = asdict(memory) if memory else None
     result_key = "past_excerpt"
     if version == "previous":
@@ -265,7 +200,10 @@ def respond_with_memory(
     if not valid_temporal:
         result["error"] = "Invalid time filter. Ask for a supported date or date basis."
     return continue_with_memory(
-        ollama, messages, call, json.dumps(result, ensure_ascii=False),
+        ollama,
+        messages,
+        call,
+        json.dumps(result, ensure_ascii=False),
         found=excerpt is not None,
     ), True
 

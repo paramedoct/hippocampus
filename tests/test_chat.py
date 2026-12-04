@@ -7,11 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from src.chat import select_memory, trim_session_history
+from src.chat import trim_session_history
 from src.main import main
 from src.memory import Match, Memory, MemoryStore
-from src.ollama import Message, Ollama
-from src.recall import respond_with_memory
+from src.memory.recall.routing import RecallLookup
+from src.memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
+from src.memory.recall.service import respond_with_memory
+from src.ollama import Message, Ollama, Reply
 from src.trace import Trace
 
 
@@ -328,7 +330,9 @@ class ChatTest(unittest.TestCase):
             restored.assert_called_once()
 
         self.assertEqual(len(payloads), len(inputs))
-        system_prompt = payloads[0]["messages"][0]
+        messages = payloads[0]["messages"]
+        assert isinstance(messages, list)
+        system_prompt = messages[0]
         self.assertEqual(system_prompt["role"], "system")
         self.assertIn("one or two sentences", system_prompt["content"])
         expected = [system_prompt]
@@ -341,9 +345,63 @@ class ChatTest(unittest.TestCase):
     def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:
         a = Memory(1, "user", "2026-01-01T00:00:00+00:00", "Interview")
         b = Memory(2, "user", "2026-01-01T00:00:00+00:00", "Presentation")
-        self.assertIsNone(select_memory([Match(a, 0.4)], 0.55, 0.04))
-        self.assertIsNone(select_memory([Match(a, 0.8), Match(b, 0.79)], 0.55, 0.04))
-        self.assertEqual(select_memory([Match(a, 0.8), Match(b, 0.6)], 0.55, 0.04), a)
+        selector = ScoreSelector(0.55, 0.04)
+        self.assertEqual(
+            choose_memory("Interview?", "interview", [Match(a, 0.4)], selector),
+            (None, "below_min_score"),
+        )
+        self.assertEqual(
+            choose_memory(
+                "Interview?", "interview", [Match(a, 0.8), Match(b, 0.79)], selector
+            ),
+            (None, "ambiguous_scores"),
+        )
+        self.assertEqual(
+            choose_memory(
+                "Interview?", "interview", [Match(a, 0.8), Match(b, 0.6)], selector
+            ),
+            (a, "selected"),
+        )
+
+    def test_custom_recall_only_passes_through_known_candidates(self) -> None:
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        current = "When is my interview?"
+        choices = [
+            Match(Memory(1, "user", "2026-12-01", "First interview."), 0.8),
+            Match(Memory(2, "user", "2026-12-01", "Second interview."), 0.79),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            for selected_id in (2, 99):
+                with (
+                    self.subTest(selected_id=selected_id),
+                    patch.object(MemoryStore, "search", return_value=choices),
+                    patch.object(
+                        Ollama, "chat", return_value=Reply("Answer", None)
+                    ) as chat,
+                ):
+                    respond_with_memory(
+                        ollama,
+                        store,
+                        [],
+                        current,
+                        0.55,
+                        0.04,
+                        show_memory=False,
+                        router=lambda history, message: RecallLookup(
+                            "interview", message
+                        ),
+                        selector=lambda message, query, candidates, candidate_id=selected_id: (
+                            CandidateSelection(candidate_id, "selected")
+                        ),
+                    )
+                    chat.assert_called_once()
+                    _, result = chat.call_args.kwargs["tool_result"]
+                    excerpt = json.loads(result)["past_excerpt"]
+                    if selected_id == 2:
+                        self.assertEqual(excerpt["id"], 2)
+                    else:
+                        self.assertIsNone(excerpt)
 
     def test_search_reindexes_an_existing_memory_once(self) -> None:
         old = Ollama("http://localhost", "lfm3:1.7b", "embeddinggemma:300m", 1)

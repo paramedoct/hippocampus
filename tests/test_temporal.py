@@ -12,9 +12,9 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from src.memory import MemoryStore, SourceTurn
+from src.memory.recall.service import respond_with_memory
+from src.memory.temporal import DateFilter
 from src.ollama import Ollama, Reply, ToolCall
-from src.recall import respond_with_memory
-from src.temporal import DateFilter
 
 
 class TemporalMemoryTest(unittest.TestCase):
@@ -38,7 +38,10 @@ class TemporalMemoryTest(unittest.TestCase):
                 db.executemany(
                     "INSERT INTO conversation_turns (id, user_text, assistant_text, spoken_at) "
                     "VALUES (?, ?, '', ?)",
-                    [(turn.id, turn.text, turn.spoken_at) for turn in (original, correction)],
+                    [
+                        (turn.id, turn.text, turn.spoken_at)
+                        for turn in (original, correction)
+                    ],
                 )
             self.assertTrue(
                 store.finish_episode_batch(ollama, 0, 1, original, original.text, None)
@@ -49,7 +52,12 @@ class TemporalMemoryTest(unittest.TestCase):
             )
             self.assertTrue(
                 store.finish_episode_batch(
-                    ollama, 1, 2, correction, correction.text, before,
+                    ollama,
+                    1,
+                    2,
+                    correction,
+                    correction.text,
+                    before,
                     summary="수업은 오후 8시에 시작한다.",
                 )
             )
@@ -71,7 +79,9 @@ class TemporalMemoryTest(unittest.TestCase):
             for basis, day, found in cases:
                 with self.subTest(basis=basis, day=day):
                     matches = store.search(
-                        ollama, "class", date_filter=DateFilter(basis, date(2026, 12, day), zone)
+                        ollama,
+                        "class",
+                        date_filter=DateFilter(basis, date(2026, 12, day), zone),
                     )
                     self.assertEqual(bool(matches), found)
 
@@ -81,9 +91,13 @@ class TemporalMemoryTest(unittest.TestCase):
                 {"query": "class", "evidence": question},
             )
             with patch.object(
-                Ollama, "chat", side_effect=[Reply("", None, tool_call=call), Reply("19:20", None)]
+                Ollama,
+                "chat",
+                side_effect=[Reply("", None, tool_call=call), Reply("19:20", None)],
             ) as chat:
-                respond_with_memory(ollama, store, [], question, 0.55, 0.04, show_memory=False)
+                respond_with_memory(
+                    ollama, store, [], question, 0.55, 0.04, show_memory=False
+                )
             _, tool_result = chat.call_args.kwargs["tool_result"]
             payload = json.loads(tool_result)
             self.assertNotIn("past_excerpt", payload)
@@ -104,5 +118,7 @@ class TemporalMemoryTest(unittest.TestCase):
                 )
             _, tool_result = chat.call_args.kwargs["tool_result"]
             payload = json.loads(tool_result)
-            self.assertEqual(payload["date_filter"], {"basis": "event", "date": "2026-12-06"})
+            self.assertEqual(
+                payload["date_filter"], {"basis": "event", "date": "2026-12-06"}
+            )
             self.assertEqual(payload["past_excerpt"]["event_time"], "20:00")
