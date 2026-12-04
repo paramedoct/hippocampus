@@ -42,7 +42,7 @@ class EvaluationTest(unittest.TestCase):
 
         output = io.StringIO()
         with (
-            patch("src.ollama.urlopen", side_effect=respond),
+            patch("ollama_client.urlopen", side_effect=respond),
             redirect_stdout(output),
         ):
             self.assertEqual(main([]), 0)

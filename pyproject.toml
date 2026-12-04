@@ -5,31 +5,32 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hippocampus"
 version = "0.0.0"
+readme = "README.md"
 requires-python = ">=3.10"
+dependencies = []
 
 [project.optional-dependencies]
 dev = ["mypy>=1.19,<2", "ruff>=0.15,<1"]
 
 [project.scripts]
-hippocampus = "hippocampus.main:main"
+hippocampus = "commands:main"
 
 [tool.setuptools]
-package-dir = {hippocampus = "src"}
-packages = [
-    "hippocampus",
-    "hippocampus.conversation",
-    "hippocampus.memory",
-    "hippocampus.memory.episodes",
-    "hippocampus.memory.recall",
-    "hippocampus.web",
-]
+package-dir = { "" = "src" }
+py-modules = ["commands", "events", "ollama_client"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["conversation", "memory", "memory.*", "web"]
+namespaces = false
 
 [tool.setuptools.package-data]
-"hippocampus.web" = ["static/*", "static/vendor/*"]
+web = ["static/*", "static/vendor/*"]
 
 [tool.mypy]
 python_version = "3.10"
 strict = true
+mypy_path = "src"
 
 [tool.ruff]
 target-version = "py310"

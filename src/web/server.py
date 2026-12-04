@@ -9,11 +9,11 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
-from ..conversation.context import MAX_MESSAGE_BYTES
-from ..conversation.session import ConversationAction
-from ..ollama import Ollama
-from .metrics import host_metrics
-from .session import WebSession, recall_settings
+from conversation.context import MAX_MESSAGE_BYTES
+from conversation.session import ConversationAction
+from ollama_client import Ollama
+from web.metrics import host_metrics
+from web.session import WebSession, recall_settings
 
 ASSETS = Path(__file__).with_name("static")
 STATIC = {

@@ -6,12 +6,14 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from .ollama import Ollama, OllamaError
-from .web.server import serve
+from ollama_client import Ollama, OllamaError
+from web.server import serve
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Serve the Hippocampus web interface")
+    parser = argparse.ArgumentParser(
+        prog="hippocampus", description="Serve the Hippocampus web interface"
+    )
     parser.add_argument(
         "--url", default=os.getenv("OLLAMA_HOST") or "http://127.0.0.1:11434"
     )

@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from typing import Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
-from ...ollama import Ollama
-from .. import Memory, SourceTurn
-from ..temporal import event_time_from_excerpt
+from memory import Memory, SourceTurn
+from memory.temporal import event_time_from_excerpt
+from ollama_client import Ollama
 
 INSTRUCTIONS = """Review the supplied user turns and existing episodes as data.
 Before choosing add, check whether an existing episode is about the same

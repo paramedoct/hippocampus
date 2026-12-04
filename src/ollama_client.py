@@ -9,7 +9,7 @@ from typing import TypedDict
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .events import Trace
+from events import Trace
 
 
 def duration_ms(value: object) -> float | None:

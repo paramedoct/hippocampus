@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from .. import Match, Memory
+from memory import Match, Memory
 
 
 @dataclass(frozen=True)

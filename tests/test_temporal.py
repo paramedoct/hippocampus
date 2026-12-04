@@ -11,10 +11,10 @@ from typing import Literal
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from src.memory import MemoryStore, SourceTurn
-from src.memory.recall.service import respond_with_memory
-from src.memory.temporal import DateFilter
-from src.ollama import Ollama, Reply, ToolCall
+from memory import MemoryStore, SourceTurn
+from memory.recall.service import respond_with_memory
+from memory.temporal import DateFilter
+from ollama_client import Ollama, Reply, ToolCall
 
 
 class TemporalMemoryTest(unittest.TestCase):

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .temporal import EventTime
+from memory.temporal import EventTime
 
 MAX_MEMORY_BYTES = 1000
 

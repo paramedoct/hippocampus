@@ -4,10 +4,10 @@ import sqlite3
 from threading import Event, Thread
 from time import perf_counter
 
-from ...ollama import Ollama, OllamaError
-from .. import MemoryStore
-from .classifier import EpisodeClassifier
-from .review import choose_episode
+from memory import MemoryStore
+from memory.episodes.classifier import EpisodeClassifier
+from memory.episodes.review import choose_episode
+from ollama_client import Ollama, OllamaError
 
 
 class MemoryWorker:

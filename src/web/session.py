@@ -10,15 +10,15 @@ from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 from time import monotonic
 
-from ..conversation.session import (
+from conversation.session import (
     ConversationAction,
     ConversationRunner,
     TurnInput,
     run_conversation,
 )
-from ..events import Trace
-from ..memory import MemoryStore
-from ..ollama import Ollama, OllamaError
+from events import Trace
+from memory import MemoryStore
+from ollama_client import Ollama, OllamaError
 
 
 def recall_settings(payload: object) -> tuple[float, float]:

@@ -6,8 +6,8 @@ from datetime import date
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
-from ...conversation.context import HANGUL, build_messages
-from ...ollama import Message, Ollama, Reply, ToolCall
+from conversation.context import HANGUL, build_messages
+from ollama_client import Message, Ollama, Reply, ToolCall
 
 EVIDENCE_FIELD = {
     "type": "string",

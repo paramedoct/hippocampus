@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from ..ollama import Message
+from ollama_client import Message
 
 MAX_MESSAGE_BYTES = 1000
 RECENT_TURNS = 3

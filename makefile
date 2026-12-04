@@ -22,7 +22,7 @@ all:
 	esac
 	build_dir=$$(mktemp -d)
 	trap 'rm -rf -- "$$build_dir"' EXIT
-	cp -R -- "$(ROOT_DIR)/pyproject.toml" "$(ROOT_DIR)/src" "$$build_dir/"
+	cp -R -- "$(ROOT_DIR)/pyproject.toml" "$(ROOT_DIR)/README.md" "$(ROOT_DIR)/src" "$$build_dir/"
 	$(admin) python3 -m venv "$$DESTDIR$(venv_dir)"
 	$(admin) "$$DESTDIR$(venv_dir)/bin/python" -m pip install \
 		--disable-pip-version-check --force-reinstall "$$build_dir"

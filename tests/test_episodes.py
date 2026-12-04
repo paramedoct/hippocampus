@@ -6,10 +6,10 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from src.memory import Memory, MemoryStore, SourceTurn
-from src.memory.episodes.classifier import EpisodeDecision
-from src.memory.episodes.review import MemoryProposal, choose_episode
-from src.ollama import Ollama, Reply
+from memory import Memory, MemoryStore, SourceTurn
+from memory.episodes.classifier import EpisodeDecision
+from memory.episodes.review import MemoryProposal, choose_episode
+from ollama_client import Ollama, Reply
 
 
 class EpisodeTest(unittest.TestCase):

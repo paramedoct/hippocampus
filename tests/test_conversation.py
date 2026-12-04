@@ -7,14 +7,14 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
-from src.conversation.context import trim_session_history
-from src.conversation.session import TurnInput, run_conversation
-from src.events import Trace
-from src.memory import Match, Memory, MemoryStore
-from src.memory.recall.routing import RecallLookup
-from src.memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
-from src.memory.recall.service import respond_with_memory
-from src.ollama import Message, Ollama, Reply
+from conversation.context import trim_session_history
+from conversation.session import TurnInput, run_conversation
+from events import Trace
+from memory import Match, Memory, MemoryStore
+from memory.recall.routing import RecallLookup
+from memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
+from memory.recall.service import respond_with_memory
+from ollama_client import Message, Ollama, Reply
 
 
 def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, object]:
@@ -58,7 +58,7 @@ class ConversationTest(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("src.ollama.urlopen", side_effect=respond),
+            patch("ollama_client.urlopen", side_effect=respond),
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
             trace = Trace(listener=events.append, context=True)
@@ -82,7 +82,7 @@ class ConversationTest(unittest.TestCase):
                 with (
                     self.subTest(context=context),
                     patch(
-                        "src.ollama.urlopen",
+                        "ollama_client.urlopen",
                         return_value=io.BytesIO(
                             b'{"message":{"content":"Private reply."},"prompt_eval_count":20}'
                         ),
@@ -117,7 +117,7 @@ class ConversationTest(unittest.TestCase):
         load_recent = MemoryStore.load_recent_messages
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("src.ollama.urlopen", side_effect=respond),
+            patch("ollama_client.urlopen", side_effect=respond),
             patch.object(
                 MemoryStore,
                 "load_recent_messages",

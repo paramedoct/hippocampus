@@ -11,10 +11,10 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TypedDict, cast
 
-from src.conversation.context import HANGUL, build_messages, recent_history
-from src.memory import Match, Memory, MemoryStore
-from src.memory.recall.selection import RecallSelector, ScoreSelector, choose_memory
-from src.ollama import Message, Ollama, OllamaError, Reply
+from conversation.context import HANGUL, build_messages, recent_history
+from memory import Match, Memory, MemoryStore
+from memory.recall.selection import RecallSelector, ScoreSelector, choose_memory
+from ollama_client import Message, Ollama, OllamaError, Reply
 
 PAST_REFERENCE = re.compile(
     r"(?:지난번(?:에)?|저번(?:에)?|그때|예전(?:에)?|전에)\s*"

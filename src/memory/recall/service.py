@@ -6,10 +6,11 @@ from dataclasses import asdict
 from datetime import datetime
 from time import perf_counter
 
-from ...conversation.context import MAX_MESSAGE_BYTES
-from ...ollama import Message, Ollama, OllamaError, Reply, ToolCall
-from .. import MemoryStore
-from ..temporal import (
+from conversation.context import MAX_MESSAGE_BYTES
+from memory import MemoryStore
+from memory.recall.routing import RecallRouter, recall_messages, route_with_tools
+from memory.recall.selection import RecallSelector, ScoreSelector, choose_memory
+from memory.temporal import (
     DATE_PATTERN,
     PREVIOUS_VALUE,
     SPOKEN_DATE,
@@ -17,8 +18,7 @@ from ..temporal import (
     date_from_match,
     explicit_date,
 )
-from .routing import RecallRouter, recall_messages, route_with_tools
-from .selection import RecallSelector, ScoreSelector, choose_memory
+from ollama_client import Message, Ollama, OllamaError, Reply, ToolCall
 
 WEEKDAYS = tuple(
     zip(

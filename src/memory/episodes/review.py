@@ -5,10 +5,10 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ...ollama import Ollama
-from .. import MAX_MEMORY_BYTES, Memory, MemoryStore, SourceTurn
-from ..temporal import event_time_from_excerpt, memory_timezone
-from .classifier import EpisodeClassifier, classify_episode
+from memory import MAX_MEMORY_BYTES, Memory, MemoryStore, SourceTurn
+from memory.episodes.classifier import EpisodeClassifier, classify_episode
+from memory.temporal import event_time_from_excerpt, memory_timezone
+from ollama_client import Ollama
 
 MERGE_FORMAT: dict[str, object] = {
     "type": "object",

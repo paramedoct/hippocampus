@@ -5,14 +5,14 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from time import perf_counter
 
-from ..memory import MemoryStore
-from ..memory.episodes.classifier import EpisodeClassifier
-from ..memory.episodes.worker import MemoryWorker
-from ..memory.recall.routing import RecallRouter
-from ..memory.recall.selection import RecallSelector
-from ..memory.recall.service import respond_with_memory
-from ..ollama import Ollama
-from .context import RECENT_TURNS, recent_history, trim_session_history
+from conversation.context import RECENT_TURNS, recent_history, trim_session_history
+from memory import MemoryStore
+from memory.episodes.classifier import EpisodeClassifier
+from memory.episodes.worker import MemoryWorker
+from memory.recall.routing import RecallRouter
+from memory.recall.selection import RecallSelector
+from memory.recall.service import respond_with_memory
+from ollama_client import Ollama
 
 
 @dataclass(frozen=True)

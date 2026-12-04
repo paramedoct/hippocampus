@@ -8,9 +8,14 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..ollama import Message, Ollama
-from .temporal import DateFilter, EventTime, event_time_from_excerpt, memory_timezone
-from .types import MAX_MEMORY_BYTES, Match, Memory, SourceTurn
+from memory.temporal import (
+    DateFilter,
+    EventTime,
+    event_time_from_excerpt,
+    memory_timezone,
+)
+from memory.types import MAX_MEMORY_BYTES, Match, Memory, SourceTurn
+from ollama_client import Message, Ollama
 
 
 class MemoryStore:

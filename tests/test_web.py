@@ -7,11 +7,11 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from src.conversation.session import ConversationAction, ReadInput, TurnInput
-from src.memory import Match, Memory, MemoryStore
-from src.memory.recall.service import respond_with_memory
-from src.ollama import Ollama
-from src.web.session import WebSession
+from conversation.session import ConversationAction, ReadInput, TurnInput
+from memory import Match, Memory, MemoryStore
+from memory.recall.service import respond_with_memory
+from ollama_client import Ollama
+from web.session import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
@@ -29,7 +29,7 @@ class WebSessionTest(unittest.TestCase):
         memory = Memory(3, "user", "2026-01-01", "I have a meeting with Sam.")
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("src.ollama.urlopen", side_effect=[initial, final]),
+            patch("ollama_client.urlopen", side_effect=[initial, final]),
             patch.object(MemoryStore, "search", return_value=[Match(memory, 1.0)]),
         ):
             reply, followed_up = respond_with_memory(
@@ -50,7 +50,7 @@ class WebSessionTest(unittest.TestCase):
         response = BytesIO(b'{"message":{"content":"Which gift do you mean?"}}')
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("src.ollama.urlopen", return_value=response),
+            patch("ollama_client.urlopen", return_value=response),
             patch.object(MemoryStore, "search") as search,
         ):
             reply, followed_up = respond_with_memory(
@@ -219,7 +219,7 @@ class WebSessionTest(unittest.TestCase):
             b'{"message":{"content":" text"},"done":true,"prompt_eval_count":42,'
             b'"done_reason":"stop"}\n'
         )
-        with patch("src.ollama.urlopen", return_value=chunks):
+        with patch("ollama_client.urlopen", return_value=chunks):
             reply = ollama.chat(
                 [{"role": "user", "content": "Tea?"}], temperature=0, tools=[{}]
             )
