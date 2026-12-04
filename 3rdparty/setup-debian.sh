@@ -3,6 +3,7 @@ sudo apt update
 sudo apt install \
   ca-certificates \
   curl \
+  make \
   python3 \
   python3-venv \
   tzdata \

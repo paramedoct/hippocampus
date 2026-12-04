@@ -1,0 +1,14 @@
+[Unit]
+Description=Hippocampus web service
+Wants=ollama.service
+After=ollama.service
+
+[Service]
+DynamicUser=yes
+StateDirectory=hippocampus
+WorkingDirectory=/usr/local/lib/hippocampus
+ExecStart=/usr/bin/python3 -B -m src.main --db /var/lib/hippocampus/memory.sqlite3
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
