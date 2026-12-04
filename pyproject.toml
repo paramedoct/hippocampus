@@ -10,8 +10,22 @@ requires-python = ">=3.10"
 [project.optional-dependencies]
 dev = ["mypy>=1.19,<2", "ruff>=0.15,<1"]
 
+[project.scripts]
+hippocampus = "hippocampus.main:main"
+
 [tool.setuptools]
-py-modules = []
+package-dir = {hippocampus = "src"}
+packages = [
+    "hippocampus",
+    "hippocampus.conversation",
+    "hippocampus.memory",
+    "hippocampus.memory.episodes",
+    "hippocampus.memory.recall",
+    "hippocampus.web",
+]
+
+[tool.setuptools.package-data]
+"hippocampus.web" = ["static/*", "static/vendor/*"]
 
 [tool.mypy]
 python_version = "3.10"
