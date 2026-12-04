@@ -4,11 +4,12 @@ import json
 import math
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .ollama import Message, Ollama
+from .temporal import DateFilter, EventTime, event_time_from_excerpt, memory_timezone
 
 MAX_MEMORY_BYTES = 1000
 
@@ -19,6 +20,13 @@ class Memory:
     speaker: str
     spoken_at: str
     text: str
+    event_date: str | None = None
+    event_time: str | None = None
+    event_timezone: str | None = None
+
+    @property
+    def schedule(self) -> EventTime:
+        return EventTime(self.event_date, self.event_time, self.event_timezone)
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,7 @@ class SourceTurn:
 class MemoryStore:
     def __init__(self, database: Path) -> None:
         self.database = database
+        self.zone = memory_timezone()
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -80,6 +89,12 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'"
                 )
+            memory_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(memories)")
+            }
+            for column in ("event_date", "event_time", "event_timezone"):
+                if column not in memory_columns:
+                    connection.execute(f"ALTER TABLE memories ADD COLUMN {column} TEXT")
             if "spoken_at" not in {
                 row[1]
                 for row in connection.execute("PRAGMA table_info(conversation_turns)")
@@ -115,6 +130,13 @@ class MemoryStore:
                     PRIMARY KEY (memory_id, source_turn)
                 )
                 """)
+            if "previous_timing" not in {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(episode_revisions)")
+            }:
+                connection.execute(
+                    "ALTER TABLE episode_revisions ADD COLUMN previous_timing TEXT"
+                )
             connection.execute("""
                 CREATE TRIGGER IF NOT EXISTS delete_episode_revisions
                 AFTER DELETE ON memories
@@ -145,9 +167,16 @@ class MemoryStore:
                     "speaker": speaker,
                     "spoken_at": spoken_at,
                     "text": text,
+                    "event_date": event_date,
+                    "event_time": event_time,
+                    "event_timezone": event_timezone,
                 }
-                for memory_id, kind, speaker, spoken_at, text in connection.execute("""
-                    SELECT id, kind, speaker, spoken_at, text FROM memories
+                for (
+                    memory_id, kind, speaker, spoken_at, text,
+                    event_date, event_time, event_timezone,
+                ) in connection.execute("""
+                    SELECT id, kind, speaker, spoken_at, text,
+                           event_date, event_time, event_timezone FROM memories
                     ORDER BY spoken_at DESC, id DESC
                 """)
             ]
@@ -222,7 +251,8 @@ class MemoryStore:
             return [
                 Memory(*row)
                 for row in connection.execute("""
-                SELECT id, speaker, spoken_at, text FROM memories
+                SELECT id, speaker, spoken_at, text,
+                       event_date, event_time, event_timezone FROM memories
                 WHERE kind = 'episode' ORDER BY spoken_at DESC, id DESC LIMIT 5
                 """)
             ]
@@ -240,10 +270,17 @@ class MemoryStore:
     ) -> bool:
         text = summary if previous else excerpt
         encoded = None
+        timing = EventTime()
+        prior_timing = None
         if source is not None:
             if not text or not text.strip() or len(text.encode()) > MAX_MEMORY_BYTES:
                 raise ValueError("Invalid episode text")
             encoded = self._encode_document(ollama, text)
+            if previous is not None:
+                prior_timing = previous.schedule
+            timing = event_time_from_excerpt(
+                excerpt, source.spoken_at, self.zone, prior_timing or EventTime()
+            )
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
@@ -258,7 +295,8 @@ class MemoryStore:
             if previous is not None:
                 updated = connection.execute(
                     """
-                    UPDATE memories SET spoken_at = ?, text = ?, embedding_model = ?, embedding = ?
+                    UPDATE memories SET spoken_at = ?, text = ?, embedding_model = ?,
+                        embedding = ?, event_date = ?, event_time = ?, event_timezone = ?
                     WHERE id = ? AND kind = 'episode' AND text = ? AND spoken_at = ?
                     """,
                     (
@@ -266,6 +304,9 @@ class MemoryStore:
                         text,
                         ollama.embedding_model,
                         json.dumps(encoded),
+                        timing.event_date,
+                        timing.event_time,
+                        timing.event_timezone,
                         previous.id,
                         previous.text,
                         previous.spoken_at,
@@ -281,25 +322,61 @@ class MemoryStore:
             else:
                 inserted = connection.execute(
                     """
-                    INSERT INTO memories (speaker, spoken_at, text, embedding_model, embedding, kind)
-                    VALUES ('user', ?, ?, ?, ?, 'episode')
+                    INSERT INTO memories (
+                        speaker, spoken_at, text, embedding_model, embedding, kind,
+                        event_date, event_time, event_timezone
+                    )
+                    VALUES ('user', ?, ?, ?, ?, 'episode', ?, ?, ?)
                     """,
                     (
                         source.spoken_at,
                         text,
                         ollama.embedding_model,
                         json.dumps(encoded),
+                        timing.event_date,
+                        timing.event_time,
+                        timing.event_timezone,
                     ),
                 )
                 memory_id = inserted.lastrowid
             connection.execute(
                 """
-                INSERT INTO episode_revisions (memory_id, source_turn, excerpt, previous_text)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO episode_revisions (
+                    memory_id, source_turn, excerpt, previous_text, previous_timing
+                )
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (memory_id, source.id, excerpt, previous.text if previous else None),
+                (
+                    memory_id,
+                    source.id,
+                    excerpt,
+                    previous.text if previous else None,
+                    json.dumps(asdict(prior_timing)) if prior_timing else None,
+                ),
             )
         return True
+
+    def previous_version(self, memory: Memory) -> dict[str, object] | None:
+        with closing(sqlite3.connect(self.database)) as connection:
+            row = connection.execute(
+                """
+                SELECT revision.previous_text, revision.previous_timing, turn.spoken_at
+                FROM episode_revisions AS revision
+                JOIN memories AS current ON current.id = revision.memory_id
+                LEFT JOIN conversation_turns AS turn ON turn.id = revision.source_turn
+                WHERE current.id = ? AND current.spoken_at = ? AND current.text = ?
+                ORDER BY revision.source_turn DESC LIMIT 1
+                """,
+                (memory.id, memory.spoken_at, memory.text),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return {
+            "memory_id": memory.id,
+            "text": row[0],
+            "superseded_at": row[2],
+            **(json.loads(row[1]) if row[1] else {}),
+        }
 
     @staticmethod
     def _encode_document(ollama: Ollama, text: str) -> tuple[float, ...]:
@@ -317,11 +394,15 @@ class MemoryStore:
                 f"Memory text must have 1 to {MAX_MEMORY_BYTES} UTF-8 bytes"
             )
         embedding = self._encode_document(ollama, text)
+        timing = event_time_from_excerpt(text, spoken_at, self.zone)
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
-                INSERT INTO memories (speaker, spoken_at, text, embedding_model, embedding, kind)
-                VALUES (?, ?, ?, ?, ?, 'manual')
+                INSERT INTO memories (
+                    speaker, spoken_at, text, embedding_model, embedding, kind,
+                    event_date, event_time, event_timezone
+                )
+                VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?)
                 """,
                 (
                     speaker,
@@ -329,27 +410,66 @@ class MemoryStore:
                     text,
                     ollama.embedding_model,
                     json.dumps(embedding),
+                    timing.event_date,
+                    timing.event_time,
+                    timing.event_timezone,
                 ),
             )
             memory_id = result.lastrowid
         if memory_id is None:
             raise RuntimeError("SQLite did not return a memory ID")
-        return Memory(memory_id, speaker, spoken_at, text)
+        return Memory(
+            memory_id, speaker, spoken_at, text,
+            timing.event_date, timing.event_time, timing.event_timezone,
+        )
 
     def search(
-        self, ollama: Ollama, query: str, *, episodes_only: bool = False
+        self,
+        ollama: Ollama,
+        query: str,
+        *,
+        episodes_only: bool = False,
+        date_filter: DateFilter | None = None,
     ) -> list[Match]:
+        constraints = ""
+        parameters: list[str | bool] = [
+            ollama.embedding_model, ollama.embedding_model, episodes_only,
+        ]
+        if date_filter is not None and date_filter.basis == "event":
+            constraints = "AND m.event_date = ?"
+            parameters.append(date_filter.day.isoformat())
+        elif date_filter is not None:
+            constraints = """
+                AND (
+                    julianday(m.spoken_at) >= julianday(?)
+                    AND julianday(m.spoken_at) < julianday(?)
+                    OR EXISTS (
+                        SELECT 1 FROM episode_revisions AS revision
+                        JOIN conversation_turns AS turn ON turn.id = revision.source_turn
+                        WHERE revision.memory_id = m.id
+                          AND julianday(turn.spoken_at) >= julianday(?)
+                          AND julianday(turn.spoken_at) < julianday(?)
+                    )
+                )
+                """
+            try:
+                bounds = date_filter.utc_bounds()
+            except OverflowError:
+                return []
+            parameters.extend((*bounds, *bounds))
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT m.id, m.speaker, m.spoken_at, m.text,
+                       m.event_date, m.event_time, m.event_timezone,
                        CASE WHEN m.embedding_model = ? THEN m.embedding ELSE v.embedding END
                 FROM memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
                 WHERE m.kind IN ('manual', 'episode') AND (? = 0 OR m.kind = 'episode')
+                {constraints}
                 ORDER BY m.id
                 """,
-                (ollama.embedding_model, ollama.embedding_model, episodes_only),
+                parameters,
             ).fetchall()
         if not rows:
             return []
@@ -359,7 +479,10 @@ class MemoryStore:
             query = f"query: {query}"
         vector = ollama.embed(query)
         matches = []
-        for memory_id, speaker, spoken_at, text, embedding in rows:
+        for (
+            memory_id, speaker, spoken_at, text, event_date, event_time,
+            event_timezone, embedding,
+        ) in rows:
             if embedding is None:
                 stored = self._encode_document(ollama, text)
                 with closing(sqlite3.connect(self.database)) as connection, connection:
@@ -375,6 +498,9 @@ class MemoryStore:
             if len(stored) != len(vector):
                 raise ValueError("Stored vector size differs from the embedding model")
             score = math.fsum(a * b for a, b in zip(stored, vector, strict=True))
-            matches.append(Match(Memory(memory_id, speaker, spoken_at, text), score))
+            memory = Memory(
+                memory_id, speaker, spoken_at, text, event_date, event_time, event_timezone
+            )
+            matches.append(Match(memory, score))
         matches.sort(key=lambda match: match.score, reverse=True)
         return matches

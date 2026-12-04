@@ -274,6 +274,7 @@ function renderTurn(events) {
       : search?.status === "error" ? "Search failed"
       : search?.decision === "below_min_score" ? "Low score"
       : search?.decision === "ambiguous_scores" ? "Close scores"
+      : search?.decision === "no_previous_version" ? "No earlier version"
       : search ? "No match"
       : disabled ? "Recall off"
       : finished || rejected ? "No recall"
@@ -337,7 +338,7 @@ function renderTurn(events) {
 function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
   const fits = (...values) => values.join(" ").toLowerCase().includes(search);
-  const records = memory.records.filter((item) => fits(item.text, item.kind, item.speaker, item.id));
+  const records = memory.records.filter((item) => fits(item.text, item.kind, item.speaker, item.id, item.event_date, item.event_time));
   const searchable = records.filter((item) => item.kind === "manual" || item.kind === "episode");
   const archived = records.filter((item) => item.kind !== "manual" && item.kind !== "episode");
   const nodes = [];
@@ -350,6 +351,8 @@ function renderMemory() {
       make("span", "memory-meta", Number.isNaN(time.getTime()) ? record.spoken_at : time.toLocaleString()),
     );
     item.append(heading, make("p", "memory-text", record.text));
+    const schedule = [record.event_date, record.event_time, record.event_timezone].filter(Boolean);
+    if (schedule.length) item.append(make("p", "memory-meta", `Event · ${schedule.join(" ")}`));
     return item;
   }
   nodes.push(make("h3", "section-title", `Searchable excerpts · ${searchable.length}`));

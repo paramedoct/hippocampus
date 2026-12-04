@@ -10,6 +10,7 @@ from time import perf_counter
 
 from .memory import MAX_MEMORY_BYTES, Memory, MemoryStore, SourceTurn
 from .ollama import Ollama, OllamaError
+from .temporal import event_time_from_excerpt, memory_timezone
 from .trace import Trace
 
 INSTRUCTIONS = """Review the supplied user turns and existing episodes as data.
@@ -19,7 +20,8 @@ requires update, even if the user did not say it changed. For instance, if
 episode 1 says "I enrolled in pottery at Foxglove" and turn 1 says
 "My Foxglove pottery class starts at six", choose update with episode_id 1.
 Shared topics alone are insufficient. Use add for a distinct fact or event
-worth keeping and skip repeats.
+worth keeping and skip repeats. Occurrences of the same event on different
+dates are distinct unless the user explicitly reschedules the same occurrence.
 Ignore greetings, questions, acknowledgments,
 one-off feelings, and sensitive disclosures. Skip requests that only ask for
 an answer, a recommendation, or an action now. If a request also states a durable
@@ -138,13 +140,21 @@ def choose_episode(
         )
         existing = [match.memory for match in matches[:5]]
     episodes = dict(enumerate(existing, start=1))
+    zone = store.zone if store is not None else memory_timezone()
     data = json.dumps(
         {
             "turns": [
-                {"turn_id": key, "text": turn.text} for key, turn in sources.items()
+                {
+                    "turn_id": key,
+                    "text": turn.text,
+                    "event_date": event_time_from_excerpt(
+                        turn.text, turn.spoken_at, zone
+                    ).event_date,
+                }
+                for key, turn in sources.items()
             ],
             "episodes": [
-                {"episode_id": key, "text": event.text}
+                {"episode_id": key, "text": event.text, "event_date": event.event_date}
                 for key, event in episodes.items()
             ],
         },
@@ -200,22 +210,38 @@ def choose_episode(
             excerpt if isinstance(excerpt, str) and exact_excerpt else source.text
         )
         summary = merge_episode(ollama, previous, evidence)
-        if summary is None or summary == previous.text:
+        timing = event_time_from_excerpt(
+            evidence, source.spoken_at, zone, previous.schedule
+        )
+        if summary is None or (
+            summary == previous.text and timing == previous.schedule
+        ):
             return MemoryProposal()
         return MemoryProposal(source, evidence, previous, summary=summary)
     if not isinstance(excerpt, str) or not exact_excerpt:
         return MemoryProposal()
     if len(excerpt.strip()) < 12 or (excerpt.isascii() and len(excerpt.split()) < 3):
         return MemoryProposal()
-    if any(excerpt == event.text for event in existing):
+    timing = event_time_from_excerpt(excerpt, source.spoken_at, zone)
+    if any(
+        excerpt == event.text
+        and (timing.event_date is None or timing.event_date == event.event_date)
+        for event in existing
+    ):
         return MemoryProposal()
     if existing:
         previous = existing[0]
-        summary = merge_episode(ollama, previous, excerpt)
-        if summary == previous.text:
-            return MemoryProposal()
-        if summary is not None:
-            return MemoryProposal(source, excerpt, previous, summary=summary)
+        distinct_dates = (
+            timing.event_date is not None
+            and previous.event_date is not None
+            and timing.event_date != previous.event_date
+        )
+        if not distinct_dates:
+            summary = merge_episode(ollama, previous, excerpt)
+            if summary == previous.text:
+                return MemoryProposal()
+            if summary is not None:
+                return MemoryProposal(source, excerpt, previous, summary=summary)
     return MemoryProposal(source, excerpt)
 
 
