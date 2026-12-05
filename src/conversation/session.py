@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum, auto
@@ -52,9 +53,16 @@ def run_conversation(
     )
     if ollama.trace is not None:
         ollama.debug("memory.inventory", records=store.memory_inventory())
+    memory_think = os.getenv("HIPPOCAMPUS_MEMORY_THINK") == "1"
     worker = MemoryWorker(
         store,
-        replace(ollama, trace_scope="background", on_chat_chunk=None),
+        replace(
+            ollama,
+            trace_scope="background",
+            on_chat_chunk=None,
+            think=memory_think,
+            timeout=max(ollama.timeout, 600.0) if memory_think else ollama.timeout,
+        ),
         classifier=episode_classifier,
     )
     try:

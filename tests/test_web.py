@@ -150,8 +150,13 @@ class WebSessionTest(unittest.TestCase):
             messages = payload["messages"]
             assert isinstance(messages, list)
             if payload.get("format"):
+                self.assertIs(payload["think"], True)
+                options = payload["options"]
+                assert isinstance(options, dict)
+                self.assertEqual(options["num_predict"], -1)
                 proposal = {"action": "add", "turn_id": 1, "excerpt": fact}
                 return {"message": {"content": json.dumps(proposal)}}
+            self.assertIs(payload["think"], False)
             if messages[-1]["role"] == "tool":
                 excerpt = json.loads(messages[-1]["content"])["past_excerpt"]
                 assert excerpt["text"] == fact
@@ -164,6 +169,7 @@ class WebSessionTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(Ollama, "_post", autospec=True, side_effect=respond),
+            patch.dict("os.environ", {"HIPPOCAMPUS_MEMORY_THINK": "1"}),
         ):
             database = Path(directory) / "test.sqlite3"
             ollama = Ollama("http://localhost", "chat", "embed", 1)

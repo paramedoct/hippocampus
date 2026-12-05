@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import TypedDict
 from urllib.error import HTTPError, URLError
@@ -49,6 +49,7 @@ class Ollama:
     trace_scope: str = "chat"
     trace_turn: int | None = None
     on_chat_chunk: Callable[[str | None], None] | None = None
+    think: bool = False
 
     def debug(
         self, event: str, *, detail: dict[str, object] | None = None, **fields: object
@@ -105,7 +106,17 @@ class Ollama:
             load_ms=duration_ms(data.get("load_duration")),
             prefill_ms=duration_ms(data.get("prompt_eval_duration")),
             decode_ms=duration_ms(data.get("eval_duration")),
-            detail={"message": response_message} if path == "/api/chat" else None,
+            detail={
+                "message": {
+                    key: value
+                    for key, value in response_message.items()
+                    if key != "thinking"
+                }
+                if isinstance(response_message, dict)
+                else response_message,
+            }
+            if path == "/api/chat"
+            else None,
         )
         return data
 
@@ -235,12 +246,12 @@ class Ollama:
                 "model": self.chat_model,
                 "messages": request_messages,
                 "stream": self.on_chat_chunk is not None and response_format is None,
-                "think": False,
+                "think": self.think,
                 **({"format": response_format} if response_format else {}),
                 **({"tools": tools} if tools else {}),
                 "options": {
                     "num_ctx": 4096,
-                    "num_predict": max_tokens,
+                    "num_predict": -1 if self.think else max_tokens,
                     "temperature": temperature,
                     "seed": seed,
                 },
@@ -259,6 +270,16 @@ class Ollama:
                 if isinstance(name, str) and isinstance(arguments, dict):
                     requested_call = ToolCall(name, arguments)
         done_reason = data.get("done_reason")
+        if self.think and response_format is not None and done_reason == "length":
+            return replace(self, think=False).chat(
+                messages,
+                temperature=temperature,
+                seed=seed,
+                max_tokens=max_tokens,
+                response_format=response_format,
+                tools=tools,
+                tool_result=tool_result,
+            )
         return Reply(
             message["content"],
             tokens if isinstance(tokens, int) else None,
