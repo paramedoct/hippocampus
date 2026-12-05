@@ -147,6 +147,8 @@ class Ollama:
     ) -> dict[str, object]:
         parts: list[str] = []
         calls: list[object] = []
+        thinking: list[str] = []
+        last_update = perf_counter()
         on_chunk = self.on_chat_chunk
         if on_chunk is not None:
             on_chunk(None)
@@ -161,6 +163,19 @@ class Ollama:
                         raise OllamaError(f"Unexpected Ollama response from {path}")
                     message = data.get("message")
                     if isinstance(message, dict):
+                        thought = message.get("thinking")
+                        if self.trace_scope == "background" and isinstance(
+                            thought, str
+                        ):
+                            thinking.append(thought)
+                            now = perf_counter()
+                            if now - last_update >= 1:
+                                self.debug(
+                                    "ollama.thinking",
+                                    detail={"text": "".join(thinking)},
+                                )
+                                thinking.clear()
+                                last_update = now
                         new_calls = message.get("tool_calls")
                         if isinstance(new_calls, list) and new_calls:
                             if not calls and on_chunk is not None:
@@ -185,6 +200,9 @@ class Ollama:
             raise OllamaError(f"Ollama {path} at {self.url}: {error}") from error
         except (ValueError, OSError) as error:
             raise OllamaError(f"Could not read Ollama {path}: {error}") from error
+        finally:
+            if thinking:
+                self.debug("ollama.thinking", detail={"text": "".join(thinking)})
         raise OllamaError(f"Ollama stream ended before completion: {path}")
 
     def embed(self, text: str) -> tuple[float, ...]:
@@ -245,7 +263,13 @@ class Ollama:
             {
                 "model": self.chat_model,
                 "messages": request_messages,
-                "stream": self.on_chat_chunk is not None and response_format is None,
+                "stream": (self.on_chat_chunk is not None and response_format is None)
+                or (
+                    self.think
+                    and self.trace_scope == "background"
+                    and self.trace is not None
+                    and self.trace.context
+                ),
                 "think": self.think,
                 **({"format": response_format} if response_format else {}),
                 **({"tools": tools} if tools else {}),

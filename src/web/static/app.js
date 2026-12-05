@@ -16,6 +16,7 @@ let sending = false;
 let connected = false;
 let closed = false;
 let draftMessage = null;
+let memoryRequest = null;
 const tuning = byId("recall-tuning");
 let tuningEdited = false;
 let tuningSaving = false;
@@ -122,8 +123,11 @@ function consume(event) {
     follow = true;
   }
   if (event.scope === "background") {
-    background.push(event);
-    if (background.length > 30) background.shift();
+    consumeConsolidation(event);
+    if (event.event !== "ollama.thinking") {
+      background.push(event);
+      if (background.length > 30) background.shift();
+    }
   }
   if (event.event === "context.restored") {
     for (const message of event.context?.history || []) addMessage(message.role, message.content);
@@ -136,6 +140,53 @@ function consume(event) {
     addMessage("user", event.context?.current || "", event.turn);
   } else if (event.event === "turn.finished") {
     addMessage("assistant", event.context?.reply || "", event.turn, event.output_limit_reached);
+  }
+}
+
+function addConsolidationEntry(entry) {
+  byId("consolidation-empty").hidden = true;
+  const log = byId("consolidation-log");
+  log.prepend(entry);
+  while (log.children.length > 16) log.lastElementChild.remove();
+}
+
+function consumeConsolidation(event) {
+  if (event.event === "ollama.request" && event.endpoint === "/api/chat") {
+    const request = event.context?.request;
+    const fields = request?.format?.required || [];
+    const label = fields.includes("relationship") ? "Compare episodes"
+      : fields.includes("same_identity") ? "Verify summary"
+      : fields.includes("summary") ? "Write consolidated memory"
+      : "Classify message";
+    const article = make("article", "event");
+    const status = make("p", "event-summary", request?.think ? "Reasoning" : "Waiting for model");
+    const input = request?.messages?.at(-1)?.content;
+    if (input) {
+      const details = make("details");
+      details.append(make("summary", "", "Review input"), make("pre", "consolidation-text", input));
+      article.append(make("strong", "event-title", label), status, details);
+    } else {
+      article.append(make("strong", "event-title", label), status);
+    }
+    const thinking = make("pre", "consolidation-text");
+    const result = make("pre", "consolidation-text");
+    article.append(thinking, result);
+    memoryRequest = { status, thinking, result };
+    addConsolidationEntry(article);
+  } else if (event.event === "ollama.thinking" && memoryRequest && event.context?.text) {
+    memoryRequest.thinking.append(document.createTextNode(event.context.text));
+  } else if (event.endpoint === "/api/chat" && memoryRequest &&
+    ["ollama.response", "ollama.error"].includes(event.event)) {
+    memoryRequest.status.textContent = event.event === "ollama.error"
+      ? `Request failed · ${duration(event.elapsed_ms)}`
+      : `${event.stop_reason === "length" ? "Output limit reached" : "Completed"} · ${duration(event.elapsed_ms)}`;
+    memoryRequest.result.textContent = event.context?.message?.content || "";
+    memoryRequest = null;
+  } else if (event.event === "episode.consolidated") {
+    const entry = card(event);
+    const comparisons = event.reviews.map((review) => `#${review.memory_id} · ${review.relationship}`);
+    entry.append(make("p", "event-summary", comparisons.join(" · ")));
+    addConsolidationEntry(entry);
   }
 }
 

@@ -46,6 +46,7 @@
       <div class="tabs" role="tablist" aria-label="Inspector views">
         <button id="tab-turn" type="button" role="tab" aria-controls="view-turn" aria-selected="true">Overview</button>
         <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Stored memory</button>
+        <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1">Consolidation</button>
       </div>
       <div class="inspection-content">
         <div id="view-turn" role="tabpanel" aria-labelledby="tab-turn">
@@ -90,6 +91,10 @@
             </form>
           </details>
           <div id="turn-details"></div>
+        </div>
+        <div id="view-consolidation" role="tabpanel" aria-labelledby="tab-consolidation" hidden>
+          <p id="consolidation-empty" class="inspector-empty">Waiting for a background memory review.</p>
+          <div id="consolidation-log" class="event-log"></div>
         </div>
         <div id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
           <label class="visually-hidden" for="memory-filter">Filter memories</label>

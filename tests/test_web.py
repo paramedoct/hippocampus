@@ -8,6 +8,7 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from conversation.session import ConversationAction, ReadInput, TurnInput
+from events import Trace
 from memory import Match, Memory, MemoryStore
 from memory.recall.service import respond_with_memory
 from ollama_client import Ollama
@@ -15,6 +16,34 @@ from web.session import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
+    def test_background_reasoning_stream_keeps_the_structured_reply(self) -> None:
+        events: list[dict[str, object]] = []
+        ollama = Ollama(
+            "http://localhost",
+            "chat",
+            "embed",
+            1,
+            trace=Trace(listener=events.append, context=True),
+            trace_scope="background",
+            think=True,
+        )
+        chunks = BytesIO(
+            b'{"message":{"thinking":"Compare the two notes."},"done":false}\n'
+            b'{"message":{"content":"{}"},"done":true,"done_reason":"stop"}\n'
+        )
+        with patch("ollama_client.urlopen", return_value=chunks):
+            reply = ollama.chat(
+                [{"role": "user", "content": "Compare."}],
+                temperature=0,
+                response_format={"type": "object"},
+            )
+        self.assertEqual(reply.text, "{}")
+        self.assertEqual(
+            [event["event"] for event in events],
+            ["ollama.request", "ollama.thinking", "ollama.response"],
+        )
+        self.assertEqual(events[1]["context"], {"text": "Compare the two notes."})
+
     def test_model_tool_call_only_streams_the_reply_with_memory(self) -> None:
         received: list[str | None] = []
         ollama = Ollama(
