@@ -19,7 +19,7 @@ from ollama_client import Message, Ollama, Reply
 
 
 class ConsolidationTest(unittest.TestCase):
-    def test_existing_episodes_are_reviewed_after_reopen_and_keep_their_sources(
+    def test_existing_episodes_are_compacted_after_reopen(
         self,
     ) -> None:
         notes: tuple[str, ...] = (
@@ -33,7 +33,7 @@ class ConsolidationTest(unittest.TestCase):
         merged = Event()
 
         def trace(record: dict[str, object]) -> None:
-            if record["event"] == "episode.consolidated" and record["archived_id"] == 4:
+            if record["event"] == "episode.consolidated" and record["absorbed_id"] == 4:
                 merged.set()
 
         def review(
@@ -105,13 +105,20 @@ class ConsolidationTest(unittest.TestCase):
             current = group[0].memory
             self.assertEqual(current.event_date, "2026-12-05")
             self.assertIsNone(store.previous_version(current))
-            archive = next(item for item in store.memory_records() if item["id"] == 4)
-            self.assertEqual((archive["text"], archive["merged_into"]), (notes[3], 1))
+            self.assertEqual(store.memory_inventory(), {"episode": 4, "manual": 1})
+            self.assertEqual(
+                {record["id"] for record in store.memory_records()},
+                {1, 2, 3, 5, manual.id},
+            )
             with closing(sqlite3.connect(db)) as connection:
                 revisions = connection.execute(
-                    "SELECT source_turn, excerpt FROM episode_revisions ORDER BY source_turn"
+                    "SELECT source_turn FROM episode_revisions"
                 ).fetchall()
-            self.assertEqual(revisions, list(enumerate(notes, start=1)))
+                mentions = connection.execute(
+                    "SELECT memory_id, spoken_at FROM episode_mentions"
+                ).fetchall()
+            self.assertEqual(revisions, [])
+            self.assertEqual(mentions, [(1, "2026-12-04T12:00:00+00:00")])
 
     def test_known_schedule_conflicts_block_pair_review(self) -> None:
         first = Memory(1, "user", "2026-12-01", "Interviews at Northwind", "2026-12-05")
@@ -172,6 +179,92 @@ class ConsolidationTest(unittest.TestCase):
                 store.pending_consolidation(),
                 Memory(1, "user", "2026-12-01", "I work at Northwind."),
             )
+
+    def test_upgrade_removes_absorbed_rows_and_preserves_dates_and_corrections(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Ollama, "embed", return_value=(1.0,)),
+        ):
+            db = Path(directory) / "memory.sqlite3"
+            old_text = "My Northwind interview is at the west office."
+            summary = "My Northwind interview is at the east office on Friday."
+            with closing(sqlite3.connect(db)) as connection, connection:
+                connection.executescript("""
+                    CREATE TABLE memories (
+                        id INTEGER PRIMARY KEY, speaker TEXT, spoken_at TEXT, text TEXT,
+                        embedding_model TEXT, embedding TEXT, kind TEXT, merged_into INTEGER
+                    );
+                    CREATE TABLE conversation_turns (
+                        id INTEGER PRIMARY KEY, user_text TEXT, assistant_text TEXT, spoken_at TEXT
+                    );
+                    CREATE TABLE episode_revisions (
+                        memory_id INTEGER NOT NULL, source_turn INTEGER NOT NULL,
+                        excerpt TEXT NOT NULL, previous_text TEXT, previous_timing TEXT,
+                        PRIMARY KEY (memory_id, source_turn)
+                    );
+                    CREATE TRIGGER delete_episode_revisions AFTER DELETE ON memories
+                    BEGIN
+                        DELETE FROM episode_revisions WHERE memory_id = OLD.id;
+                    END;
+                    CREATE TABLE memory_vectors (
+                        memory_id INTEGER, embedding_model TEXT, embedding TEXT,
+                        PRIMARY KEY (memory_id, embedding_model)
+                    );
+                    """)
+                connection.executemany(
+                    "INSERT INTO memories VALUES (?, 'user', ?, ?, 'embed', '[1.0]', 'episode', ?)",
+                    [
+                        (1, "2026-12-01", summary, None),
+                        (2, "2026-12-03", "East office.", 1),
+                    ],
+                )
+                connection.executemany(
+                    "INSERT INTO conversation_turns VALUES (?, ?, '', ?)",
+                    [(2, old_text, "2026-12-02"), (3, "East office.", "2026-12-03")],
+                )
+                connection.executemany(
+                    "INSERT INTO episode_revisions VALUES (2, ?, ?, ?, NULL)",
+                    [(2, old_text, None), (3, "East office.", old_text)],
+                )
+                connection.execute(
+                    "INSERT INTO memory_vectors VALUES (2, 'other', '[1.0]')"
+                )
+
+            store = MemoryStore(db)
+            self.assertEqual(MemoryStore(db).memory_inventory(), {"episode": 1})
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            for day in (1, 2, 3):
+                group = store.search(
+                    ollama,
+                    "Northwind",
+                    date_filter=DateFilter(
+                        "spoken", date(2026, 12, day), ZoneInfo("UTC")
+                    ),
+                )
+                self.assertEqual(
+                    [(match.memory.id, match.memory.text) for match in group],
+                    [(1, summary)],
+                )
+            earlier = store.previous_version(store.recent_episodes()[0])
+            self.assertEqual(
+                earlier,
+                {"memory_id": 1, "text": old_text, "superseded_at": "2026-12-03"},
+            )
+            new_memory = store.remember(ollama, "user", "2026-12-04", "A new memory.")
+            self.assertGreater(new_memory.id, 2)
+            with closing(sqlite3.connect(db)) as connection:
+                self.assertIsNone(
+                    connection.execute("SELECT 1 FROM memory_vectors").fetchone()
+                )
+                columns = {
+                    row[1]
+                    for row in connection.execute(
+                        "PRAGMA table_info(episode_revisions)"
+                    )
+                }
+            self.assertNotIn("excerpt", columns)
 
     def test_changed_snapshot_cannot_be_merged_by_a_stale_review(self) -> None:
         with (

@@ -243,12 +243,12 @@ class EpisodeTest(unittest.TestCase):
             with closing(sqlite3.connect(db)) as connection:
                 revisions = connection.execute(
                     """
-                    SELECT excerpt, previous_text FROM episode_revisions
+                    SELECT source_turn, previous_text FROM episode_revisions
                     WHERE memory_id = ? ORDER BY source_turn
                     """,
                     (existing.id,),
                 ).fetchall()
-            self.assertEqual(revisions, [(text, None), (update, text)])
+            self.assertEqual(revisions, [(batch[0].id, text)])
 
     def test_first_turn_can_be_saved_as_searchable_preference(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

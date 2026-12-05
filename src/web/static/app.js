@@ -211,9 +211,9 @@ function eventSummary(event) {
     case "memory.disabled": return "Memory disabled";
     case "episode.started": return `Reviewing turns ${event.batch_turn_ids.join(", ")}`;
     case "episode.finished": return `Turn #${event.source_turn ?? "?"} · ${event.reason === "one_off_request" ? "One-off request" : event.action} · ${duration(event.elapsed_ms)}`;
-    case "episode.consolidated": return event.archived_id == null
+    case "episode.consolidated": return event.absorbed_id == null
       ? `Memory #${event.anchor_id} · ${event.reviews.length} compared`
-      : `Memory #${event.archived_id} merged into #${event.retained_id}`;
+      : `Memory #${event.absorbed_id} merged into #${event.retained_id}`;
     case "episode.proposal": return event.action;
     case "episode.postponed": return event.error_type;
     case "turn.finished": return `${duration(event.elapsed_ms)} total · ${event.eligible_for_next_context ? "in next context" : "excluded from next context"}${event.output_limit_reached ? " · output limit reached" : ""}`;
@@ -319,7 +319,7 @@ function renderTurn(events) {
   const backgroundStatus = job?.event === "episode.started" ? "Reviewing turns"
     : job?.event === "episode.postponed" ? "Postponed"
     : job?.reason === "one_off_request" ? "Skipped · one-off request"
-    : job?.event === "episode.consolidated" ? (job.archived_id == null ? "Episodes reviewed" : "Episodes merged")
+    : job?.event === "episode.consolidated" ? (job.absorbed_id == null ? "Episodes reviewed" : "Episodes merged")
     : job?.event === "episode.finished" ? job.action.replaceAll("_", " ") : "Idle";
   const backgroundValue = byId("status-background");
   backgroundValue.textContent = backgroundStatus;
@@ -350,9 +350,8 @@ function renderMemory() {
     const item = make("article", "memory-record");
     const heading = make("div", "memory-head");
     const time = new Date(record.spoken_at);
-    const label = record.merged_into != null ? `Merged into #${record.merged_into}` : (showKind ? record.kind : "");
     heading.append(
-      make("span", "memory-title", label ? `#${record.id} · ${label}` : `#${record.id}`),
+      make("span", "memory-title", showKind ? `#${record.id} · ${record.kind}` : `#${record.id}`),
       make("span", "memory-meta", Number.isNaN(time.getTime()) ? record.spoken_at : time.toLocaleString()),
     );
     item.append(heading, make("p", "memory-text", record.text));
@@ -457,7 +456,7 @@ async function poll() {
       renderSelection();
       if (view === "memory" && state.events.some((event) =>
         ["episode.finished", "turn.finished"].includes(event.event)
-        || (event.event === "episode.consolidated" && event.archived_id != null))) {
+        || (event.event === "episode.consolidated" && event.absorbed_id != null))) {
         refreshMemory().catch(() => {});
       }
     } else {

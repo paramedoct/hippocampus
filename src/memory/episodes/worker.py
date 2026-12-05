@@ -126,7 +126,7 @@ class MemoryWorker:
             retained_id=min(anchor.id, merged_peer)
             if merged_peer is not None
             else None,
-            archived_id=max(anchor.id, merged_peer)
+            absorbed_id=max(anchor.id, merged_peer)
             if merged_peer is not None
             else None,
         )
