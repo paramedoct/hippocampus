@@ -46,8 +46,11 @@ class WebHandler(BaseHTTPRequestHandler):
         address, _, port = host.rpartition(":")
         origin = self.headers.get("Origin")
         try:
-            if address == "localhost" and self.server.bind_host.is_loopback:
-                valid_host = True
+            if address == "localhost":
+                valid_host = (
+                    self.server.bind_host.is_loopback
+                    or self.server.bind_host.is_unspecified
+                )
             else:
                 target = IPv4Address(address)
                 valid_host = (

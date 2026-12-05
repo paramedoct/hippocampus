@@ -1,6 +1,6 @@
 from pathlib import Path
 
-WEB_HOST = "127.0.0.1"
+WEB_HOST = "0.0.0.0"
 WEB_PORT = 8765
 MEMORY_DB = Path("/var/lib/hippocampus/memory.sqlite3")
 
