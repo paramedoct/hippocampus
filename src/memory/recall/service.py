@@ -88,10 +88,15 @@ def respond_with_memory(
     date_filter = None
     valid_temporal = version is None
     spoken_date = SPOKEN_DATE.search(current) is not None
-    if when is None and (basis is not None or spoken_date):
-        requested_day = explicit_date(current, today)
-        if requested_day is not None:
-            when = requested_day.isoformat()
+    requested_day = explicit_date(current, today)
+    if requested_day is None and not DATE_PATTERN.search(current):
+        when = basis = None
+    elif (
+        when is None
+        and requested_day is not None
+        and (basis is not None or spoken_date)
+    ):
+        when = requested_day.isoformat()
     if basis is None and when is not None and spoken_date:
         basis = "spoken"
     if when is not None or basis is not None:
@@ -99,7 +104,11 @@ def respond_with_memory(
             DATE_PATTERN.fullmatch(when.strip()) if isinstance(when, str) else None
         )
         day = date_from_match(matched_date, today) if matched_date else None
-        if day is not None and basis in (None, "event", "spoken"):
+        if (
+            day is not None
+            and day == requested_day
+            and basis in (None, "event", "spoken")
+        ):
             date_filter = DateFilter(
                 "spoken" if basis == "spoken" else "event", day, store.zone
             )

@@ -133,7 +133,11 @@ class WebSessionTest(unittest.TestCase):
         lookup = {
             "function": {
                 "name": "search_memories",
-                "arguments": {"query": "pottery class", "evidence": question},
+                "arguments": {
+                    "query": "pottery class",
+                    "evidence": question,
+                    "when": "today",
+                },
             }
         }
 
