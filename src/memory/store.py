@@ -5,7 +5,6 @@ import math
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
-from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +13,7 @@ from memory.temporal import (
     EventTime,
     combine_event_times,
     event_time_from_excerpt,
+    later_mention,
     memory_timezone,
 )
 from memory.types import MAX_MEMORY_BYTES, EpisodeReview, Match, Memory, SourceTurn
@@ -146,10 +146,9 @@ class MemoryStore:
                 PRIMARY KEY (memory_id, spoken_at)
             )
             """)
-        columns = {
-            row[1] for row in connection.execute("PRAGMA table_info(episode_revisions)")
-        }
-        if "excerpt" in columns:
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'episode_revisions'"
+        ).fetchone():
             connection.execute("""
                 INSERT OR IGNORE INTO episode_mentions (memory_id, spoken_at)
                 SELECT revision.memory_id, turn.spoken_at
@@ -158,31 +157,12 @@ class MemoryStore:
                 WHERE turn.spoken_at IS NOT NULL
                 """)
             connection.execute("DROP TRIGGER IF EXISTS delete_episode_revisions")
-            connection.execute(
-                "ALTER TABLE episode_revisions RENAME TO old_episode_revisions"
-            )
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS episode_revisions (
-                memory_id INTEGER NOT NULL,
-                source_turn INTEGER NOT NULL,
-                previous_text TEXT NOT NULL,
-                previous_timing TEXT,
-                PRIMARY KEY (memory_id, source_turn)
-            )
-            """)
-        if "excerpt" in columns:
-            timing = "previous_timing" if "previous_timing" in columns else "NULL"
-            connection.execute(f"""
-                INSERT INTO episode_revisions (memory_id, source_turn, previous_text, previous_timing)
-                SELECT memory_id, source_turn, previous_text, {timing}
-                FROM old_episode_revisions WHERE previous_text IS NOT NULL
-                """)
-            connection.execute("DROP TABLE old_episode_revisions")
+            connection.execute("DROP TRIGGER IF EXISTS delete_episode_metadata")
+            connection.execute("DROP TABLE episode_revisions")
         connection.execute("""
             CREATE TRIGGER IF NOT EXISTS delete_episode_metadata
             AFTER DELETE ON memories
             BEGIN
-                DELETE FROM episode_revisions WHERE memory_id = OLD.id;
                 DELETE FROM episode_mentions WHERE memory_id = OLD.id;
                 DELETE FROM memory_vectors WHERE memory_id = OLD.id;
                 DELETE FROM episode_pair_reviews WHERE first_id = OLD.id OR second_id = OLD.id;
@@ -325,6 +305,7 @@ class MemoryStore:
         previous: Memory | None,
         *,
         summary: str | None = None,
+        schedule: EventTime | None = None,
     ) -> bool:
         text = summary if previous else excerpt
         encoded = None
@@ -334,7 +315,7 @@ class MemoryStore:
             if not text or not text.strip() or len(text.encode()) > MAX_MEMORY_BYTES:
                 raise ValueError("Invalid episode text")
             encoded = self._encode_document(ollama, text)
-            timing = event_time_from_excerpt(
+            timing = schedule or event_time_from_excerpt(
                 excerpt, source.spoken_at, self.zone, prior_timing
             )
         with closing(sqlite3.connect(self.database)) as connection, connection:
@@ -386,20 +367,6 @@ class MemoryStore:
                     VALUES (?, ?)
                     """,
                     (previous.id, previous.spoken_at),
-                )
-                connection.execute(
-                    """
-                    INSERT INTO episode_revisions (
-                        memory_id, source_turn, previous_text, previous_timing
-                    )
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        previous.id,
-                        source.id,
-                        previous.text,
-                        json.dumps(asdict(prior_timing)),
-                    ),
                 )
             else:
                 connection.execute(
@@ -453,7 +420,11 @@ class MemoryStore:
         combined = None
         if merge is not None and summary is not None:
             first, second = sorted((anchor, merge.peer), key=lambda memory: memory.id)
-            timing = combine_event_times(first.schedule, second.schedule)
+            timing = (
+                merge.schedule
+                if merge.relationship == "correction"
+                else combine_event_times(first.schedule, second.schedule)
+            )
             if (
                 timing is None
                 or not summary.strip()
@@ -465,7 +436,10 @@ class MemoryStore:
                 if first.text == summary
                 else self._encode_document(ollama, summary)
             )
-            combined = first, second, timing, embedding
+            spoken_at = (
+                later_mention(first.spoken_at, second.spoken_at) or first.spoken_at
+            )
+            combined = first, second, timing, embedding, spoken_at
 
         snapshots = [anchor, *(review.peer for review in reviews)]
         placeholders = ", ".join("?" for _ in snapshots)
@@ -511,33 +485,53 @@ class MemoryStore:
                 connection.rollback()
                 return False
             if combined is not None:
-                first, second, timing, embedding = combined
+                first, second, timing, embedding, spoken_at = combined
+                if spoken_at != first.spoken_at:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO episode_mentions (memory_id, spoken_at) VALUES (?, ?)",
+                        (first.id, first.spoken_at),
+                    )
+                self._absorb_episode(connection, first.id, second.id)
                 connection.execute(
-                    "UPDATE memories SET consolidation_pending = 1 WHERE id = ?",
-                    (first.id,),
+                    """
+                    UPDATE memories SET consolidation_pending = 1, text = ?, spoken_at = ?,
+                        event_date = ?, event_time = ?, event_timezone = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        summary,
+                        spoken_at,
+                        timing.event_date,
+                        timing.event_time,
+                        timing.event_timezone,
+                        first.id,
+                    ),
                 )
+                connection.execute(
+                    "DELETE FROM episode_mentions WHERE memory_id = ? AND spoken_at = ?",
+                    (first.id, spoken_at),
+                )
+                if (
+                    summary != first.text
+                    or spoken_at != first.spoken_at
+                    or timing != first.schedule
+                ):
+                    self._invalidate_episode_reviews(connection, first.id)
                 if embedding is not None:
                     connection.execute(
                         """
-                        UPDATE memories SET text = ?, embedding_model = ?, embedding = ?,
-                            event_date = ?, event_time = ?, event_timezone = ?
+                        UPDATE memories SET embedding_model = ?, embedding = ?
                         WHERE id = ?
                         """,
                         (
-                            summary,
                             ollama.embedding_model,
                             json.dumps(embedding),
-                            timing.event_date,
-                            timing.event_time,
-                            timing.event_timezone,
                             first.id,
                         ),
                     )
-                    self._invalidate_episode_reviews(connection, first.id)
                     connection.execute(
                         "DELETE FROM memory_vectors WHERE memory_id = ?", (first.id,)
                     )
-                self._absorb_episode(connection, first.id, second.id)
         return True
 
     @staticmethod
@@ -553,39 +547,7 @@ class MemoryStore:
             """,
             (retained_id, removed_id, retained_id, removed_id),
         )
-        connection.execute(
-            """
-            INSERT OR IGNORE INTO episode_revisions (
-                memory_id, source_turn, previous_text, previous_timing
-            )
-            SELECT ?, source_turn, previous_text, previous_timing
-            FROM episode_revisions WHERE memory_id = ?
-            """,
-            (retained_id, removed_id),
-        )
         connection.execute("DELETE FROM memories WHERE id = ?", (removed_id,))
-
-    def previous_version(self, memory: Memory) -> dict[str, object] | None:
-        with closing(sqlite3.connect(self.database)) as connection:
-            row = connection.execute(
-                """
-                SELECT revision.previous_text, revision.previous_timing, turn.spoken_at
-                FROM episode_revisions AS revision
-                JOIN memories AS current ON current.id = revision.memory_id
-                LEFT JOIN conversation_turns AS turn ON turn.id = revision.source_turn
-                WHERE current.id = ? AND current.spoken_at = ? AND current.text = ?
-                ORDER BY revision.source_turn DESC LIMIT 1
-                """,
-                (memory.id, memory.spoken_at, memory.text),
-            ).fetchone()
-        if row is None:
-            return None
-        return {
-            "memory_id": memory.id,
-            "text": row[0],
-            "superseded_at": row[2],
-            **(json.loads(row[1]) if row[1] else {}),
-        }
 
     @staticmethod
     def _encode_document(ollama: Ollama, text: str) -> tuple[float, ...]:

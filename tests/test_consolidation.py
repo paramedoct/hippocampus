@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date
 from pathlib import Path
 from threading import Event
+from typing import Literal
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -104,21 +105,16 @@ class ConsolidationTest(unittest.TestCase):
             )
             current = group[0].memory
             self.assertEqual(current.event_date, "2026-12-05")
-            self.assertIsNone(store.previous_version(current))
             self.assertEqual(store.memory_inventory(), {"episode": 4, "manual": 1})
             self.assertEqual(
                 {record["id"] for record in store.memory_records()},
                 {1, 2, 3, 5, manual.id},
             )
             with closing(sqlite3.connect(db)) as connection:
-                revisions = connection.execute(
-                    "SELECT source_turn FROM episode_revisions"
-                ).fetchall()
                 mentions = connection.execute(
                     "SELECT memory_id, spoken_at FROM episode_mentions"
                 ).fetchall()
-            self.assertEqual(revisions, [])
-            self.assertEqual(mentions, [(1, "2026-12-04T12:00:00+00:00")])
+            self.assertEqual(mentions, [(1, "2026-12-01T12:00:00+00:00")])
 
     def test_known_schedule_conflicts_block_pair_review(self) -> None:
         first = Memory(1, "user", "2026-12-01", "Interviews at Northwind", "2026-12-05")
@@ -132,6 +128,62 @@ class ConsolidationTest(unittest.TestCase):
                 EpisodeReview(second, "conflicting"),
             )
         chat.assert_not_called()
+
+    def test_explicit_reschedule_replaces_conflicting_date_in_one_episode(self) -> None:
+        original = "은하연구소 최종 면접은 2026-12-05에 서울 본사에서 봐."
+        correction = "은하연구소 최종 면접이 2026-12-05에서 2026-12-12로 변경됐어."
+        summary = "은하연구소 최종 면접은 2026-12-12에 서울 본사에서 본다."
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict("os.environ", {"HIPPOCAMPUS_TIMEZONE": "UTC"}),
+            patch.object(Ollama, "embed", return_value=(1.0,)),
+            patch.object(
+                Ollama,
+                "chat",
+                side_effect=[
+                    Reply(json.dumps({"summary": summary}), None),
+                    Reply('{"same_identity": true, "preserves_facts": true}', None),
+                ],
+            ),
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            for index, text in enumerate((original, correction), start=1):
+                turn = SourceTurn(index, text, f"2026-12-0{index}T12:00:00+00:00")
+                self.assertTrue(
+                    store.finish_episode_batch(
+                        ollama, index - 1, index, turn, text, None
+                    )
+                )
+            later, earlier = store.recent_episodes()
+            review = review_pair(ollama, earlier, later, store.zone)
+            self.assertEqual(review.relationship, "correction")
+            self.assertTrue(store.finish_consolidation(ollama, earlier, [review]))
+            (current,) = store.recent_episodes()
+            self.assertEqual(
+                (current.id, current.text, current.spoken_at, current.event_date),
+                (earlier.id, summary, later.spoken_at, "2026-12-12"),
+            )
+            cases: tuple[tuple[Literal["spoken", "event"], int], ...] = (
+                ("spoken", 1),
+                ("spoken", 2),
+                ("event", 12),
+            )
+            for basis, day in cases:
+                matches = store.search(
+                    ollama,
+                    "은하연구소",
+                    date_filter=DateFilter(basis, date(2026, 12, day), store.zone),
+                )
+                self.assertEqual([match.memory for match in matches], [current])
+            self.assertEqual(
+                store.search(
+                    ollama,
+                    "은하연구소",
+                    date_filter=DateFilter("event", date(2026, 12, 5), store.zone),
+                ),
+                [],
+            )
 
     def test_a_summary_that_drops_a_fact_is_rejected(self) -> None:
         first = Memory(1, "user", "2026-12-01", "The Northwind interview is online.")
@@ -158,6 +210,33 @@ class ConsolidationTest(unittest.TestCase):
                 EpisodeReview(second, "uncertain"),
             )
 
+    def test_a_correction_for_another_event_cannot_replace_the_old_record(self) -> None:
+        first = Memory(
+            1,
+            "user",
+            "2026-12-01",
+            "The Northwind interview is on 2026-12-05.",
+            "2026-12-05",
+        )
+        second = Memory(
+            2,
+            "user",
+            "2026-12-02",
+            "The Northwind fair moved to 2026-12-12.",
+            "2026-12-12",
+        )
+        with patch.object(
+            Ollama,
+            "chat",
+            side_effect=[
+                Reply('{"summary": "The Northwind interview is on 2026-12-12."}', None),
+                Reply('{"same_identity": false, "preserves_facts": false}', None),
+            ],
+        ):
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            review = review_pair(ollama, first, second, ZoneInfo("UTC"))
+        self.assertEqual(review, EpisodeReview(second, "uncertain"))
+
     def test_schema_upgrade_queues_previously_saved_episodes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "memory.sqlite3"
@@ -180,7 +259,7 @@ class ConsolidationTest(unittest.TestCase):
                 Memory(1, "user", "2026-12-01", "I work at Northwind."),
             )
 
-    def test_upgrade_removes_absorbed_rows_and_preserves_dates_and_corrections(
+    def test_upgrade_removes_absorbed_rows_and_old_versions_but_preserves_dates(
         self,
     ) -> None:
         with (
@@ -247,24 +326,18 @@ class ConsolidationTest(unittest.TestCase):
                     [(match.memory.id, match.memory.text) for match in group],
                     [(1, summary)],
                 )
-            earlier = store.previous_version(store.recent_episodes()[0])
-            self.assertEqual(
-                earlier,
-                {"memory_id": 1, "text": old_text, "superseded_at": "2026-12-03"},
-            )
             new_memory = store.remember(ollama, "user", "2026-12-04", "A new memory.")
             self.assertGreater(new_memory.id, 2)
             with closing(sqlite3.connect(db)) as connection:
                 self.assertIsNone(
                     connection.execute("SELECT 1 FROM memory_vectors").fetchone()
                 )
-                columns = {
-                    row[1]
-                    for row in connection.execute(
+                self.assertEqual(
+                    connection.execute(
                         "PRAGMA table_info(episode_revisions)"
-                    )
-                }
-            self.assertNotIn("excerpt", columns)
+                    ).fetchall(),
+                    [],
+                )
 
     def test_changed_snapshot_cannot_be_merged_by_a_stale_review(self) -> None:
         with (

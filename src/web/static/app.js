@@ -277,7 +277,6 @@ function renderTurn(events) {
       : search?.status === "error" ? "Search failed"
       : search?.decision === "below_min_score" ? "Low score"
       : search?.decision === "ambiguous_scores" ? "Close scores"
-      : search?.decision === "no_previous_version" ? "No earlier version"
       : search ? "No match"
       : disabled ? "Recall off"
       : finished || rejected ? "No recall"

@@ -73,6 +73,7 @@ class MemoryWorker:
                     excerpt,
                     previous,
                     summary=proposal.summary,
+                    schedule=proposal.schedule,
                 )
                 self.wake.set()
                 if finished:

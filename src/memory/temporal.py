@@ -9,7 +9,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 DATE_PATTERN = re.compile(
-    r"(?P<iso>\b\d{4}-\d{2}-\d{2}\b)"
+    r"(?P<iso>(?<![0-9A-Za-z])\d{4}-\d{2}-\d{2}(?![0-9A-Za-z]))"
     r"|(?P<year>\d{4})년\s*(?P<month>\d{1,2})월\s*(?P<day>\d{1,2})일"
     r"|(?P<relative>오늘(?!날)|내일(?!\s*모레)|(?<!그)어제|\b(?:today|tomorrow|yesterday)\b)",
     re.IGNORECASE,
@@ -39,6 +39,21 @@ SPOKEN_DATE = re.compile(
     r"|\bdid (?:i|we) (?:mention|say|tell)\b|\b(?:i|we) mentioned\b",
     re.IGNORECASE,
 )
+WEEKDAYS = tuple(
+    zip(
+        "월화수목금토일",
+        ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+        strict=True,
+    )
+)
+
+
+def mentioned_weekdays(text: str) -> set[str]:
+    return {
+        english
+        for korean, english in WEEKDAYS
+        if f"{korean}요일" in text or re.search(rf"\b{english}\b", text, re.IGNORECASE)
+    }
 
 
 def explicit_date(text: str, anchor: date) -> date | None:
@@ -107,6 +122,23 @@ def combine_event_times(first: EventTime, second: EventTime) -> EventTime | None
     if any(left and right and left != right for left, right in values):
         return None
     return EventTime(*(left or right for left, right in values))
+
+
+def later_mention(first: str, second: str) -> str | None:
+    try:
+        left, right = (
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            for value in (first, second)
+        )
+    except ValueError:
+        return None
+    if left.tzinfo is None:
+        left = left.replace(tzinfo=timezone.utc)
+    if right.tzinfo is None:
+        right = right.replace(tzinfo=timezone.utc)
+    if left == right:
+        return None
+    return second if right > left else first
 
 
 def event_time_from_excerpt(

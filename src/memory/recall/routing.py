@@ -39,11 +39,6 @@ def memory_tools() -> list[dict[str, object]]:
                             "enum": ["event", "spoken"],
                             "description": "Defaults to event. Set spoken if the user is asking when they mentioned something.",
                         },
-                        "version": {
-                            "type": "string",
-                            "enum": ["previous"],
-                            "description": "Use previous for the value before the latest change. Omit for the current value.",
-                        },
                     },
                     "required": ["query", "evidence"],
                 },
@@ -58,7 +53,6 @@ class RecallLookup:
     evidence: str
     when: str | None = None
     date_basis: Literal["event", "spoken"] | None = None
-    version: Literal["previous"] | None = None
 
     def tool_call(self) -> ToolCall:
         return ToolCall(
@@ -94,13 +88,15 @@ def recall_messages(
     temporal_guidance = (
         f"오늘은 {today.isoformat()} ({zone.key})이야. 날짜가 지정된 기억 검색은 "
         "when을 써. 사건 날짜가 기본이고, 말한 날짜는 date_basis를 spoken으로 써. "
-        "바뀌기 전 값을 묻고 현재 대화에 답이 없으면 version을 previous로 검색해. "
+        "저장된 기억은 현재 값만 제공해. 바뀌기 전 값은 대화에서 확인하고, "
+        "대화에 값이 없으면 확인할 수 없다고 답해. "
         "검색 결과에 확정된 event_date 또는 event_time이 있으면 그 값을 사용해."
         if HANGUL.search(current)
         else f"Today is {today.isoformat()} ({zone.key}). For a dated recall, "
         "use when for the event date. For when it was mentioned, also set "
-        "date_basis=spoken. Use version=previous for the value before the latest change if "
-        "it is missing from the conversation. Use the event_date and event_time "
+        "date_basis=spoken. Saved memories contain the current value. Answer questions "
+        "about a superseded value from the conversation or say it is unavailable. "
+        "Use the event_date and event_time "
         "from the tool result when available."
     )
     messages[0]["content"] = (

@@ -37,7 +37,13 @@ class SourceTurn:
 
 
 EpisodeRelationship = Literal[
-    "duplicate", "complementary", "related", "distinct", "conflicting", "uncertain"
+    "duplicate",
+    "complementary",
+    "correction",
+    "related",
+    "distinct",
+    "conflicting",
+    "uncertain",
 ]
 
 
@@ -46,3 +52,4 @@ class EpisodeReview:
     peer: Memory
     relationship: EpisodeRelationship
     summary: str | None = None
+    schedule: EventTime | None = None

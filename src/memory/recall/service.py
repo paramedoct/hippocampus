@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import asdict
 from datetime import datetime
 from time import perf_counter
@@ -17,24 +16,9 @@ from memory.temporal import (
     DateFilter,
     date_from_match,
     explicit_date,
+    mentioned_weekdays,
 )
 from ollama_client import Message, Ollama, OllamaError, Reply, ToolCall
-
-WEEKDAYS = tuple(
-    zip(
-        "월화수목금토일",
-        ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
-        strict=True,
-    )
-)
-
-
-def mentioned_weekdays(text: str) -> set[str]:
-    return {
-        english
-        for korean, english in WEEKDAYS
-        if f"{korean}요일" in text or re.search(rf"\b{english}\b", text, re.IGNORECASE)
-    }
 
 
 def respond_with_memory(
@@ -90,13 +74,21 @@ def respond_with_memory(
     when = call.arguments.get("when")
     basis = call.arguments.get("date_basis")
     version = call.arguments.get("version")
-    # These conditions refine a valid model call. They never start a lookup.
-    if version is None and PREVIOUS_VALUE.search(current):
-        version = "previous"
+    if version == "previous" or PREVIOUS_VALUE.search(current):
+        ollama.debug("memory.skipped", reason="superseded_value_unavailable")
+        unavailable = json.dumps(
+            {
+                "past_excerpt": None,
+                "error": "Saved memories contain the current value only. Answer from the conversation if it has the earlier value.",
+            }
+        )
+        return continue_with_memory(
+            ollama, messages, call, unavailable, found=False
+        ), True
     date_filter = None
-    valid_temporal = version in (None, "previous")
+    valid_temporal = version is None
     spoken_date = SPOKEN_DATE.search(current) is not None
-    if when is None and version is None and (basis is not None or spoken_date):
+    if when is None and (basis is not None or spoken_date):
         requested_day = explicit_date(current, today)
         if requested_day is not None:
             when = requested_day.isoformat()
@@ -113,11 +105,7 @@ def respond_with_memory(
             )
         else:
             valid_temporal = False
-    weekdays = (
-        mentioned_weekdays(current)
-        if date_filter is None and version is None
-        else set()
-    )
+    weekdays = mentioned_weekdays(current) if date_filter is None else set()
     if weekdays:
         query = current
     matches = []
@@ -154,12 +142,6 @@ def respond_with_memory(
         selector if selector is not None else ScoreSelector(min_score, min_gap),
     )
     excerpt: dict[str, object] | None = asdict(memory) if memory else None
-    result_key = "past_excerpt"
-    if version == "previous":
-        result_key = "previous_version"
-        excerpt = store.previous_version(memory) if memory is not None else None
-        if memory is not None and excerpt is None:
-            decision = "no_previous_version"
     selected_id = memory.id if memory is not None and excerpt is not None else None
     ollama.debug(
         "memory.search",
@@ -177,10 +159,9 @@ def respond_with_memory(
         elapsed_ms=round((perf_counter() - started) * 1000, 1),
         date_basis=date_filter.basis if date_filter else None,
         date=date_filter.day.isoformat() if date_filter else None,
-        version=version if version == "previous" else None,
         detail={"query": query, "selected_excerpt": excerpt},
     )
-    result: dict[str, object] = {result_key: excerpt}
+    result: dict[str, object] = {"past_excerpt": excerpt}
     if date_filter is not None:
         result["date_filter"] = {
             "basis": date_filter.basis,

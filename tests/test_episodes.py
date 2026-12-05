@@ -9,6 +9,7 @@ from unittest.mock import patch
 from memory import Memory, MemoryStore, SourceTurn
 from memory.episodes.classifier import EpisodeDecision
 from memory.episodes.review import MemoryProposal, choose_episode
+from memory.temporal import EventTime
 from ollama_client import Ollama, Reply
 
 
@@ -58,7 +59,9 @@ class EpisodeTest(unittest.TestCase):
     def test_update_targets_the_selected_korean_episode(self) -> None:
         turn = SourceTurn(7, "면접이 금요일 오전으로 바뀌었어.", "2026-12-01")
         other = Memory(8, "user", "2026-11-28", "Nice weather.")
-        interview = Memory(3, "user", "2026-11-29", "은하연구소 면접이 목요일에 있어.")
+        interview = Memory(
+            3, "user", "2026-11-29", "은하연구소 면접이 목요일에 있어.", "2026-12-03"
+        )
         summary = "은하연구소 면접은 금요일 오전에 있어."
         decision = {
             "action": "update",
@@ -73,12 +76,15 @@ class EpisodeTest(unittest.TestCase):
             side_effect=[
                 Reply(json.dumps(decision), None),
                 Reply(json.dumps({"summary": summary}), None),
+                Reply('{"same_identity": true, "preserves_facts": true}', None),
                 Reply(json.dumps(decision), None),
             ],
         ):
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [other, interview]),
-                MemoryProposal(turn, turn.text, interview, summary=summary),
+                MemoryProposal(
+                    turn, turn.text, interview, summary=summary, schedule=EventTime()
+                ),
             )
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [other]), MemoryProposal()
@@ -221,6 +227,7 @@ class EpisodeTest(unittest.TestCase):
                     side_effect=[
                         Reply(json.dumps(decision), None),
                         Reply(json.dumps({"summary": decision["summary"]}), None),
+                        Reply('{"same_identity": true, "preserves_facts": true}', None),
                     ],
                 ):
                     proposal = choose_episode(self.ollama, batch, store=store)
@@ -233,6 +240,7 @@ class EpisodeTest(unittest.TestCase):
                         proposal.excerpt,
                         proposal.previous,
                         summary=proposal.summary,
+                        schedule=proposal.schedule,
                     )
                 )
             updated = store.recent_episodes()
@@ -241,14 +249,11 @@ class EpisodeTest(unittest.TestCase):
                 [(existing.id, decision["summary"])],
             )
             with closing(sqlite3.connect(db)) as connection:
-                revisions = connection.execute(
-                    """
-                    SELECT source_turn, previous_text FROM episode_revisions
-                    WHERE memory_id = ? ORDER BY source_turn
-                    """,
+                mentions = connection.execute(
+                    "SELECT spoken_at FROM episode_mentions WHERE memory_id = ?",
                     (existing.id,),
                 ).fetchall()
-            self.assertEqual(revisions, [(batch[0].id, text)])
+            self.assertEqual(mentions, [(existing.spoken_at,)])
 
     def test_first_turn_can_be_saved_as_searchable_preference(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

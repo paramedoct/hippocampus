@@ -66,9 +66,6 @@ class TemporalMemoryTest(unittest.TestCase):
             self.assertEqual(
                 (current.event_date, current.event_time), ("2026-12-06", "20:00")
             )
-            earlier = store.previous_version(current)
-            assert earlier is not None
-            self.assertEqual(earlier["event_time"], "19:20")
             cases: tuple[tuple[Literal["event", "spoken"], int, bool], ...] = (
                 ("event", 6, True),
                 ("event", 5, False),
@@ -93,13 +90,16 @@ class TemporalMemoryTest(unittest.TestCase):
             with patch.object(
                 Ollama,
                 "chat",
-                side_effect=[Reply("", None, tool_call=call), Reply("19:20", None)],
+                side_effect=[
+                    Reply("", None, tool_call=call),
+                    Reply("Unavailable.", None),
+                ],
             ) as chat:
                 respond_with_memory(ollama, store, [], question, 0.55, 0.04)
             _, tool_result = chat.call_args.kwargs["tool_result"]
             payload = json.loads(tool_result)
-            self.assertNotIn("past_excerpt", payload)
-            self.assertEqual(payload["previous_version"]["event_time"], "19:20")
+            self.assertIsNone(payload["past_excerpt"])
+            self.assertIn("current value only", payload["error"])
 
             question = "2026-12-06 수업은 몇 시야?"
             call = ToolCall(
