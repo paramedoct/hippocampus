@@ -12,7 +12,8 @@ let cursor = 0;
 let session = null;
 let selection = null;
 let follow = true;
-let view = "turn";
+let view = "chat";
+let chatScrollTop = Infinity;
 let busy = null;
 let sending = false;
 let connected = false;
@@ -31,22 +32,21 @@ function make(tag, className, text) {
 }
 
 function duration(ms) {
-  if (!Number.isFinite(ms)) return "—";
+  if (!Number.isFinite(ms)) return "-";
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
 }
 
 function showDuration(id, ms) {
-  const metric = byId(id);
-  if (!Number.isFinite(ms)) {
-    metric.textContent = "—";
-    return;
-  }
-  const [value, unit] = duration(ms).split(" ");
-  metric.replaceChildren(document.createTextNode(value), make("span", "metric-unit", ` ${unit}`));
+  byId(id).textContent = Number.isFinite(ms) ? `${Math.round(ms)} ms` : "-";
 }
 
 function updateTranscript(update, forceScroll = false) {
   const transcript = byId("transcript");
+  if (view !== "chat") {
+    update(transcript);
+    if (forceScroll) chatScrollTop = Infinity;
+    return;
+  }
   const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
   update(transcript);
   if (atBottom || forceScroll) transcript.scrollTop = transcript.scrollHeight;
@@ -189,6 +189,8 @@ function consumeConsolidation(event) {
     const comparisons = event.reviews.map((review) => `#${review.memory_id} · ${review.relationship}`);
     entry.append(make("p", "event-summary", comparisons.join(" · ")));
     addConsolidationEntry(entry);
+  } else if (["episode.started", "episode.finished", "episode.postponed"].includes(event.event)) {
+    addConsolidationEntry(card(event));
   }
 }
 
@@ -198,25 +200,6 @@ function renderResponseTime(events) {
   const total = completed?.elapsed_ms ?? (latest ? busy : null);
   showDuration("time-total", total);
   return total;
-}
-
-function renderTimingTrack(total, prefill, generate, other) {
-  const track = byId("timing-track");
-  const values = [prefill, generate, other];
-  const known = values.filter(Number.isFinite);
-  const sum = known.reduce((amount, value) => amount + value, 0);
-  const scale = Math.max(Number.isFinite(total) ? total : 0, sum);
-  const [prefillSegment, generateSegment, otherSegment] = track.children;
-  [prefillSegment, generateSegment, otherSegment].forEach((segment, index) => {
-    const value = values[index];
-    segment.style.flexBasis = Number.isFinite(value) && scale > 0
-      ? `${(value / scale) * 100}%`
-      : "0%";
-  });
-  track.setAttribute(
-    "aria-label",
-    `Response ${duration(total)}; prefill ${duration(prefill)}; generate ${duration(generate)}; other ${duration(other)}`,
-  );
 }
 
 function renderMetrics(events) {
@@ -235,13 +218,9 @@ function renderMetrics(events) {
   showDuration("time-prefill", prefill);
   showDuration("time-decode", generate);
   showDuration("time-other", other);
-  renderTimingTrack(total, prefill, generate, other);
   const cached = sum("cached_tokens");
   const tokens = sum("prompt_tokens");
-  const meter = byId("cache-meter");
-  meter.hidden = cached === null || !tokens || cached < 0 || cached > tokens;
-  meter.value = meter.hidden ? 0 : cached / tokens;
-  byId("status-cache").textContent = cached === null ? "—" : `${cached} / ${tokens ?? "?"}`;
+  byId("status-cache").textContent = cached === null ? "-" : `${cached} / ${tokens ?? "?"}`;
 }
 
 function eventSummary(event) {
@@ -318,7 +297,7 @@ function renderTurn(events) {
   const job = jobs.filter((event) => event.event !== "episode.proposal").at(-1);
 
   const recallStatus = byId("status-recall");
-  recallStatus.textContent = "—";
+  recallStatus.textContent = "-";
   recallStatus.dataset.state = "";
   const toolValue = byId("status-tool");
   toolValue.hidden = !tool;
@@ -377,7 +356,7 @@ function renderTurn(events) {
   backgroundValue.textContent = backgroundStatus;
   backgroundValue.dataset.state = job?.event === "episode.started" ? "busy" : "";
 
-  if (events.length || jobs.length) {
+  if (events.length) {
     const log = make("div", "event-log");
     log.append(...events.map((event, index) => {
       const entry = card(event);
@@ -385,7 +364,7 @@ function renderTurn(events) {
         entry.append(rawDetail("Details", `event-${selection}-${index}`, event.context));
       }
       return entry;
-    }), ...jobs.slice(-6).reverse().map(card));
+    }));
     nodes.push(expandable("Event log", `trace-${selection}`, log));
   }
   replacePanel(byId("turn-details"), nodes);
@@ -397,34 +376,38 @@ function renderMemory() {
   const records = memory.records.filter((item) => fits(item.text, item.kind, item.speaker, item.id, item.event_date, item.event_time));
   const searchable = records.filter((item) => item.kind === "manual" || item.kind === "episode");
   const archived = records.filter((item) => item.kind !== "manual" && item.kind !== "episode");
-  const nodes = [];
-  function excerptCard(record, showKind) {
+  function excerptCard(record) {
     const item = make("article", "memory-record");
     const heading = make("div", "memory-head");
+    const identity = make("div", "memory-identity");
+    const tags = make("div", "memory-tags");
+    tags.append(make("h3", "memory-title", `#${record.id}`));
+    if (record.kind) tags.append(make("span", "memory-kind", record.kind));
     const time = new Date(record.spoken_at);
-    heading.append(
-      make("span", "memory-title", showKind ? `#${record.id} · ${record.kind}` : `#${record.id}`),
-      make("span", "memory-meta", Number.isNaN(time.getTime()) ? record.spoken_at : time.toLocaleString()),
-    );
-    item.append(heading, make("p", "memory-text", record.text));
-    const schedule = [record.event_date, record.event_time, record.event_timezone].filter(Boolean);
-    if (schedule.length) item.append(make("p", "memory-meta", `Event · ${schedule.join(" ")}`));
-    const remove = make("button", "memory-delete", "Delete");
+    identity.append(tags, make("span", "memory-meta", Number.isNaN(time.getTime()) ? record.spoken_at : time.toLocaleString()));
+    const remove = make("button", "pill follow memory-delete", "Delete");
     remove.type = "button";
     remove.disabled = deletingMemories.has(record.id);
     remove.setAttribute("aria-label", `Delete memory #${record.id}`);
     remove.addEventListener("click", () => deleteMemory(record.id, remove));
-    item.append(remove);
+    heading.append(identity, remove);
+    item.append(heading, make("p", "memory-text", record.text));
+    const schedule = [record.event_date, record.event_time, record.event_timezone].filter(Boolean);
+    if (schedule.length) item.append(make("p", "memory-schedule memory-meta", `Event · ${schedule.join(" ")}`));
     return item;
   }
-  nodes.push(make("h3", "section-title", `Searchable excerpts · ${searchable.length}`));
-  nodes.push(...searchable.map((record) => excerptCard(record, true)));
-  if (!searchable.length) nodes.push(make("p", "inspector-empty", search ? "No matching searchable excerpts." : "No searchable excerpts yet."));
+  const nodes = searchable.map(excerptCard);
+  if (!records.length) {
+    nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
+  }
   const panel = byId("memory-list");
   if (archived.length) {
-    const list = make("div", "event-log");
-    list.append(...archived.map((record) => excerptCard(record, false)));
-    const archive = expandable(`Archive · ${archived.length} excluded from recall`, "archived-memory", list);
+    const list = make("div", "memory-records");
+    list.append(...archived.map(excerptCard));
+    const archive = make("details", "memory-archive");
+    const summary = make("summary", "", "Archive");
+    summary.append(make("span", "memory-meta", "Excluded from recall"), make("span", "memory-count", String(archived.length)));
+    archive.append(summary, list);
     archive.open = Boolean(search) || Boolean(panel.querySelector("details")?.open);
     nodes.push(archive);
   }
@@ -437,7 +420,7 @@ async function refreshMemory() {
   const snapshot = response.ok ? await response.json() : null;
   if (request !== memoryRefresh) return;
   if (!snapshot) {
-    byId("memory-list").replaceChildren(make("p", "inspector-empty", "Unable to read stored memories."));
+    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read stored memories."));
     return;
   }
   memory = snapshot;
@@ -475,12 +458,17 @@ function renderSelection() {
     button.setAttribute("aria-pressed", String(Number(button.dataset.turn) === selection));
   }
   renderMetrics(events);
-  if (view === "turn") renderTurn(events);
+  renderTurn(events);
 }
 
 function selectTab(name, focus = false) {
+  if (view === name) return;
+  const transcript = byId("transcript");
+  if (view === "chat") {
+    const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
+    chatScrollTop = atBottom ? Infinity : transcript.scrollTop;
+  }
   view = name;
-  document.querySelector(".inspection-content").scrollTop = 0;
   for (const tab of tabs) {
     const active = tab.id === `tab-${name}`;
     tab.setAttribute("aria-selected", String(active));
@@ -488,9 +476,9 @@ function selectTab(name, focus = false) {
     byId(tab.getAttribute("aria-controls")).hidden = !active;
     if (active && focus) tab.focus();
   }
-  renderSelection();
+  if (name === "chat") transcript.scrollTop = Math.min(chatScrollTop, transcript.scrollHeight);
   if (name === "memory") refreshMemory().catch(() => {
-    byId("memory-list").replaceChildren(make("p", "inspector-empty", "Unable to read stored memories."));
+    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read stored memories."));
   });
 }
 
@@ -508,8 +496,8 @@ function renderHostMetrics(metrics) {
   const gib = (bytes) => (bytes / 2 ** 30).toFixed(1);
   const { ram_used_bytes: used, ram_total_bytes: total, cpu_temp_c: temperature } = metrics || {};
   byId("host-ram").textContent = Number.isFinite(used) && Number.isFinite(total)
-    ? `${gib(used)} / ${gib(total)} GiB` : "—";
-  byId("host-temp").textContent = Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : "—";
+    ? `${gib(used)} / ${gib(total)} GiB` : "-";
+  byId("host-temp").textContent = Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : "-";
 }
 
 async function poll() {
@@ -565,9 +553,13 @@ tabs.forEach((tab, index) => {
   tab.addEventListener("click", () => selectTab(tab.id.slice(4)));
   tab.addEventListener("keydown", (event) => {
     const offsets = { ArrowLeft: -1, ArrowRight: 1 };
-    if (!(event.key in offsets)) return;
+    let target;
+    if (event.key === "Home") target = tabs[0];
+    else if (event.key === "End") target = tabs.at(-1);
+    else if (event.key in offsets) target = tabs[(index + offsets[event.key] + tabs.length) % tabs.length];
+    else return;
     event.preventDefault();
-    selectTab(tabs[(index + offsets[event.key] + tabs.length) % tabs.length].id.slice(4), true);
+    selectTab(target.id.slice(4), true);
   });
 });
 byId("memory-filter").addEventListener("input", renderMemory);
@@ -603,7 +595,9 @@ async function submitChatAction(path, payload) {
 }
 
 byId("new-conversation").addEventListener("click", () => {
-  if (!byId("new-conversation").disabled) submitChatAction("/api/conversation/new", {});
+  if (byId("new-conversation").disabled) return;
+  selectTab("chat");
+  submitChatAction("/api/conversation/new", {});
 });
 byId("composer").addEventListener("submit", (event) => {
   event.preventDefault();

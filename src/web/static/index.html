@@ -14,19 +14,38 @@
 <body>
   <main class="workspace">
     <section class="panel conversation" aria-labelledby="chat-heading">
-      <header class="panel-heading">
-        <h2 id="chat-heading">Conversation</h2>
+      <header class="conversation-heading">
+        <h1 class="visually-hidden" id="chat-heading">Memory workspace</h1>
+        <div class="tabs" role="tablist" aria-label="Workspace views">
+          <button id="tab-chat" type="button" role="tab" aria-controls="view-chat" aria-selected="true">Conversation</button>
+          <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Memory</button>
+          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1">Consolidation</button>
+        </div>
         <button class="pill follow" id="new-conversation" type="button" disabled>New chat</button>
       </header>
-      <div id="transcript" class="transcript" role="log" aria-label="Conversation" aria-live="polite">
-        <div class="empty-chat" id="empty-chat"><h3>Start a conversation</h3></div>
+      <div id="view-chat" class="workspace-view chat-view" role="tabpanel" aria-labelledby="tab-chat" tabindex="0">
+        <div id="transcript" class="transcript" role="log" aria-label="Conversation" aria-live="polite">
+          <div class="empty-chat" id="empty-chat"><h3>Start a conversation</h3></div>
+        </div>
+        <div id="chat-error" class="chat-error" role="alert" hidden></div>
+        <form id="composer" class="composer">
+          <label class="visually-hidden" for="message">Message</label>
+          <textarea id="message" rows="2" placeholder="Write a message…" required></textarea>
+          <button class="send" type="submit" id="send" disabled>Send</button>
+        </form>
       </div>
-      <div id="chat-error" class="chat-error" role="alert" hidden></div>
-      <form id="composer" class="composer">
-        <label class="visually-hidden" for="message">Message</label>
-        <textarea id="message" rows="2" placeholder="Write a message…" required></textarea>
-        <button class="send" type="submit" id="send" disabled>Send</button>
-      </form>
+      <div id="view-memory" class="workspace-view browse-view memory-view" role="tabpanel" tabindex="0" aria-labelledby="tab-memory" hidden>
+        <label class="visually-hidden" for="memory-filter">Search memories</label>
+        <input type="search" id="memory-filter" placeholder="Search memories…" aria-controls="memory-list">
+        <p id="memory-action-status" class="empty-state" role="status" hidden></p>
+        <div id="memory-list" class="memory-list">
+          <p class="empty-state">Loading memories…</p>
+        </div>
+      </div>
+      <div id="view-consolidation" class="workspace-view browse-view" role="tabpanel" tabindex="0" aria-labelledby="tab-consolidation" hidden>
+        <p id="consolidation-empty" class="empty-state">Waiting for a background memory review.</p>
+        <div id="consolidation-log" class="event-log"></div>
+      </div>
     </section>
     <section class="panel inspector" aria-labelledby="inspect-heading">
       <header class="panel-heading">
@@ -37,71 +56,49 @@
             <span id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>Connecting</span></span>
           </div>
           <div class="runtime host-metrics">
-            <span>RAM <strong id="host-ram">—</strong></span>
-            <span>CPU <strong id="host-temp">—</strong></span>
+            <span>RAM <strong id="host-ram">-</strong></span>
+            <span>CPU <strong id="host-temp">-</strong></span>
           </div>
         </div>
         <button class="pill follow" id="follow" type="button" aria-pressed="true">Live</button>
       </header>
-      <div class="tabs" role="tablist" aria-label="Inspector views">
-        <button id="tab-turn" type="button" role="tab" aria-controls="view-turn" aria-selected="true">Overview</button>
-        <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Stored memory</button>
-        <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1">Consolidation</button>
-      </div>
       <div class="inspection-content">
-        <div id="view-turn" role="tabpanel" aria-labelledby="tab-turn">
-          <section class="metrics" role="group" aria-label="Turn timing">
-            <div class="metric-total">
-              <span>Response</span>
-              <strong id="time-total">—</strong>
-            </div>
-            <div class="timing-track" id="timing-track" role="img" aria-label="Response timing breakdown">
-              <span class="timing-segment prefill"></span>
-              <span class="timing-segment generate"></span>
-              <span class="timing-segment other"></span>
-            </div>
-            <div class="metric-breakdown">
-              <strong class="metric-part prefill" id="time-prefill" title="Prefill">—</strong>
-              <strong class="metric-part generate" id="time-decode" title="Generate">—</strong>
-              <strong class="metric-part other" id="time-other" title="Other · model load, memory, and request overhead">—</strong>
-            </div>
-          </section>
-          <section class="hud-diagnostics" aria-label="Memory and cache">
-            <div class="memory-flow" role="group" aria-label="Memory recall">
+        <section class="metrics" role="group" aria-label="Turn timing">
+          <div class="diagnostic-row metric-total">
+            <span>Response</span>
+            <strong id="time-total">-</strong>
+          </div>
+          <div class="diagnostic-row"><span>Prefill</span><strong id="time-prefill">-</strong></div>
+          <div class="diagnostic-row"><span>Generate</span><strong id="time-decode">-</strong></div>
+          <div class="diagnostic-row" title="Model load, memory, and request overhead"><span>Other</span><strong id="time-other">-</strong></div>
+        </section>
+        <section class="hud-diagnostics" aria-label="Memory and cache">
+          <div class="diagnostic-row">
+            <span>Recall</span>
+            <div class="memory-flow">
               <strong id="status-tool" hidden></strong>
               <span class="memory-arrow" aria-hidden="true">→</span>
-              <strong id="status-recall">—</strong>
+              <strong id="status-recall">-</strong>
             </div>
-            <div class="hud-cache">
-              <label for="cache-meter">Tokens cached</label>
-              <strong id="status-cache">—</strong>
-              <meter id="cache-meter" min="0" max="1" value="0" hidden></meter>
-            </div>
-            <div class="hud-background">
-              <span>Background memory</span><strong id="status-background">Idle</strong>
-            </div>
-          </section>
-          <details class="recall-tuning">
-            <summary>Recall settings</summary>
-            <form id="recall-tuning">
-              <label>Minimum score <input name="min_score" type="number" min="-1" max="1" step="any" required></label>
-              <label>Minimum gap <input name="min_gap" type="number" min="0" max="2" step="any" required></label>
-              <button class="pill follow" type="submit" disabled>Save settings</button>
-              <p id="tuning-status" role="status"></p>
-            </form>
-          </details>
-          <div id="turn-details"></div>
-        </div>
-        <div id="view-consolidation" role="tabpanel" aria-labelledby="tab-consolidation" hidden>
-          <p id="consolidation-empty" class="inspector-empty">Waiting for a background memory review.</p>
-          <div id="consolidation-log" class="event-log"></div>
-        </div>
-        <div id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
-          <label class="visually-hidden" for="memory-filter">Filter memories</label>
-          <input type="search" id="memory-filter" placeholder="Filter stored memories">
-          <p id="memory-action-status" class="inspector-empty" role="status" hidden></p>
-          <div id="memory-list"></div>
-        </div>
+          </div>
+          <div class="diagnostic-row">
+            <span>Tokens cached</span>
+            <strong id="status-cache">-</strong>
+          </div>
+          <div class="diagnostic-row">
+            <span>Background memory</span><strong id="status-background">Idle</strong>
+          </div>
+        </section>
+        <details class="recall-tuning">
+          <summary>Recall settings</summary>
+          <form id="recall-tuning">
+            <label>Minimum score <input name="min_score" type="number" min="-1" max="1" step="any" required></label>
+            <label>Minimum gap <input name="min_gap" type="number" min="0" max="2" step="any" required></label>
+            <button class="pill follow" type="submit" disabled>Save settings</button>
+            <p id="tuning-status" role="status"></p>
+          </form>
+        </details>
+        <div id="turn-details"></div>
       </div>
     </section>
   </main>
