@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 from time import monotonic
 
+from config import MIN_GAP, MIN_SCORE
 from conversation.session import (
     ConversationAction,
     ConversationRunner,
@@ -43,7 +44,7 @@ class WebSession:
         database: Path,
         ollama: Ollama,
         *,
-        settings: tuple[float, float] = (0.55, 0.04),
+        settings: tuple[float, float] = (MIN_SCORE, MIN_GAP),
         run: ConversationRunner = run_conversation,
     ) -> None:
         self.store = MemoryStore(database)

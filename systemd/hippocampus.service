@@ -6,7 +6,7 @@ After=ollama.service
 [Service]
 DynamicUser=yes
 StateDirectory=hippocampus
-ExecStart=/usr/local/lib/hippocampus/venv/bin/python -B -m commands --db /var/lib/hippocampus/memory.sqlite3
+ExecStart=/usr/local/lib/hippocampus/venv/bin/python -B -m web
 Restart=on-failure
 
 [Install]

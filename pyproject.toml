@@ -17,7 +17,7 @@ hippocampus = "commands:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-py-modules = ["commands", "events", "ollama_client"]
+py-modules = ["commands", "config", "events", "ollama_client"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

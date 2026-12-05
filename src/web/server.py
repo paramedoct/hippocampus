@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -170,13 +169,20 @@ class WebHandler(BaseHTTPRequestHandler):
             self._json(409, {"error": "The chat is busy or has stopped."})
 
 
-def serve(args: argparse.Namespace, ollama: Ollama) -> None:
-    if not 0 <= args.port <= 65535:
+def serve(
+    host: str,
+    port: int,
+    database: Path,
+    ollama: Ollama,
+    *,
+    settings: tuple[float, float],
+) -> None:
+    if not 0 <= port <= 65535:
         raise ValueError("Use a port from 0 to 65535")
-    host = IPv4Address(args.host)
-    session = WebSession(args.db, ollama, settings=(args.min_score, args.min_gap))
-    with WebServer(host, args.port, session) as server:
-        address = "<pi-ip>" if host.is_unspecified else str(host)
+    bind_address = IPv4Address(host)
+    session = WebSession(database, ollama, settings=settings)
+    with WebServer(bind_address, port, session) as server:
+        address = "<pi-ip>" if bind_address.is_unspecified else str(bind_address)
         print(
             f"Hippocampus inspector: http://{address}:{server.server_port}", flush=True
         )

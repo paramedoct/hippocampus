@@ -11,6 +11,7 @@ override app_dir := /usr/local/lib/hippocampus
 venv_dir := $(app_dir)/venv
 service := hippocampus.service
 unit_path := /etc/systemd/system/$(service)
+command_path := /usr/local/bin/hippocampus
 admin := $(if $(strip $(DESTDIR)),,$(if $(filter 0,$(shell id -u)),,sudo --))
 
 .PHONY: all clean
@@ -26,6 +27,11 @@ all:
 	$(admin) python3 -m venv "$$DESTDIR$(venv_dir)"
 	$(admin) "$$DESTDIR$(venv_dir)/bin/python" -m pip install \
 		--disable-pip-version-check --force-reinstall "$$build_dir"
+	printf '%s\n' \
+		'#!/bin/sh' \
+		'exec "$(venv_dir)/bin/python" -B -m commands "$$@"' \
+		> "$$build_dir/hippocampus"
+	$(admin) install -D -m 0755 -- "$$build_dir/hippocampus" "$$DESTDIR$(command_path)"
 	$(admin) install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(service)" "$$DESTDIR$(unit_path)"
 	if [ -z "$$DESTDIR" ]; then
 		$(admin) systemctl daemon-reload
@@ -42,7 +48,7 @@ clean:
 	if [ -z "$$DESTDIR" ] && [ -e "$(unit_path)" ]; then
 		$(admin) systemctl disable --now $(service)
 	fi
-	$(admin) rm -f -- "$$DESTDIR$(unit_path)"
+	$(admin) rm -f -- "$$DESTDIR$(unit_path)" "$$DESTDIR$(command_path)"
 	$(admin) rm -rf -- "$$DESTDIR$(app_dir)"
 	if [ -z "$$DESTDIR" ]; then
 		$(admin) systemctl daemon-reload
