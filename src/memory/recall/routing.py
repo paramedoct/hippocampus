@@ -76,14 +76,16 @@ def recall_messages(
         "현재 대화에 답이 없으면 첫 응답으로 search_memories 도구를 호출해. "
         "예를 들어 '내가 정한 만남 장소가 어디야?'에는 만남 장소를 검색해. "
         "답을 추측하거나 되묻기 전에 도구를 사용해. "
-        "일반 지식 질문이나 현재 대화에 답이 있는 질문은 바로 답해."
+        "개인 기억과 상관없는 일반 지식 질문에는 도구 없이 바로 답해. "
+        "현재 대화에 답이 있으면 바로 답해."
         if HANGUL.search(current)
         else "If the user asks about something they decided, chose, or experienced "
         "and the answer is missing from this conversation, call search_memories "
         "as your first response. For example, for 'Where did I decide to meet?', "
         "search for the meeting location. Use the tool before guessing or asking "
-        "the user to repeat the information. Answer directly when general knowledge "
-        "or the current conversation is sufficient."
+        "the user to repeat the information. Answer general knowledge questions "
+        "directly without a tool call. Answer directly when the "
+        "current conversation is sufficient."
     )
     temporal_guidance = (
         f"오늘은 {today.isoformat()} ({zone.key})이야. 날짜가 지정된 기억 검색은 "

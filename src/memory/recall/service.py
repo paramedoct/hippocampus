@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime
 from time import perf_counter
 
-from conversation.context import MAX_MESSAGE_BYTES
+from conversation.context import HANGUL, MAX_MESSAGE_BYTES
 from memory import MemoryStore
 from memory.recall.routing import RecallRouter, recall_messages, route_with_tools
 from memory.recall.selection import RecallSelector, ScoreSelector, choose_memory
@@ -191,8 +191,19 @@ def continue_with_memory(
     ollama: Ollama, messages: list[Message], call: ToolCall, result: str, *, found: bool
 ) -> Reply:
     ollama.debug("tool.followup", tool=call.name, memory_included=found)
+    guidance = (
+        "기억 검색은 내부 단계야. 일반 지식 질문에는 검색 여부나 결과를 언급하지 말고 "
+        "질문에 대한 설명부터 바로 시작해. 사용자가 자신의 경험이나 선택을 묻고 "
+        "답에 필요한 정보가 없을 때만 어떤 정보를 확인할 수 없는지 짧게 말해."
+        if HANGUL.search(messages[-1]["content"])
+        else "Memory search is internal. For general knowledge, start with the "
+        "answer and omit any mention of the search or its result. Mention missing "
+        "information only if the user asks about their own experience or decision "
+        "and you need that information to answer."
+    )
+    system = messages[0]["content"]
     return ollama.chat(
-        messages,
+        [{"role": "system", "content": f"{system}\n\n{guidance}"}, *messages[1:]],
         temperature=0,
         tool_result=(call, result),
     )
