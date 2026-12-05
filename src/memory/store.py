@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -11,10 +12,11 @@ from pathlib import Path
 from memory.temporal import (
     DateFilter,
     EventTime,
+    combine_event_times,
     event_time_from_excerpt,
     memory_timezone,
 )
-from memory.types import MAX_MEMORY_BYTES, Match, Memory, SourceTurn
+from memory.types import MAX_MEMORY_BYTES, EpisodeReview, Match, Memory, SourceTurn
 from ollama_client import Message, Ollama
 
 
@@ -71,6 +73,26 @@ class MemoryStore:
             for column in ("event_date", "event_time", "event_timezone"):
                 if column not in memory_columns:
                     connection.execute(f"ALTER TABLE memories ADD COLUMN {column} TEXT")
+            if "merged_into" not in memory_columns:
+                connection.execute(
+                    "ALTER TABLE memories ADD COLUMN merged_into INTEGER REFERENCES memories(id)"
+                )
+            if "consolidation_pending" not in memory_columns:
+                connection.execute(
+                    "ALTER TABLE memories ADD COLUMN consolidation_pending INTEGER NOT NULL DEFAULT 1"
+                )
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS merged_memory_sources
+                ON memories (merged_into) WHERE merged_into IS NOT NULL
+                """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS episode_pair_reviews (
+                    first_id INTEGER NOT NULL REFERENCES memories(id),
+                    second_id INTEGER NOT NULL REFERENCES memories(id),
+                    relationship TEXT NOT NULL,
+                    PRIMARY KEY (first_id, second_id)
+                )
+                """)
             if "spoken_at" not in {
                 row[1]
                 for row in connection.execute("PRAGMA table_info(conversation_turns)")
@@ -130,7 +152,10 @@ class MemoryStore:
             return {
                 kind: count
                 for kind, count in connection.execute(
-                    "SELECT kind, COUNT(*) FROM memories GROUP BY kind"
+                    """
+                    SELECT CASE WHEN merged_into IS NULL THEN kind ELSE 'merged_episode' END
+                           AS record_kind, COUNT(*) FROM memories GROUP BY record_kind
+                    """
                 )
             }
 
@@ -146,6 +171,7 @@ class MemoryStore:
                     "event_date": event_date,
                     "event_time": event_time,
                     "event_timezone": event_timezone,
+                    "merged_into": merged_into,
                 }
                 for (
                     memory_id,
@@ -156,9 +182,12 @@ class MemoryStore:
                     event_date,
                     event_time,
                     event_timezone,
+                    merged_into,
                 ) in connection.execute("""
-                    SELECT id, kind, speaker, spoken_at, text,
-                           event_date, event_time, event_timezone FROM memories
+                    SELECT id,
+                           CASE WHEN merged_into IS NULL THEN kind ELSE 'merged_episode' END,
+                           speaker, spoken_at, text,
+                           event_date, event_time, event_timezone, merged_into FROM memories
                     ORDER BY spoken_at DESC, id DESC
                 """)
             ]
@@ -233,7 +262,8 @@ class MemoryStore:
                 for row in connection.execute("""
                 SELECT id, speaker, spoken_at, text,
                        event_date, event_time, event_timezone FROM memories
-                WHERE kind = 'episode' ORDER BY spoken_at DESC, id DESC LIMIT 5
+                WHERE kind = 'episode' AND merged_into IS NULL
+                ORDER BY spoken_at DESC, id DESC LIMIT 5
                 """)
             ]
 
@@ -277,8 +307,11 @@ class MemoryStore:
                 updated = connection.execute(
                     """
                     UPDATE memories SET spoken_at = ?, text = ?, embedding_model = ?,
-                        embedding = ?, event_date = ?, event_time = ?, event_timezone = ?
+                        embedding = ?, event_date = ?, event_time = ?, event_timezone = ?,
+                        consolidation_pending = 1
                     WHERE id = ? AND kind = 'episode' AND text = ? AND spoken_at = ?
+                      AND merged_into IS NULL
+                      AND event_date IS ? AND event_time IS ? AND event_timezone IS ?
                     """,
                     (
                         source.spoken_at,
@@ -291,12 +324,16 @@ class MemoryStore:
                         previous.id,
                         previous.text,
                         previous.spoken_at,
+                        previous.event_date,
+                        previous.event_time,
+                        previous.event_timezone,
                     ),
                 )
                 if updated.rowcount == 0:
                     connection.rollback()
                     return False
                 memory_id = previous.id
+                self._invalidate_episode_reviews(connection, memory_id)
                 connection.execute(
                     "DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,)
                 )
@@ -337,15 +374,141 @@ class MemoryStore:
             )
         return True
 
+    def pending_consolidation(self) -> Memory | None:
+        with closing(sqlite3.connect(self.database)) as connection:
+            row = connection.execute("""
+                SELECT id, speaker, spoken_at, text, event_date, event_time, event_timezone
+                FROM memories
+                WHERE kind = 'episode' AND merged_into IS NULL AND consolidation_pending = 1
+                ORDER BY id LIMIT 1
+                """).fetchone()
+        return Memory(*row) if row else None
+
+    @staticmethod
+    def _invalidate_episode_reviews(
+        connection: sqlite3.Connection, memory_id: int
+    ) -> None:
+        connection.execute(
+            """
+            DELETE FROM episode_pair_reviews
+            WHERE (first_id = ? OR second_id = ?)
+              AND relationship NOT IN ('duplicate', 'complementary')
+            """,
+            (memory_id, memory_id),
+        )
+
+    def finish_consolidation(
+        self, ollama: Ollama, anchor: Memory, reviews: Sequence[EpisodeReview]
+    ) -> bool:
+        merge = reviews[-1] if reviews else None
+        summary = merge.summary if merge else None
+        combined = None
+        if merge is not None and summary is not None:
+            first, second = sorted((anchor, merge.peer), key=lambda memory: memory.id)
+            timing = combine_event_times(first.schedule, second.schedule)
+            if (
+                timing is None
+                or not summary.strip()
+                or len(summary.encode()) > MAX_MEMORY_BYTES
+            ):
+                raise ValueError("Invalid episode consolidation")
+            embedding = (
+                None
+                if first.text == summary
+                else self._encode_document(ollama, summary)
+            )
+            combined = first, second, timing, embedding
+
+        snapshots = [anchor, *(review.peer for review in reviews)]
+        placeholders = ", ".join("?" for _ in snapshots)
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = {
+                row[0]: Memory(*row)
+                for row in connection.execute(
+                    f"""
+                    SELECT id, speaker, spoken_at, text, event_date, event_time, event_timezone
+                    FROM memories
+                    WHERE kind = 'episode' AND merged_into IS NULL AND id IN ({placeholders})
+                    """,
+                    [memory.id for memory in snapshots],
+                )
+            }
+            if any(current.get(memory.id) != memory for memory in snapshots):
+                return False
+            claimed = connection.execute(
+                """
+                UPDATE memories SET consolidation_pending = 0
+                WHERE id = ? AND consolidation_pending = 1
+                """,
+                (anchor.id,),
+            )
+            if claimed.rowcount == 0:
+                return False
+            recorded = connection.executemany(
+                """
+                INSERT OR IGNORE INTO episode_pair_reviews (first_id, second_id, relationship)
+                VALUES (?, ?, ?)
+                """,
+                [
+                    (
+                        min(anchor.id, review.peer.id),
+                        max(anchor.id, review.peer.id),
+                        review.relationship,
+                    )
+                    for review in reviews
+                ],
+            )
+            if recorded.rowcount != len(reviews):
+                connection.rollback()
+                return False
+            if combined is not None:
+                first, second, timing, embedding = combined
+                connection.execute(
+                    "UPDATE memories SET consolidation_pending = 1 WHERE id = ?",
+                    (first.id,),
+                )
+                if embedding is not None:
+                    connection.execute(
+                        """
+                        UPDATE memories SET text = ?, embedding_model = ?, embedding = ?,
+                            event_date = ?, event_time = ?, event_timezone = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            summary,
+                            ollama.embedding_model,
+                            json.dumps(embedding),
+                            timing.event_date,
+                            timing.event_time,
+                            timing.event_timezone,
+                            first.id,
+                        ),
+                    )
+                    self._invalidate_episode_reviews(connection, first.id)
+                    connection.execute(
+                        "DELETE FROM memory_vectors WHERE memory_id = ?", (first.id,)
+                    )
+                connection.execute(
+                    """
+                    UPDATE memories SET merged_into = ?, consolidation_pending = 0
+                    WHERE id = ? OR merged_into = ?
+                    """,
+                    (first.id, second.id, second.id),
+                )
+        return True
+
     def previous_version(self, memory: Memory) -> dict[str, object] | None:
         with closing(sqlite3.connect(self.database)) as connection:
             row = connection.execute(
                 """
                 SELECT revision.previous_text, revision.previous_timing, turn.spoken_at
                 FROM episode_revisions AS revision
-                JOIN memories AS current ON current.id = revision.memory_id
+                JOIN memories AS source ON source.id = revision.memory_id
+                JOIN memories AS current ON current.id = COALESCE(source.merged_into, source.id)
                 LEFT JOIN conversation_turns AS turn ON turn.id = revision.source_turn
                 WHERE current.id = ? AND current.spoken_at = ? AND current.text = ?
+                  AND revision.previous_text IS NOT NULL
                 ORDER BY revision.source_turn DESC LIMIT 1
                 """,
                 (memory.id, memory.spoken_at, memory.text),
@@ -416,9 +579,10 @@ class MemoryStore:
         *,
         episodes_only: bool = False,
         date_filter: DateFilter | None = None,
+        consolidation_anchor: int | None = None,
     ) -> list[Match]:
         constraints = ""
-        parameters: list[str | bool] = [
+        parameters: list[str | bool | int] = [
             ollama.embedding_model,
             ollama.embedding_model,
             episodes_only,
@@ -428,16 +592,20 @@ class MemoryStore:
             parameters.append(date_filter.day.isoformat())
         elif date_filter is not None:
             constraints = """
-                AND (
-                    julianday(m.spoken_at) >= julianday(?)
-                    AND julianday(m.spoken_at) < julianday(?)
-                    OR EXISTS (
-                        SELECT 1 FROM episode_revisions AS revision
-                        JOIN conversation_turns AS turn ON turn.id = revision.source_turn
-                        WHERE revision.memory_id = m.id
-                          AND julianday(turn.spoken_at) >= julianday(?)
-                          AND julianday(turn.spoken_at) < julianday(?)
-                    )
+                AND EXISTS (
+                    SELECT 1 FROM memories AS source
+                    WHERE (source.id = m.id OR source.merged_into = m.id)
+                      AND (
+                          julianday(source.spoken_at) >= julianday(?)
+                          AND julianday(source.spoken_at) < julianday(?)
+                          OR EXISTS (
+                              SELECT 1 FROM episode_revisions AS revision
+                              JOIN conversation_turns AS turn ON turn.id = revision.source_turn
+                              WHERE revision.memory_id = source.id
+                                AND julianday(turn.spoken_at) >= julianday(?)
+                                AND julianday(turn.spoken_at) < julianday(?)
+                          )
+                      )
                 )
                 """
             try:
@@ -445,6 +613,14 @@ class MemoryStore:
             except OverflowError:
                 return []
             parameters.extend((*bounds, *bounds))
+        if consolidation_anchor is not None:
+            constraints += """
+                AND m.id != ? AND NOT EXISTS (
+                    SELECT 1 FROM episode_pair_reviews AS review
+                    WHERE review.first_id = MIN(m.id, ?) AND review.second_id = MAX(m.id, ?)
+                )
+                """
+            parameters.extend([consolidation_anchor] * 3)
         with closing(sqlite3.connect(self.database)) as connection:
             rows = connection.execute(
                 f"""
@@ -454,6 +630,7 @@ class MemoryStore:
                 FROM memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
                 WHERE m.kind IN ('manual', 'episode') AND (? = 0 OR m.kind = 'episode')
+                  AND m.merged_into IS NULL
                 {constraints}
                 ORDER BY m.id
                 """,
@@ -483,7 +660,7 @@ class MemoryStore:
                     connection.execute(
                         """
                         INSERT OR IGNORE INTO memory_vectors (memory_id, embedding_model, embedding)
-                        SELECT id, ?, ? FROM memories WHERE id = ? AND text = ?
+                        SELECT id, ?, ? FROM memories WHERE id = ? AND text = ? AND merged_into IS NULL
                         """,
                         (ollama.embedding_model, json.dumps(stored), memory_id, text),
                     )

@@ -19,6 +19,8 @@ episode 1 says "I enrolled in pottery at Foxglove" and turn 1 says
 Shared topics alone are insufficient. Use add for a distinct fact or event
 worth keeping and skip repeats. Occurrences of the same event on different
 dates are distinct unless the user explicitly reschedules the same occurrence.
+The same wording alone is insufficient to identify a repeated occurrence.
+Use each record's spoken_at to interpret relative dates.
 Ignore greetings, questions, acknowledgments,
 one-off feelings, and sensitive disclosures. Skip requests that only ask for
 an answer, a recommendation, or an action now. If a request also states a durable
@@ -70,6 +72,7 @@ def classify_episode(
                 {
                     "turn_id": key,
                     "text": turn.text,
+                    "spoken_at": turn.spoken_at,
                     "event_date": event_time_from_excerpt(
                         turn.text, turn.spoken_at, zone
                     ).event_date,
@@ -77,7 +80,13 @@ def classify_episode(
                 for key, turn in sources.items()
             ],
             "episodes": [
-                {"episode_id": key, "text": event.text, "event_date": event.event_date}
+                {
+                    "episode_id": key,
+                    "text": event.text,
+                    "spoken_at": event.spoken_at,
+                    "event_date": event.event_date,
+                    "event_time": event.event_time,
+                }
                 for key, event in episodes.items()
             ],
         },

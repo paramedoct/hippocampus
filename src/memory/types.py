@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from memory.temporal import EventTime
 
@@ -33,3 +34,15 @@ class SourceTurn:
     id: int
     text: str
     spoken_at: str
+
+
+EpisodeRelationship = Literal[
+    "duplicate", "complementary", "related", "distinct", "conflicting", "uncertain"
+]
+
+
+@dataclass(frozen=True)
+class EpisodeReview:
+    peer: Memory
+    relationship: EpisodeRelationship
+    summary: str | None = None

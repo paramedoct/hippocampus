@@ -6,6 +6,7 @@ from time import perf_counter
 
 from memory import MemoryStore
 from memory.episodes.classifier import EpisodeClassifier
+from memory.episodes.consolidation import review_candidates
 from memory.episodes.review import choose_episode
 from ollama_client import Ollama, OllamaError
 
@@ -42,7 +43,10 @@ class MemoryWorker:
                 continue
             try:
                 cursor, batch = self.store.pending_episode_batch(1)
-                if not batch or not self.idle.is_set():
+                if not self.idle.is_set():
+                    continue
+                if not batch:
+                    self._consolidate()
                     continue
                 started = perf_counter()
                 self.ollama.debug(
@@ -59,8 +63,7 @@ class MemoryWorker:
                     proposal.excerpt,
                     proposal.previous,
                 )
-                self.idle.wait()
-                if self.closed.is_set():
+                if not self._wait_for_idle():
                     return
                 finished = self.store.finish_episode_batch(
                     self.ollama,
@@ -98,3 +101,36 @@ class MemoryWorker:
                 if self.closed.wait(5):
                     return
                 self.wake.set()
+
+    def _consolidate(self) -> None:
+        anchor = self.store.pending_consolidation()
+        if anchor is None or not self._wait_for_idle():
+            return
+        reviews = review_candidates(
+            self.ollama, self.store, anchor, ready=self._wait_for_idle
+        )
+        if not self._wait_for_idle():
+            return
+        finished = self.store.finish_consolidation(self.ollama, anchor, reviews)
+        self.wake.set()
+        if not finished or not reviews:
+            return
+        merged_peer = reviews[-1].peer.id if reviews[-1].summary is not None else None
+        self.ollama.debug(
+            "episode.consolidated",
+            anchor_id=anchor.id,
+            reviews=[
+                {"memory_id": review.peer.id, "relationship": review.relationship}
+                for review in reviews
+            ],
+            retained_id=min(anchor.id, merged_peer)
+            if merged_peer is not None
+            else None,
+            archived_id=max(anchor.id, merged_peer)
+            if merged_peer is not None
+            else None,
+        )
+
+    def _wait_for_idle(self) -> bool:
+        self.idle.wait()
+        return not self.closed.is_set()

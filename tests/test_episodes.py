@@ -38,11 +38,22 @@ class EpisodeTest(unittest.TestCase):
 
     def test_rejects_excerpts_missing_from_source(self) -> None:
         turn = SourceTurn(1, "I have an interview on Thursday.", "2026-12-01")
-        decision = {"action": "add", "turn_id": 1, "excerpt": "I passed the interview."}
-        with patch.object(
-            Ollama, "chat", return_value=Reply(json.dumps(decision), None)
-        ):
-            self.assertEqual(choose_episode(self.ollama, [turn], []), MemoryProposal())
+        previous = Memory(1, "user", "2026-11-29", "I have a Northwind interview.")
+        with patch.object(Ollama, "chat") as chat:
+            for action in ("add", "update"):
+                with self.subTest(action=action):
+                    decision = {
+                        "action": action,
+                        "turn_id": 1,
+                        "episode_id": 1,
+                        "excerpt": "I passed the interview.",
+                    }
+                    chat.return_value = Reply(json.dumps(decision), None)
+                    self.assertEqual(
+                        choose_episode(self.ollama, [turn], [previous]),
+                        MemoryProposal(),
+                    )
+            self.assertEqual(chat.call_count, 2)
 
     def test_update_targets_the_selected_korean_episode(self) -> None:
         turn = SourceTurn(7, "면접이 금요일 오전으로 바뀌었어.", "2026-12-01")
@@ -53,7 +64,7 @@ class EpisodeTest(unittest.TestCase):
             "action": "update",
             "turn_id": 1,
             "episode_id": 2,
-            "excerpt": "면접이 금요일 오전으로 변경됐어.",
+            "excerpt": turn.text,
             "summary": summary,
         }
         with patch.object(
@@ -90,22 +101,59 @@ class EpisodeTest(unittest.TestCase):
                     )
             chat.assert_not_called()
 
-    def test_new_detail_can_be_consolidated_with_an_existing_episode(self) -> None:
+    def test_add_keeps_the_exact_excerpt_for_later_consolidation(self) -> None:
         previous = Memory(1, "user", "2026-11-29", "I enrolled in pottery at Foxglove.")
         turn = SourceTurn(7, "My Foxglove pottery class starts at six.", "2026-12-01")
         proposed = {"action": "add", "turn_id": 1, "excerpt": turn.text}
-        summary = "I enrolled in pottery at Foxglove. Class starts at six."
+        with patch.object(
+            Ollama, "chat", return_value=Reply(json.dumps(proposed), None)
+        ) as chat:
+            self.assertEqual(
+                choose_episode(self.ollama, [turn], [previous]),
+                MemoryProposal(turn, turn.text),
+            )
+        chat.assert_called_once()
+
+    def test_update_preserves_a_separate_occurrence_on_another_date(self) -> None:
+        previous = Memory(
+            1, "user", "2026-11-29", "My pottery class is on 2026-12-05.", "2026-12-05"
+        )
+        turn = SourceTurn(7, "My pottery class is on 2026-12-12.", "2026-12-01")
+        decision = {
+            "action": "update",
+            "turn_id": 1,
+            "episode_id": 1,
+            "excerpt": turn.text,
+        }
+        with patch.object(
+            Ollama, "chat", return_value=Reply(json.dumps(decision), None)
+        ) as chat:
+            self.assertEqual(
+                choose_episode(self.ollama, [turn], [previous]),
+                MemoryProposal(turn, turn.text),
+            )
+        chat.assert_called_once()
+
+    def test_unconfirmed_update_preserves_the_new_excerpt_separately(self) -> None:
+        previous = Memory(1, "user", "2026-11-29", "My pottery class is at Foxglove.")
+        turn = SourceTurn(7, "My pottery class starts at six.", "2026-12-01")
+        decision = {
+            "action": "update",
+            "turn_id": 1,
+            "episode_id": 1,
+            "excerpt": turn.text,
+        }
         with patch.object(
             Ollama,
             "chat",
             side_effect=[
-                Reply(json.dumps(proposed), None),
-                Reply(json.dumps({"summary": summary}), None),
+                Reply(json.dumps(decision), None),
+                Reply('{"summary": ""}', None),
             ],
         ):
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [previous]),
-                MemoryProposal(turn, turn.text, previous, summary=summary),
+                MemoryProposal(turn, turn.text),
             )
 
     def test_batch_survives_reopen_and_only_selected_event_is_indexed(self) -> None:
