@@ -118,6 +118,30 @@ class WebHandler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"error": "Route not found."})
 
+    def do_DELETE(self) -> None:
+        if not self._allowed():
+            return
+        prefix = "/api/memories/"
+        memory_id = urlsplit(self.path).path.removeprefix(prefix)
+        if (
+            not self.path.startswith(prefix)
+            or not (
+                0 < len(memory_id) <= 19 and memory_id.isascii() and memory_id.isdigit()
+            )
+            or not 0 < int(memory_id) < 2**63
+        ):
+            self._json(404, {"error": "Memory not found."})
+            return
+        try:
+            removed = self.server.session.store.delete_memory(int(memory_id))
+        except sqlite3.Error:
+            self._json(503, {"error": "Unable to delete the memory. Try again."})
+            return
+        if removed:
+            self._json(200, {"deleted": True})
+        else:
+            self._json(404, {"error": "Memory not found."})
+
     def do_POST(self) -> None:
         if not self._allowed():
             return

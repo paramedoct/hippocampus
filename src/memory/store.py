@@ -191,6 +191,13 @@ class MemoryStore:
                 )
             }
 
+    def delete_memory(self, memory_id: int) -> bool:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            result = connection.execute(
+                "DELETE FROM memories WHERE id = ?", (memory_id,)
+            )
+            return result.rowcount == 1
+
     def memory_records(self) -> list[dict[str, object]]:
         with closing(sqlite3.connect(self.database)) as connection:
             return [

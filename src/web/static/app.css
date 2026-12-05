@@ -139,6 +139,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .inspector-empty { color: var(--muted); padding: .4rem 0; font-size: .875rem; }
 .consolidation-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; font: inherit; }
 .consolidation-text:empty { display: none; }
+.memory-delete { margin-top: .4rem; padding: .25rem .55rem; }
 .event, .detail, .memory-record { padding: .62rem .7rem; margin-bottom: .55rem; background: var(--layer); border: 1px solid var(--line); border-radius: 4px; }
 .event-head, .memory-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
 .event-badge { color: var(--blue); font-size: .875rem; text-transform: uppercase; font-weight: 650; }

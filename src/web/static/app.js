@@ -6,6 +6,8 @@ const turns = new Map();
 const emptyChat = byId("empty-chat").cloneNode(true);
 const background = [];
 let memory = { records: [] };
+const deletingMemories = new Set();
+let memoryRefresh = 0;
 let cursor = 0;
 let session = null;
 let selection = null;
@@ -407,6 +409,12 @@ function renderMemory() {
     item.append(heading, make("p", "memory-text", record.text));
     const schedule = [record.event_date, record.event_time, record.event_timezone].filter(Boolean);
     if (schedule.length) item.append(make("p", "memory-meta", `Event · ${schedule.join(" ")}`));
+    const remove = make("button", "memory-delete", "Delete");
+    remove.type = "button";
+    remove.disabled = deletingMemories.has(record.id);
+    remove.setAttribute("aria-label", `Delete memory #${record.id}`);
+    remove.addEventListener("click", () => deleteMemory(record.id, remove));
+    item.append(remove);
     return item;
   }
   nodes.push(make("h3", "section-title", `Searchable excerpts · ${searchable.length}`));
@@ -424,13 +432,39 @@ function renderMemory() {
 }
 
 async function refreshMemory() {
+  const request = ++memoryRefresh;
   const response = await fetch("/api/memories");
-  if (!response.ok) {
+  const snapshot = response.ok ? await response.json() : null;
+  if (request !== memoryRefresh) return;
+  if (!snapshot) {
     byId("memory-list").replaceChildren(make("p", "inspector-empty", "Unable to read stored memories."));
     return;
   }
-  memory = await response.json();
+  memory = snapshot;
   renderMemory();
+}
+
+async function deleteMemory(id, button) {
+  if (deletingMemories.has(id) || !window.confirm(`Delete memory #${id}?`)) return;
+  deletingMemories.add(id);
+  button.disabled = true;
+  const status = byId("memory-action-status");
+  status.hidden = false;
+  status.textContent = `Deleting memory #${id}…`;
+  try {
+    const response = await fetch(`/api/memories/${id}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) {
+      throw new Error((await response.json()).error);
+    }
+    memoryRefresh += 1;
+    memory.records = memory.records.filter((record) => record.id !== id);
+    status.textContent = response.ok ? `Deleted memory #${id}.` : `Memory #${id} was already removed.`;
+  } catch (error) {
+    status.textContent = error.message || "Unable to delete the memory.";
+  } finally {
+    deletingMemories.delete(id);
+    renderMemory();
+  }
 }
 
 function renderSelection() {

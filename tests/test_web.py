@@ -16,6 +16,19 @@ from web.session import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
+    def test_deleted_memory_disappears_from_inventory_and_recall(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Ollama, "embed", return_value=(1.0,)),
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            memory = store.remember(ollama, "user", "2026-12-01", "I like jasmine tea.")
+            self.assertTrue(store.delete_memory(memory.id))
+            self.assertFalse(store.delete_memory(memory.id))
+            self.assertEqual(store.memory_records(), [])
+            self.assertEqual(store.search(ollama, "tea"), [])
+
     def test_background_reasoning_stream_keeps_the_structured_reply(self) -> None:
         events: list[dict[str, object]] = []
         ollama = Ollama(
