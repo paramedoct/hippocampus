@@ -12,7 +12,6 @@ venv_dir := $(app_dir)/venv
 service := hippocampus.service
 unit_path := /etc/systemd/system/$(service)
 command_path := /usr/local/bin/hippocampus
-admin := $(if $(strip $(DESTDIR)),,$(if $(filter 0,$(shell id -u)),,sudo --))
 
 .PHONY: all clean
 
@@ -21,35 +20,41 @@ all:
 		''|/*) ;;
 		*) printf '%s\n' "DESTDIR must be empty or absolute" >&2; exit 1 ;;
 	esac
+	if [ "$$(id -u)" -ne 0 ]; then
+		exec sudo -- make --no-print-directory -C "$(ROOT_DIR)" DESTDIR="$$DESTDIR" all
+	fi
 	build_dir=$$(mktemp -d)
 	trap 'rm -rf -- "$$build_dir"' EXIT
 	cp -R -- "$(ROOT_DIR)/pyproject.toml" "$(ROOT_DIR)/README.md" "$(ROOT_DIR)/src" "$$build_dir/"
-	$(admin) python3 -m venv "$$DESTDIR$(venv_dir)"
-	$(admin) "$$DESTDIR$(venv_dir)/bin/python" -m pip install \
+	python3 -m venv "$$DESTDIR$(venv_dir)"
+	"$$DESTDIR$(venv_dir)/bin/python" -m pip install \
 		--disable-pip-version-check --force-reinstall "$$build_dir"
 	printf '%s\n' \
 		'#!/bin/sh' \
 		'exec "$(venv_dir)/bin/python" -B -m commands "$$@"' \
 		> "$$build_dir/hippocampus"
-	$(admin) install -D -m 0755 -- "$$build_dir/hippocampus" "$$DESTDIR$(command_path)"
-	$(admin) install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(service)" "$$DESTDIR$(unit_path)"
+	install -D -m 0755 -- "$$build_dir/hippocampus" "$$DESTDIR$(command_path)"
+	install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(service)" "$$DESTDIR$(unit_path)"
 	if [ -z "$$DESTDIR" ]; then
-		$(admin) systemctl daemon-reload
-		$(admin) systemctl enable $(service)
-		$(admin) systemctl restart $(service)
+		systemctl daemon-reload
+		systemctl enable $(service)
+		systemctl restart $(service)
 	fi
-	$(admin) rm -rf -- "$$DESTDIR$(app_dir)/src"
+	rm -rf -- "$$DESTDIR$(app_dir)/src"
 
 clean:
 	@case "$$DESTDIR" in
 		''|/*) ;;
 		*) printf '%s\n' "DESTDIR must be empty or absolute" >&2; exit 1 ;;
 	esac
-	if [ -z "$$DESTDIR" ] && [ -e "$(unit_path)" ]; then
-		$(admin) systemctl disable --now $(service)
+	if [ "$$(id -u)" -ne 0 ]; then
+		exec sudo -- make --no-print-directory -C "$(ROOT_DIR)" DESTDIR="$$DESTDIR" clean
 	fi
-	$(admin) rm -f -- "$$DESTDIR$(unit_path)" "$$DESTDIR$(command_path)"
-	$(admin) rm -rf -- "$$DESTDIR$(app_dir)"
+	if [ -z "$$DESTDIR" ] && [ -e "$(unit_path)" ]; then
+		systemctl disable --now $(service)
+	fi
+	rm -f -- "$$DESTDIR$(unit_path)" "$$DESTDIR$(command_path)"
+	rm -rf -- "$$DESTDIR$(app_dir)"
 	if [ -z "$$DESTDIR" ]; then
-		$(admin) systemctl daemon-reload
+		systemctl daemon-reload
 	fi
