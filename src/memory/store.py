@@ -124,6 +124,15 @@ class MemoryStore:
                 )
                 """)
             connection.execute("""
+                CREATE TABLE IF NOT EXISTS conversation_boundaries (
+                    last_turn INTEGER PRIMARY KEY
+                )
+                """)
+            connection.execute("""
+                INSERT OR IGNORE INTO conversation_boundaries (last_turn)
+                SELECT last_turn FROM conversation_boundary
+                """)
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS episode_progress (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     last_turn INTEGER NOT NULL
@@ -249,6 +258,7 @@ class MemoryStore:
         self,
     ) -> tuple[int, list[SourceTurn], list[SourceTurn]]:
         with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("BEGIN")
             cursor = int(
                 connection.execute(
                     "SELECT last_turn FROM profile_progress WHERE id = 1"
@@ -259,9 +269,12 @@ class MemoryStore:
                 for row in connection.execute(
                     """
                     SELECT id, user_text, spoken_at FROM conversation_turns
-                    WHERE id > ? ORDER BY id LIMIT ?
+                    WHERE id > ? AND id <= COALESCE(
+                        (SELECT MIN(last_turn) FROM conversation_boundaries WHERE last_turn > ?),
+                        id
+                    ) ORDER BY id LIMIT ?
                     """,
-                    (cursor, PROFILE_BATCH_SIZE),
+                    (cursor, cursor, PROFILE_BATCH_SIZE),
                 )
             ]
             if not batch:
@@ -271,9 +284,12 @@ class MemoryStore:
                 for row in connection.execute(
                     """
                     SELECT id, user_text, spoken_at FROM conversation_turns
-                    WHERE id <= ? ORDER BY id DESC LIMIT 3
+                    WHERE id <= ? AND id > COALESCE(
+                        (SELECT MAX(last_turn) FROM conversation_boundaries WHERE last_turn <= ?),
+                        0
+                    ) ORDER BY id DESC LIMIT 3
                     """,
-                    (cursor,),
+                    (cursor, cursor),
                 )
             ]
         return cursor, recent[::-1], batch
@@ -474,6 +490,10 @@ class MemoryStore:
                 INSERT INTO conversation_boundary (id, last_turn)
                 VALUES (1, (SELECT COALESCE(MAX(id), 0) FROM conversation_turns))
                 ON CONFLICT(id) DO UPDATE SET last_turn = excluded.last_turn
+                """)
+            connection.execute("""
+                INSERT OR IGNORE INTO conversation_boundaries (last_turn)
+                SELECT last_turn FROM conversation_boundary WHERE id = 1
                 """)
 
     def load_recent_messages(self, turn_limit: int) -> list[Message]:

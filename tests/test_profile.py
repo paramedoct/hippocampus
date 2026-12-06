@@ -17,6 +17,29 @@ from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
+    def test_pending_profile_batches_stay_within_each_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(database)
+            for number in range(6):
+                store.save_turn(f"First conversation, turn {number}.", "Okay.")
+            store.start_conversation()
+            store.save_turn("Second conversation.", "Okay.")
+            store.start_conversation()
+            store.save_turn("Third conversation.", "Okay.")
+
+            store = MemoryStore(database)
+            for expected_recent, expected_batch in (
+                ([], [1, 2, 3, 4]),
+                ([2, 3, 4], [5, 6]),
+                ([], [7]),
+                ([], [8]),
+            ):
+                cursor, recent, batch = store.pending_profile_batch()
+                self.assertEqual([turn.id for turn in recent], expected_recent)
+                self.assertEqual([turn.id for turn in batch], expected_batch)
+                self.assertTrue(store.finish_profile_batch(cursor, batch[-1], [], []))
+
     def test_invalid_profile_response_does_not_block_later_batches(self) -> None:
         rejected = {
             "action": "set",
