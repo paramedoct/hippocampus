@@ -12,9 +12,7 @@ from memory.profile import (
     USER_SUBJECT,
     MemorySubject,
     ProfileMemory,
-    clause_owner,
     mentions_subject,
-    source_clauses,
 )
 from memory.recall.routing import (
     RecallRouter,
@@ -75,7 +73,7 @@ def respond_with_memory(
     if router is None and explicit_subject:
         name = explicit_subject["name"]
         call: ToolCall | None = ToolCall(
-            "search_memories", {"query": name, "subject": name, "evidence": current}
+            "search_memories", {"query": name, "subject": name}
         )
         reply = None
     elif router is None and allows_recall(current):
@@ -102,16 +100,10 @@ def respond_with_memory(
     )
 
     query = call.arguments.get("query")
-    evidence = call.arguments.get("evidence")
-    if (
-        call.name != "search_memories"
-        or not isinstance(evidence, str)
-        or not evidence.strip()
-        or evidence.casefold() not in current.casefold()
-    ):
+    if call.name != "search_memories":
         ollama.debug(
             "tool.rejected",
-            reason="unknown_tool_or_missing_current_evidence",
+            reason="unknown_tool",
             followup=reply is None or not bool(reply.text),
         )
         if reply is not None and reply.text:
@@ -193,9 +185,6 @@ def respond_with_memory(
                 "spoken" if spoken_date else "event", requested_day, store.zone
             )
         scoped = []
-        known_names = [
-            subject.name for subject in subjects if subject.id != USER_SUBJECT.id
-        ]
         raw_sources = None
         for name in dict.fromkeys(named):
             matching = [
@@ -230,24 +219,18 @@ def respond_with_memory(
                     continue
             if raw_sources is None:
                 raw_sources = store.recent_sources()
-            clauses = []
-            for raw in raw_sources:
-                if allows_recall(raw.text):
-                    continue
-                if not matches_recall_date(raw, date_filter):
-                    continue
-                for clause in source_clauses(raw.text):
-                    owner = clause_owner(clause, [name, *known_names])
-                    if owner is None or owner.casefold() != name.casefold():
-                        continue
-                    if weekdays and not weekdays & mentioned_weekdays(clause):
-                        continue
-                    if clause not in clauses:
-                        clauses.append(clause)
-                if len(clauses) >= 6:
-                    break
-            if clauses:
-                quoted = "\n".join(clauses[:6])
+            sources = [
+                raw.text
+                for raw in raw_sources
+                if (
+                    name.casefold() == USER_SUBJECT.name
+                    or mentions_subject(raw.text, name)
+                )
+                and matches_recall_date(raw, date_filter)
+                and (not weekdays or weekdays & mentioned_weekdays(raw.text))
+            ]
+            if sources:
+                quoted = "\n".join(dict.fromkeys(sources[:6]))
                 scoped.append(f"{name}\nVerbatim user statements:\n{quoted}")
         if not scoped:
             ollama.debug("memory.skipped", reason="no_matching_subject_evidence")

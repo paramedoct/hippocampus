@@ -2,17 +2,15 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from memory import MemoryStore
 from memory.profile import consolidate_profile
 from memory.recall.service import respond_with_memory
-from ollama_client import Message, Ollama, Reply, ToolCall
+from ollama_client import Message, Ollama, Reply
 
 ProfileFixture = tuple[str, str, tuple[str, ...], str]
 
@@ -72,329 +70,172 @@ def score(
     )
 
 
-def output(
-    name: str, kind: str, text: str, turn_id: int, excerpt: str
-) -> dict[str, object]:
+def output(name: str, kind: str, text: str) -> dict[str, object]:
     return {
         "action": "set",
         "kind": "fact",
         "text": text,
         "subject_name": name,
         "subject_kind": kind,
-        "evidence": [{"turn_id": turn_id, "excerpt": excerpt}],
     }
 
 
 class GroundedMemoryTest(unittest.TestCase):
-    def test_six_subjects_score_omissions_and_foreign_details(self) -> None:
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "memory.sqlite3"
-            store = MemoryStore(database)
-            for group in (PROFILES[:3], PROFILES[3:]):
-                store.save_turn("\n".join(item[3] for item in group), "Understood.")
-                cursor, recent, batch = store.pending_profile_batch()
-                turn = batch[0]
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = MemoryStore(Path(folder.name) / "memory.sqlite3")
+        self.ollama = Ollama("http://localhost", "chat", "embed", 1)
 
-                paraphrases = {
-                    "Mira": "Mira likes ceramics, lives in Bristol, and works as a vet.",
-                    "Felix": "Felix likes hiking, lives in York, and works as a photographer.",
-                    "Hana": "Hana likes swimming, lives in Bath, and works as a baker.",
-                    "Orchid": "With 32GB of memory, Orchid is a silver ThinkPad X13.",
-                    "Cedar": "With 128GB of storage, Cedar is a green Pixel 8a.",
-                    "Harbor": "With 256GB of storage, Harbor is a gray Galaxy Tab S9.",
-                }
-
-                def extract(
-                    messages: list[Message],
-                    group: tuple[ProfileFixture, ...] = group,
-                    paraphrases: dict[str, str] = paraphrases,
-                    turn_id: int = turn.id,
-                    **_: object,
-                ) -> Reply:
-                    raw = json.loads(messages[-1]["content"])["new_turns"][0]["text"]
-                    first, second = group[:2]
-                    if "\n" in raw:
-                        # The model attaches the second subject's evidence to the first.
-                        mixed = output(
-                            first[0],
-                            first[1],
-                            second[3],
-                            turn_id,
-                            first[3] if first[1] == "device" else second[3],
-                        )
-                        return Reply(json.dumps({"changes": [mixed]}), None)
-                    item = next(profile for profile in group if profile[3] == raw)
-                    return Reply(
-                        json.dumps(
-                            {
-                                "changes": [
-                                    output(
-                                        item[0],
-                                        item[1],
-                                        paraphrases[item[0]],
-                                        turn_id,
-                                        raw,
-                                    )
-                                ]
-                            }
-                        ),
-                        None,
-                    )
-
-                existing = store.profile_memories()
-                with patch.object(Ollama, "chat", side_effect=extract):
-                    review = consolidate_profile(
-                        ollama,
-                        existing,
-                        recent,
-                        batch,
-                        store.memory_subjects(),
-                        retry_rejected=True,
-                    )
-                self.assertEqual(review.consumed_turn_ids, {turn.id})
-                self.assertTrue(
-                    store.finish_profile_batch(
-                        cursor,
-                        turn,
-                        existing,
-                        review.changes,
-                        review.events,
-                        consumed_turn_ids=review.consumed_turn_ids,
-                    )
-                )
-
-            store = MemoryStore(database)
-            self.assertEqual(store.memory_inventory(), {"fact": 6})
-            with closing(sqlite3.connect(database)) as connection:
-                self.assertEqual(
-                    connection.execute(
-                        "SELECT count(*) FROM profile_evidence"
-                    ).fetchone(),
-                    (6,),
-                )
-            rows = {row["subject"]: row for row in store.memory_records()}
-            for name, kind, expected, _ in PROFILES:
-                with self.subTest(subject=name):
-                    foreign = {
-                        value
-                        for other, _, fields, _ in PROFILES
-                        if other != name
-                        for value in fields
-                    }
-                    self.assertEqual(rows[name]["subject_kind"], kind)
-                    self.assertEqual(
-                        score(str(rows[name]["text"]), expected, foreign),
-                        (set(), set()),
-                    )
-                    store.start_conversation()
-                    question = f"What do you remember about {name}?"
-                    route = Reply(
-                        "",
-                        None,
-                        ToolCall(
-                            "search_memories",
-                            {
-                                "subject": name,
-                                "query": name,
-                                "evidence": question,
-                            },
-                        ),
-                    )
-
-                    def recall(
-                        _: list[Message], route: Reply = route, **options: object
-                    ) -> Reply:
-                        result = options.get("tool_result")
-                        if result is None:
-                            return route
-                        assert isinstance(result, tuple)
-                        return Reply(str(result[1]), None)
-
-                    with (
-                        patch.object(Ollama, "chat", side_effect=recall),
-                        patch.object(MemoryStore, "search") as search,
-                    ):
-                        answer, recalled = respond_with_memory(
-                            ollama, store, [], question, 0.55, 0.04
-                        )
-                    search.assert_not_called()
-                    self.assertTrue(recalled)
-                    self.assertEqual(
-                        score(answer.text, expected, foreign), (set(), set())
-                    )
-
-    def test_partial_source_stays_and_scoped_recall_never_uses_other_owner(
-        self,
+    def learn(
+        self, text: str, changes: list[dict[str, object]], *, consumed: bool = True
     ) -> None:
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with tempfile.TemporaryDirectory() as directory:
-            store = MemoryStore(Path(directory) / "memory.sqlite3")
-            raw = "Mira lives in Bristol and works as a vet; Felix lives in York and likes hiking."
-            store.save_turn(raw, "Understood.")
-            cursor, recent, batch = store.pending_profile_batch()
-            turn = batch[0]
-            proposal = output(
-                "Mira",
-                "person",
-                "Mira lives in Bristol.",
-                turn.id,
-                raw.split(";")[0],
+        self.store.save_turn(text, "Understood.")
+        cursor, recent, batch = self.store.pending_profile_batch()
+        previous = self.store.profile_memories()
+        response = {
+            "changes": changes,
+            "events": [],
+            "consumed_turn_ids": [batch[-1].id] if consumed else [],
+        }
+        with patch.object(
+            Ollama, "chat", return_value=Reply(json.dumps(response), None)
+        ) as model:
+            review = consolidate_profile(
+                self.ollama, previous, recent, batch, self.store.memory_subjects()
             )
-            with patch.object(
-                Ollama,
-                "chat",
-                return_value=Reply(json.dumps({"changes": [proposal]}), None),
-            ):
-                review = consolidate_profile(ollama, [], recent, batch)
-            self.assertFalse(review.consumed_turn_ids)
-            self.assertTrue(
-                store.finish_profile_batch(
-                    cursor,
-                    turn,
-                    [],
-                    review.changes,
-                    review.events,
-                    consumed_turn_ids=review.consumed_turn_ids,
-                )
+        model.assert_called_once()
+        self.assertTrue(
+            self.store.finish_profile_batch(
+                cursor,
+                batch[-1],
+                previous,
+                review.changes,
+                review.events,
+                consumed_turn_ids=review.consumed_turn_ids,
             )
-            self.assertEqual(store.recent_sources()[0].text, raw)
+        )
 
-            for subject, expected in (("Felix", ("York", "hiking")), ("Nora", ())):
-                question = f"What do you remember about {subject}?"
-                tool = ToolCall(
-                    "search_memories",
-                    {"query": subject, "subject": subject, "evidence": question},
+    def test_six_subjects_score_omissions_and_foreign_details(self) -> None:
+        for group in (PROFILES[:3], PROFILES[3:]):
+            self.learn(
+                "\n".join(item[3] for item in group),
+                [output(name, kind, text) for name, kind, _, text in group],
+            )
+        self.assertEqual(self.store.memory_inventory(), {"fact": 6})
+        rows = {row["subject"]: row for row in self.store.memory_records()}
+        for name, kind, expected, _ in PROFILES:
+            with self.subTest(subject=name):
+                foreign = {
+                    value
+                    for other, _, fields, _ in PROFILES
+                    if other != name
+                    for value in fields
+                }
+                self.assertEqual(rows[name]["subject_kind"], kind)
+                self.assertEqual(
+                    score(str(rows[name]["text"]), expected, foreign), (set(), set())
                 )
+                self.store.start_conversation()
 
-                def retrieve(
-                    _: list[Message], tool: ToolCall = tool, **options: object
-                ) -> Reply:
-                    result = options.get("tool_result")
-                    if result is None:
-                        return Reply("", None, tool)
+                def answer(_: list[Message], **options: object) -> Reply:
+                    result = options["tool_result"]
                     assert isinstance(result, tuple)
                     return Reply(str(result[1]), None)
 
                 with (
-                    patch.object(Ollama, "chat", side_effect=retrieve),
+                    patch.object(Ollama, "chat", side_effect=answer),
                     patch.object(MemoryStore, "search") as search,
                 ):
-                    answer, _ = respond_with_memory(
-                        ollama, store, [], question, 0.55, 0.04
+                    reply, recalled = respond_with_memory(
+                        self.ollama,
+                        self.store,
+                        [],
+                        f"What do you remember about {name}?",
+                        0.55,
+                        0.04,
                     )
                 search.assert_not_called()
-                self.assertEqual(
-                    score(answer.text, expected, {"Bristol", "vet"}), (set(), set())
-                )
-                if not expected:
-                    self.assertEqual(
-                        answer.text,
-                        "I do not have matching saved information about Nora.",
-                    )
+                self.assertTrue(recalled)
+                self.assertEqual(score(reply.text, expected, foreign), (set(), set()))
 
-    def test_rephrases_reinforces_and_extends_one_summary(self) -> None:
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "memory.sqlite3"
-            store = MemoryStore(database)
+    def test_model_decides_how_to_use_partial_sources(self) -> None:
+        raw = "Mira lives in Bristol and works as a vet; Felix lives in York and likes hiking."
+        self.learn(
+            raw, [output("Mira", "person", "Mira lives in Bristol.")], consumed=False
+        )
+        self.assertEqual(self.store.recent_sources()[0].text, raw)
 
-            def learn(raw: str, prose: str, supersedes: tuple[str, ...] = ()) -> None:
-                store.save_turn(raw, "Understood.")
-                cursor, recent, batch = store.pending_profile_batch()
-                proposal = output("Mira", "person", prose, batch[-1].id, raw)
-                proposal["supersedes"] = list(supersedes)
-                existing = store.profile_memories()
-                with patch.object(
-                    Ollama,
-                    "chat",
-                    return_value=Reply(json.dumps({"changes": [proposal]}), None),
-                ):
-                    review = consolidate_profile(
-                        ollama, existing, recent, batch, store.memory_subjects()
-                    )
-                self.assertTrue(
-                    store.finish_profile_batch(
-                        cursor,
-                        batch[-1],
-                        existing,
-                        review.changes,
-                        review.events,
-                        consumed_turn_ids=review.consumed_turn_ids,
-                    )
-                )
+        def answer(_: list[Message], **options: object) -> Reply:
+            result = options["tool_result"]
+            assert isinstance(result, tuple)
+            self.assertIn(raw, str(result[1]))
+            return Reply("Felix lives in York and likes hiking.", None)
 
-            first = "Bath is where Mira lives."
-            learn("Mira lives in Bath.", first)
-            (record,) = store.memory_records()
-            learn("Mira lives in Bath.", first)
-            self.assertEqual(store.memory_records(), [record])
-            with closing(sqlite3.connect(database)) as connection:
-                self.assertEqual(
-                    connection.execute(
-                        "SELECT count(*) FROM profile_evidence"
-                    ).fetchone(),
-                    (2,),
-                )
-
-            learn("Mira works as a baker.", "Mira is a baker.")
-            (extended,) = store.memory_records()
-            self.assertEqual(extended["id"], record["id"])
-            self.assertEqual(extended["text"], f"{first}\nMira is a baker.")
-
-            learn(
-                "Correction: Mira moved to York from Bath.",
-                "Mira now lives in York.",
-                (first,),
+        with patch.object(Ollama, "chat", side_effect=answer) as model:
+            answer_felix, _ = respond_with_memory(
+                self.ollama,
+                self.store,
+                [],
+                "What do you remember about Felix?",
+                0.55,
+                0.04,
             )
-            (corrected,) = [
-                row for row in store.memory_records() if row["kind"] == "fact"
-            ]
-            self.assertEqual(corrected["id"], record["id"])
-            self.assertEqual(
-                corrected["text"], "Mira is a baker.\nMira now lives in York."
+            answer_nora, _ = respond_with_memory(
+                self.ollama,
+                self.store,
+                [],
+                "What do you remember about Nora?",
+                0.55,
+                0.04,
             )
+        model.assert_called_once()
+        self.assertEqual(
+            score(answer_felix.text, ("York", "hiking"), {"Bristol", "vet"}),
+            (set(), set()),
+        )
+        self.assertEqual(
+            answer_nora.text, "I do not have matching saved information about Nora."
+        )
 
-            learn("Mira likes chess.", "Mira likes chess.")
-            self.assertEqual(store.profile_memories()[0].text, corrected["text"])
-            self.assertEqual(store.recent_sources()[0].text, "Mira likes chess.")
+    def test_same_profile_can_be_reinforced_extended_and_corrected(self) -> None:
+        first = "Bath is where Mira lives."
+        self.learn("Mira lives in Bath.", [output("Mira", "person", first)])
+        (record,) = self.store.memory_records()
+        self.learn("Mira lives in Bath.", [output("Mira", "person", first)])
+        self.assertEqual(self.store.memory_records(), [record])
 
-    def test_korean_profile_is_rewritten_without_a_model_validation_round_trip(
-        self,
-    ) -> None:
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with tempfile.TemporaryDirectory() as directory:
-            store = MemoryStore(Path(directory) / "memory.sqlite3")
-            raw = "나는 위성개발을 지원하는 프로그램을 만들어."
-            rewritten = "이 사람은 위성 개발을 지원하는 프로그램을 만들고 있습니다."
-            store.save_turn(raw, "Understood.")
-            cursor, recent, batch = store.pending_profile_batch()
-            proposal = output("user", "person", raw, batch[0].id, raw)
-            with patch.object(
-                Ollama,
-                "chat",
-                side_effect=[
-                    Reply(json.dumps({"changes": [proposal]}), None),
-                    Reply(json.dumps({"summary": rewritten}), None),
-                ],
-            ) as chat:
-                review = consolidate_profile(
-                    ollama, [], recent, batch, retry_rejected=True
-                )
-            self.assertEqual(chat.call_count, 2)
-            self.assertTrue(
-                store.finish_profile_batch(
-                    cursor,
-                    batch[0],
-                    [],
-                    review.changes,
-                    review.events,
-                    consumed_turn_ids=review.consumed_turn_ids,
-                )
-            )
-            self.assertEqual(
-                [memory.text for memory in store.profile_memories()], [rewritten]
-            )
+        extended = f"{first} Mira works as a baker."
+        self.learn("Mira works as a baker.", [output("Mira", "person", extended)])
+        (row,) = self.store.memory_records()
+        self.assertEqual((row["id"], row["text"]), (record["id"], extended))
+
+        corrected = "Mira works as a baker and now lives in York."
+        self.learn(
+            "Mira moved to York from Bath.", [output("Mira", "person", corrected)]
+        )
+        (row,) = self.store.memory_records()
+        self.assertEqual((row["id"], row["text"]), (record["id"], corrected))
+
+    def test_multisentence_continuation_is_saved_without_evidence_checks(self) -> None:
+        earlier = "나는 위성개발을 지원하는 프로그램을 만들어"
+        self.learn(
+            earlier,
+            [output("user", "person", "사용자는 위성 개발 지원 프로그램을 만든다.")],
+        )
+        continuation = "주로 임무설계에 대한 부분을 지원하지. 예를들면 에너지 수지 분석 기능을 제공하고 있어."
+        summary = "사용자는 위성 임무 설계를 지원하는 프로그램을 만들며, 에너지 수지 분석 기능을 제공한다."
+        change = output("user", "person", summary)
+        # Old model replies can include evidence from a previous turn or a multisentence quote.
+        change["evidence"] = [
+            {"turn_id": 1, "excerpt": earlier},
+            {"turn_id": 2, "excerpt": continuation},
+        ]
+        self.learn(continuation, [change])
+        self.assertEqual(
+            [memory.text for memory in self.store.profile_memories()], [summary]
+        )
+        self.assertEqual(self.store.recent_sources(), [])
 
     def test_regression_score_distinguishes_omission_from_contamination(self) -> None:
         self.assertEqual(

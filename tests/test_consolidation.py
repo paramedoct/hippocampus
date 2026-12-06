@@ -14,7 +14,7 @@ from events import Trace
 from memory import Memory, MemoryStore, SourceTurn
 from memory.episodes.consolidation import review_pair
 from memory.episodes.worker import MemoryWorker
-from memory.temporal import DateFilter
+from memory.temporal import DateFilter, EventTime
 from memory.types import EpisodeReview
 from ollama_client import Message, Ollama, Reply
 
@@ -37,28 +37,25 @@ class ConsolidationTest(unittest.TestCase):
             if record["event"] == "episode.consolidated" and record["absorbed_id"] == 4:
                 merged.set()
 
-        def review(
-            messages: list[Message], *, response_format: dict[str, object], **_: object
-        ) -> Reply:
-            pair = json.loads(messages[-1]["content"])
-            if "new_turns" in pair:
+        def review(messages: list[Message], **_: object) -> Reply:
+            payload = json.loads(messages[-1]["content"])
+            if "new_turns" in payload:
                 return Reply('{"changes":[]}', None)
-            first, second = pair["first"]["id"], pair["second"]["id"]
-            if "summary" in pair:
-                self.assertEqual((first, second, pair["summary"]), (1, 4, summary))
-                return Reply('{"same_identity": true, "preserves_facts": true}', None)
-            if response_format["required"] == ["summary"]:
-                self.assertEqual((first, second), (1, 4))
-                return Reply(json.dumps({"summary": summary}), None)
-            if (first, second) in ((1, 3), (1, 4)):
-                result = {
-                    "relationship": "duplicate",
-                    "first_evidence": "Northwind interview",
-                    "second_evidence": "Northwind interview",
+            if payload["anchor"]["id"] == 1 and 4 in {
+                item["id"] for item in payload["candidates"]
+            }:
+                decision = {
+                    "candidate_id": 4,
+                    "relationship": "complementary",
+                    "summary": summary,
                 }
             else:
-                result = {"relationship": "related"}
-            return Reply(json.dumps(result), None)
+                decision = {
+                    "candidate_id": 0,
+                    "relationship": "distinct",
+                    "summary": "",
+                }
+            return Reply(json.dumps(decision), None)
 
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -118,18 +115,19 @@ class ConsolidationTest(unittest.TestCase):
                 ).fetchall()
             self.assertEqual(mentions, [(1, "2026-12-01T12:00:00+00:00")])
 
-    def test_known_schedule_conflicts_block_pair_review(self) -> None:
+    def test_model_keeps_separate_occurrences_in_one_call(self) -> None:
         first = Memory(1, "user", "2026-12-01", "Interviews at Northwind", "2026-12-05")
         second = Memory(
             2, "user", "2026-12-02", "Interviews at Northwind", "2026-12-12"
         )
         ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with patch.object(Ollama, "chat") as chat:
+        reply = Reply('{"candidate_id":0,"relationship":"distinct","summary":""}', None)
+        with patch.object(Ollama, "chat", return_value=reply) as chat:
             self.assertEqual(
                 review_pair(ollama, first, second, ZoneInfo("UTC")),
-                EpisodeReview(second, "conflicting"),
+                EpisodeReview(second, "distinct"),
             )
-        chat.assert_not_called()
+        chat.assert_called_once()
 
     def test_explicit_reschedule_replaces_conflicting_date_in_one_episode(self) -> None:
         original = "은하연구소 최종 면접은 2026-12-05에 서울 본사에서 봐."
@@ -142,10 +140,16 @@ class ConsolidationTest(unittest.TestCase):
             patch.object(
                 Ollama,
                 "chat",
-                side_effect=[
-                    Reply(json.dumps({"summary": summary}), None),
-                    Reply('{"same_identity": true, "preserves_facts": true}', None),
-                ],
+                return_value=Reply(
+                    json.dumps(
+                        {
+                            "candidate_id": 2,
+                            "relationship": "correction",
+                            "summary": summary,
+                        }
+                    ),
+                    None,
+                ),
             ),
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
@@ -187,106 +191,42 @@ class ConsolidationTest(unittest.TestCase):
                 [],
             )
 
-    def test_duplicate_keeps_existing_text_when_it_already_covers_both_notes(
-        self,
-    ) -> None:
+    def test_duplicate_uses_existing_text_without_a_second_model_call(self) -> None:
         first = Memory(1, "user", "2026-12-01", "My Northwind interview is online.")
         second = Memory(2, "user", "2026-12-02", "The Northwind interview is remote.")
-        summary = "My interview with Northwind will take place online."
-        proposal = Reply(
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        reply = Reply(
             json.dumps(
                 {
+                    "candidate_id": 2,
                     "relationship": "duplicate",
-                    "first_evidence": "Northwind interview",
-                    "second_evidence": "Northwind interview",
+                    "summary": first.text,
                 }
             ),
             None,
         )
-        verified = Reply('{"same_identity": true, "preserves_facts": true}', None)
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        for preserves_existing in (True, False):
-            verification_reply = (
-                verified
-                if preserves_existing
-                else Reply('{"same_identity": true, "preserves_facts": false}', None)
+        with patch.object(Ollama, "chat", return_value=reply) as chat:
+            self.assertEqual(
+                review_pair(ollama, first, second, ZoneInfo("UTC")),
+                EpisodeReview(second, "duplicate", first.text, EventTime()),
             )
-            followup = (
-                []
-                if preserves_existing
-                else [Reply(json.dumps({"summary": summary}), None), verified]
-            )
-            expected = first.text if preserves_existing else summary
-            with (
-                self.subTest(preserves_existing=preserves_existing),
-                patch.object(
-                    Ollama,
-                    "chat",
-                    side_effect=[
-                        proposal,
-                        verification_reply,
-                        *followup,
-                    ],
-                ) as chat,
-            ):
-                self.assertEqual(
-                    review_pair(ollama, first, second, ZoneInfo("UTC")),
-                    EpisodeReview(second, "duplicate", expected),
-                )
-                verification = json.loads(chat.call_args.args[0][-1]["content"])
-                self.assertEqual(verification["summary"], expected)
+        chat.assert_called_once()
 
-    def test_a_summary_that_drops_a_fact_is_rejected(self) -> None:
+    def test_invalid_candidate_id_does_not_merge_any_record(self) -> None:
         first = Memory(1, "user", "2026-12-01", "The Northwind interview is online.")
         second = Memory(
             2, "user", "2026-12-02", "The Northwind interview lasts 30 minutes."
         )
-        proposal = {
-            "relationship": "complementary",
-            "first_evidence": "Northwind interview",
-            "second_evidence": "Northwind interview",
-        }
         ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with patch.object(
-            Ollama,
-            "chat",
-            side_effect=[
-                Reply(json.dumps(proposal), None),
-                Reply('{"summary": "My Northwind interview lasts 30 minutes."}', None),
-                Reply('{"same_identity": true, "preserves_facts": false}', None),
-            ],
-        ):
-            self.assertEqual(
-                review_pair(ollama, first, second, ZoneInfo("UTC")),
-                EpisodeReview(second, "uncertain"),
+        reply = Reply(
+            '{"candidate_id":42,"relationship":"complementary","summary":"Combined."}',
+            None,
+        )
+        with patch.object(Ollama, "chat", return_value=reply) as chat:
+            self.assertIsNone(
+                review_pair(ollama, first, second, ZoneInfo("UTC")).summary
             )
-
-    def test_a_correction_for_another_event_cannot_replace_the_old_record(self) -> None:
-        first = Memory(
-            1,
-            "user",
-            "2026-12-01",
-            "The Northwind interview is on 2026-12-05.",
-            "2026-12-05",
-        )
-        second = Memory(
-            2,
-            "user",
-            "2026-12-02",
-            "The Northwind fair moved to 2026-12-12.",
-            "2026-12-12",
-        )
-        with patch.object(
-            Ollama,
-            "chat",
-            side_effect=[
-                Reply('{"summary": "The Northwind interview is on 2026-12-12."}', None),
-                Reply('{"same_identity": false, "preserves_facts": false}', None),
-            ],
-        ):
-            ollama = Ollama("http://localhost", "chat", "embed", 1)
-            review = review_pair(ollama, first, second, ZoneInfo("UTC"))
-        self.assertEqual(review, EpisodeReview(second, "uncertain"))
+        chat.assert_called_once()
 
     def test_schema_upgrade_queues_previously_saved_episodes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

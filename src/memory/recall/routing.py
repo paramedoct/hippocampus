@@ -31,12 +31,6 @@ def allows_recall(current: str) -> bool:
     )
 
 
-EVIDENCE_FIELD = {
-    "type": "string",
-    "description": "Exact words from the latest user message that require recalling this information.",
-}
-
-
 def memory_tools() -> list[dict[str, object]]:
     return [
         {
@@ -51,7 +45,6 @@ def memory_tools() -> list[dict[str, object]]:
                             "type": "string",
                             "description": "Specific person, event, or topic to look up.",
                         },
-                        "evidence": EVIDENCE_FIELD,
                         "subject": {
                             "type": "string",
                             "description": "Exact name from the user question, even if it has no saved summary, or 'user' for the speaker, when asked for that subject's saved profile or a lasting detail about them. Omit for a specific event or a dated lookup.",
@@ -66,7 +59,7 @@ def memory_tools() -> list[dict[str, object]]:
                             "description": "Defaults to event. Set spoken if the user is asking when they mentioned something.",
                         },
                     },
-                    "required": ["query", "evidence"],
+                    "required": ["query"],
                 },
             },
         }
@@ -76,7 +69,6 @@ def memory_tools() -> list[dict[str, object]]:
 @dataclass(frozen=True)
 class RecallLookup:
     query: str
-    evidence: str
     when: str | None = None
     date_basis: Literal["event", "spoken"] | None = None
 

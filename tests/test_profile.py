@@ -48,6 +48,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     "turn_ids": [2],
                 },
             ],
+            "consumed_turn_ids": [1, 2],
             "events": [{"turn_id": 3, "excerpt": occurrence}],
         }
         finished = Event()
@@ -72,7 +73,7 @@ class ProfileMemoryTest(unittest.TestCase):
             ):
                 classifier = Mock(
                     return_value=EpisodeDecision(
-                        "add", turn_id=1, excerpt=occurrence, summary=episode_summary
+                        "add", turn_id=1, summary=episode_summary, consume_source=True
                     )
                 )
                 worker = MemoryWorker(
@@ -234,7 +235,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 "subject_id", json.dumps(chat.call_args.kwargs["response_format"])
             )
 
-    def test_duplicate_category_updates_cannot_overwrite_a_summary(self) -> None:
+    def test_last_model_action_is_used_for_the_same_category(self) -> None:
         user = MemorySubject(1, "user", "person")
         morgan = MemorySubject(2, "Morgan", "person")
         existing = [ProfileMemory("fact", "Morgan lives in Birchwood.", morgan.id)]
@@ -253,7 +254,9 @@ class ProfileMemoryTest(unittest.TestCase):
             changes = consolidate_profile(
                 ollama, existing, [], [turn], [user, morgan]
             ).changes
-        self.assertEqual(changes, [])
+        self.assertEqual(
+            changes, [ProfileChange("remove", ProfileMemory("fact", "", 2))]
+        )
 
     def test_pending_profile_batches_stay_within_each_conversation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -283,7 +286,7 @@ class ProfileMemoryTest(unittest.TestCase):
             "action": "set",
             "subject_name": "user",
             "subject_kind": "device",
-            "kind": "fact",
+            "kind": "invalid",
             "text": "A relationship with the same subject at both ends.",
         }
         valid = {
@@ -296,17 +299,14 @@ class ProfileMemoryTest(unittest.TestCase):
         summary = "The user enjoys woodworking and likes mint tea."
         later = {**valid, "text": summary}
         mixed = Reply(json.dumps({"changes": [rejected, valid]}), None)
-        rejected_logged = Event()
         finished = Event()
 
         def trace(record: dict[str, object]) -> None:
-            if record["event"] == "profile.changes_rejected":
-                rejected_logged.set()
-            if (
-                record["event"] == "profile.consolidated"
-                and rejected_logged.is_set()
-                and store.profile_memories() == [ProfileMemory("preference", summary)]
-            ):
+            if record[
+                "event"
+            ] == "profile.consolidated" and store.profile_memories() == [
+                ProfileMemory("preference", summary)
+            ]:
                 finished.set()
 
         with tempfile.TemporaryDirectory() as directory:
@@ -338,7 +338,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 try:
                     worker.resume()
                     self.assertTrue(finished.wait(6))
-                    self.assertGreaterEqual(chat.call_count, 2)
+                    self.assertEqual(chat.call_count, 2)
                     self.assertEqual(store.pending_profile_batch(), (5, [], []))
                 finally:
                     worker.close()
@@ -376,7 +376,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 (record["reference"], record["text"]), ("Rowan.fact", summary)
             )
 
-    def test_new_subject_name_must_appear_in_the_new_turns(self) -> None:
+    def test_accepts_the_subject_name_resolved_by_the_model(self) -> None:
         turn = SourceTurn(1, "Hazel lives in Fairhaven.", "2025-04-09T12:00:00Z")
         reply = Reply(
             json.dumps(
@@ -396,7 +396,8 @@ class ProfileMemoryTest(unittest.TestCase):
         )
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         with patch.object(Ollama, "chat", return_value=reply) as chat:
-            self.assertEqual(consolidate_profile(ollama, [], [], [turn]).changes, [])
+            (change,) = consolidate_profile(ollama, [], [], [turn]).changes
+            self.assertEqual(change.new_subject, MemorySubject(0, "Hazle", "person"))
             chat.assert_called_once()
 
     def test_existing_profile_keys_are_migrated_to_the_user(self) -> None:
@@ -716,5 +717,5 @@ class ProfileMemoryTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     reopened.memory_inventory(),
-                    {"fact": 1, "preference": 1, "source": 2},
+                    {"fact": 1, "preference": 1, "source": 3},
                 )

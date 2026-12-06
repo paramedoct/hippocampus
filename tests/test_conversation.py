@@ -214,9 +214,7 @@ class ConversationTest(unittest.TestCase):
                         current,
                         0.55,
                         0.04,
-                        router=lambda history, message: RecallLookup(
-                            "interview", message
-                        ),
+                        router=lambda history, message: RecallLookup("interview"),
                         selector=lambda message, query, candidates, candidate_id=selected_id: (
                             CandidateSelection(candidate_id, "selected")
                         ),
@@ -250,31 +248,30 @@ class ConversationTest(unittest.TestCase):
                     ],
                 )
 
-    def test_recall_rejects_evidence_from_an_older_turn(self) -> None:
+    def test_recall_accepts_a_model_query_without_a_verbatim_quote(self) -> None:
         ollama = Ollama("http://localhost", "lfm3:1.7b", "lfm2.5-embedding-350m", 1)
-        prior_question = "What did I tell you to call me?"
         with tempfile.TemporaryDirectory() as directory:
             store = MemoryStore(Path(directory) / "memory.sqlite3")
-            response = memory_tool_request(
-                "search_memories",
-                {"evidence": prior_question, "query": "preferred name"},
-            )
+            response = memory_tool_request("search_memories", {"query": "shopping"})
             with (
                 patch.object(
                     Ollama,
                     "_post",
-                    side_effect=[response, {"message": {"content": "Sounds nice."}}],
+                    side_effect=[
+                        response,
+                        {"message": {"content": "No saved details."}},
+                    ],
                 ),
-                patch.object(MemoryStore, "search") as lookup,
+                patch.object(MemoryStore, "search", return_value=[]) as lookup,
             ):
-                answer = respond_with_memory(
+                reply, recalled = respond_with_memory(
                     ollama,
                     store,
-                    [{"role": "user", "content": prior_question}],
+                    [],
                     "What did I buy at the shop?",
                     0.55,
                     0.04,
                 )
-                self.assertEqual(answer[0].text, "Sounds nice.")
-                self.assertFalse(answer[1])
-                lookup.assert_not_called()
+            self.assertTrue(recalled)
+            self.assertEqual(reply.text, "No saved details.")
+            lookup.assert_called()

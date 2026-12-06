@@ -16,7 +16,6 @@ from memory.profile import (
     ProfileChange,
     ProfileMemory,
     mentions_subject,
-    source_clauses,
 )
 from memory.temporal import (
     DateFilter,
@@ -153,12 +152,6 @@ class MemoryStore:
                 for removed_id, retained_id in archived:
                     self._absorb_episode(connection, retained_id, removed_id)
             connection.execute("""
-                DELETE FROM memories AS source
-                WHERE source.kind = 'source' AND (source.spoken_at, source.text) IN (
-                    SELECT spoken_at, text FROM memories WHERE kind = 'episode'
-                )
-                """)
-            connection.execute("""
                 INSERT OR IGNORE INTO episode_progress (id, last_turn)
                 SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
                 """)
@@ -238,20 +231,6 @@ class MemoryStore:
         connection.execute("""
             INSERT OR IGNORE INTO profile_progress (id, last_turn)
             SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
-            """)
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS profile_evidence (
-                memory_id INTEGER NOT NULL REFERENCES memories(id),
-                turn_id INTEGER NOT NULL REFERENCES conversation_turns(id),
-                excerpt TEXT NOT NULL,
-                PRIMARY KEY (memory_id, turn_id, excerpt)
-            )
-            """)
-        connection.execute("""
-            CREATE TRIGGER IF NOT EXISTS delete_profile_evidence AFTER DELETE ON memories
-            BEGIN
-                DELETE FROM profile_evidence WHERE memory_id = OLD.id;
-            END
             """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS episode_candidates (
@@ -502,13 +481,6 @@ class MemoryStore:
                             subject_id,
                         ),
                     )
-                connection.executemany(
-                    "INSERT OR IGNORE INTO profile_evidence VALUES (?, ?, ?)",
-                    (
-                        (memory_id, item.turn_id, item.excerpt)
-                        for item in change.evidence
-                    ),
-                )
             self._consume_sources(connection, set(consumed_turn_ids))
             return True
 
@@ -735,19 +707,6 @@ class MemoryStore:
                 """)
             ]
 
-    def _consume_full_episode_source(
-        self, connection: sqlite3.Connection, source: SourceTurn, excerpt: str
-    ) -> None:
-        original = connection.execute(
-            "SELECT user_text FROM conversation_turns WHERE id = ?", (source.id,)
-        ).fetchone()
-        if (
-            original is not None
-            and original[0].strip() == excerpt.strip()
-            and len(source_clauses(original[0])) == 1
-        ):
-            self._consume_sources(connection, {source.id})
-
     def finish_episode_batch(
         self,
         ollama: Ollama,
@@ -759,6 +718,7 @@ class MemoryStore:
         *,
         summary: str | None = None,
         schedule: EventTime | None = None,
+        consume_source: bool = False,
     ) -> bool:
         text = summary if summary is not None or previous is not None else excerpt
         encoded = None
@@ -809,7 +769,8 @@ class MemoryStore:
                         "INSERT OR IGNORE INTO episode_mentions VALUES (?, ?)",
                         (previous.id, source.spoken_at),
                     )
-                self._consume_full_episode_source(connection, source, excerpt)
+                if consume_source:
+                    self._consume_sources(connection, {source.id})
                 return True
             if previous is not None:
                 updated = connection.execute(
@@ -870,8 +831,10 @@ class MemoryStore:
                         timing.event_timezone,
                     ),
                 )
-            self._link_subjects(connection, memory_id, excerpt)
-            self._consume_full_episode_source(connection, source, excerpt)
+            if text is not None:
+                self._link_subjects(connection, memory_id, text)
+            if consume_source:
+                self._consume_sources(connection, {source.id})
         return True
 
     def pending_consolidation(self) -> Memory | None:
@@ -904,10 +867,8 @@ class MemoryStore:
         combined = None
         if merge is not None and summary is not None:
             first, second = sorted((anchor, merge.peer), key=lambda memory: memory.id)
-            timing = (
-                merge.schedule
-                if merge.relationship == "correction"
-                else combine_event_times(first.schedule, second.schedule)
+            timing = merge.schedule or combine_event_times(
+                first.schedule, second.schedule
             )
             if (
                 timing is None

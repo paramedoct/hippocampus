@@ -81,6 +81,7 @@ class MemoryWorker:
                     previous,
                     summary=proposal.summary,
                     schedule=proposal.schedule,
+                    consume_source=proposal.consume_source,
                 )
                 self.wake.set()
                 if finished:
@@ -127,7 +128,6 @@ class MemoryWorker:
             recent,
             batch,
             self.store.memory_subjects(),
-            retry_rejected=True,
         )
         if not self._wait_for_idle():
             return True
