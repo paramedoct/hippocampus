@@ -87,7 +87,12 @@ class GroundedMemoryTest(unittest.TestCase):
         self.ollama = Ollama("http://localhost", "chat", "embed", 1)
 
     def learn(
-        self, text: str, changes: list[dict[str, object]], *, consumed: bool = True
+        self,
+        text: str,
+        changes: list[dict[str, object]],
+        *,
+        consumed: bool = True,
+        polish: tuple[list[str], list[str]] | None = None,
     ) -> None:
         self.store.save_turn(text, "Understood.")
         cursor, recent, batch = self.store.pending_profile_batch()
@@ -97,14 +102,18 @@ class GroundedMemoryTest(unittest.TestCase):
             "events": [],
             "consumed_turn_ids": [batch[-1].id] if consumed else [],
         }
-        with patch.object(
-            Ollama, "chat", return_value=Reply(json.dumps(response), None)
-        ) as model:
+        replies = [Reply(json.dumps(response), None)]
+        if polish:
+            replies.append(Reply(json.dumps({"profiles": polish[1]}), None))
+        with patch.object(Ollama, "chat", side_effect=replies) as model:
             review = consolidate_profile(
                 self.ollama, previous, recent, batch, self.store.memory_subjects()
             )
-        model.assert_called_once()
-        request = json.loads(model.call_args.args[0][-1]["content"])
+        self.assertEqual(model.call_count, len(replies))
+        if polish:
+            request = json.loads(model.call_args_list[1].args[0][-1]["content"])
+            self.assertEqual(request["drafts"], polish[0])
+        request = json.loads(model.call_args_list[0].args[0][-1]["content"])
         for memory in previous:
             self.assertIn(memory.text, request["existing_summaries"])
         self.assertTrue(
@@ -123,6 +132,15 @@ class GroundedMemoryTest(unittest.TestCase):
             self.learn(
                 "\n".join(item[3] for item in group),
                 [output(name, kind, text) for name, kind, _, text in group],
+                polish=(
+                    [item[3] for item in group],
+                    [
+                        f"{name} works as a {fields[1]} in {fields[0]} and enjoys {fields[2]}."
+                        if kind == "person"
+                        else f"{name} has a {fields[2]} finish, is a {fields[0]}, and has {fields[1]} of capacity."
+                        for name, kind, fields, _ in group
+                    ],
+                ),
             )
         self.assertEqual(self.store.memory_inventory(), {"profile": 6})
         rows = {row["subject"]: row for row in self.store.memory_records()}
@@ -219,20 +237,33 @@ class GroundedMemoryTest(unittest.TestCase):
         self.assertEqual(self.store.memory_records(), [record])
 
         extended = f"{first}\nMira works as a baker."
-        self.learn("Mira works as a baker.", [output("Mira", "person", extended)])
+        self.learn(
+            "Mira works as a baker.",
+            [output("Mira", "person", extended)],
+            polish=([extended], ["Mira is a baker based in Bath."]),
+        )
         (row,) = self.store.memory_records()
-        self.assertEqual((row["id"], row["text"]), (record["id"], extended))
+        self.assertEqual(
+            (row["id"], row["text"]), (record["id"], "Mira is a baker based in Bath.")
+        )
 
         corrected = {
             **output("Mira", "person", "York"),
             "action": "replace",
             "target": "Bath",
         }
-        self.learn("Mira moved to York from Bath.", [corrected])
+        self.learn(
+            "Mira moved to York from Bath.",
+            [corrected],
+            polish=(
+                ["Mira is a baker based in York."],
+                ["Mira lives in York and works as a baker."],
+            ),
+        )
         (row,) = self.store.memory_records()
         self.assertEqual(
             (row["id"], row["text"]),
-            (record["id"], "York is where Mira lives.\nMira works as a baker."),
+            (record["id"], "Mira lives in York and works as a baker."),
         )
 
     def test_multisentence_continuation_is_saved_without_evidence_checks(self) -> None:
@@ -249,10 +280,16 @@ class GroundedMemoryTest(unittest.TestCase):
             {"turn_id": 1, "excerpt": earlier},
             {"turn_id": 2, "excerpt": continuation},
         ]
-        self.learn(continuation, [change])
+        self.learn(
+            continuation,
+            [change],
+            polish=(
+                [f"사용자는 위성 개발 지원 프로그램을 만든다.\n{summary}"],
+                [summary],
+            ),
+        )
         self.assertEqual(
-            [memory.text for memory in self.store.profile_memories()],
-            [f"사용자는 위성 개발 지원 프로그램을 만든다.\n{summary}"],
+            [memory.text for memory in self.store.profile_memories()], [summary]
         )
         self.assertEqual(self.store.recent_sources(), [])
 
@@ -283,6 +320,10 @@ class GroundedMemoryTest(unittest.TestCase):
                 malformed,
                 output("user", "person", "id: 121"),
             ],
+            polish=(
+                [f"{program}\n{energy}\n{design}"],
+                [f"{program}\n{energy}\n{design}"],
+            ),
         )
         memory = next(
             item for item in self.store.profile_memories() if item.subject_id == 1
@@ -309,6 +350,33 @@ class GroundedMemoryTest(unittest.TestCase):
             self.store.profile_memories()[0].text,
             "Mira lives in Bath.\nShe works as a baker.",
         )
+
+    def test_raw_sentence_is_rewritten_with_the_entire_profile(self) -> None:
+        original = "The user builds software for satellite mission design."
+        self.learn(
+            "I make satellite mission-design software.",
+            [output("user", "person", original)],
+        )
+        raw = "I am a software engineer."
+        final = "The user is a software engineer developing satellite mission-design software."
+        self.learn(
+            raw,
+            [output("user", "person", raw)],
+            polish=([f"{original}\n{raw}"], [final]),
+        )
+        self.assertEqual(self.store.profile_memories()[0].text, final)
+
+    def test_copying_again_leaves_the_previous_profile_intact(self) -> None:
+        original = "The user builds software for satellite mission design."
+        self.learn(
+            "I make satellite mission-design software.",
+            [output("user", "person", original)],
+        )
+        raw = "I am a software engineer."
+        draft = f"{original}\n{raw}"
+        self.learn(raw, [output("user", "person", raw)], polish=([draft], [draft]))
+        self.assertEqual(self.store.profile_memories()[0].text, original)
+        self.assertEqual([row.text for row in self.store.recent_sources()], [raw])
 
     def test_regression_score_distinguishes_omission_from_contamination(self) -> None:
         self.assertEqual(

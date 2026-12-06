@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from memory.types import SourceTurn
@@ -137,6 +137,63 @@ def apply_profile_edit(
     return "\n".join(filter(None, old_parts))
 
 
+_FIRST_PERSON = re.compile(
+    r"^(?:I(?:\b|['’])|my\b|나는\s|내가\s|저는\s|제가\s)", re.IGNORECASE
+)
+_POLISH_FORMAT: dict[str, object] = {
+    "type": "object",
+    "properties": {"profiles": {"type": "array", "items": {"type": "string"}}},
+    "required": ["profiles"],
+    "additionalProperties": False,
+}
+
+
+def is_raw_profile(text: str, excerpts: set[tuple[str, ...]]) -> bool:
+    return any(
+        _FIRST_PERSON.match(part) or note_key(part) in excerpts
+        for part in note_parts(text)
+    )
+
+
+def polish_profiles(ollama: Ollama, drafts: Sequence[str]) -> list[str | None]:
+    reply = ollama.chat(
+        [
+            {
+                "role": "system",
+                "content": (
+                    "Tidy each entire profile as a coherent summary written in your own "
+                    "words, in the same language. Merge repetitions and keep every distinct "
+                    "detail, proper name, and value. Refer to the speaker in the third person. "
+                    "Do not quote their phrasing or add facts. Return one complete profile "
+                    "for each input draft in the same order."
+                ),
+            },
+            {
+                "role": "user",
+                "content": json.dumps({"drafts": drafts}, ensure_ascii=False),
+            },
+        ],
+        temperature=0,
+        max_tokens=1536,
+        response_format=_POLISH_FORMAT,
+    )
+    try:
+        data = json.loads(reply.text)
+    except ValueError:
+        data = None
+    profiles = data.get("profiles") if isinstance(data, dict) else None
+    if not isinstance(profiles, list) or len(profiles) != len(drafts):
+        return [None] * len(drafts)
+    return [
+        profile.strip()
+        if isinstance(profile, str)
+        and profile.strip()
+        and not _TURN_LABEL.search(profile)
+        else None
+        for profile in profiles
+    ]
+
+
 def consolidate_profile(
     ollama: Ollama,
     existing: Sequence[ProfileMemory],
@@ -254,6 +311,30 @@ def consolidate_profile(
                 ProfileMemory(PROFILE_KIND, updated, subject_id),
                 None if subject else MemorySubject(0, name, subject_kind),
             )
+
+    excerpts = {
+        note_key(part) for turn in (*recent, *batch) for part in note_parts(turn.text)
+    }
+    to_polish = [
+        key
+        for key, change in edits.items()
+        if change.action == "set"
+        and (
+            change.memory.subject_id in saved
+            or is_raw_profile(change.memory.text, excerpts)
+        )
+    ]
+    if to_polish:
+        polished = polish_profiles(
+            ollama, [edits[key].memory.text for key in to_polish]
+        )
+        for key, text in zip(to_polish, polished, strict=True):
+            if text is None or is_raw_profile(text, excerpts):
+                incomplete = True
+                edits.pop(key)
+                continue
+            change = edits[key]
+            edits[key] = replace(change, memory=replace(change.memory, text=text))
 
     consumed = data.get("consumed_turn_ids")
     consumed_ids = (

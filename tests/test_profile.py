@@ -242,15 +242,20 @@ class ProfileMemoryTest(unittest.TestCase):
         valid = {
             "action": "set",
             "kind": "fact",
-            "text": "Morgan lives in Pinecrest.",
+            "text": "Morgan teaches music.",
             "subject_name": "Morgan",
             "subject_kind": "person",
         }
         duplicate = {**valid, "action": "remove", "text": ""}
-        turn = SourceTurn(1, "Morgan lives in Pinecrest.", "2025-04-09T12:00:00Z")
+        turn = SourceTurn(1, "Morgan teaches music.", "2025-04-09T12:00:00Z")
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         reply = Reply(json.dumps({"changes": [valid, duplicate]}), None)
-        with patch.object(Ollama, "chat", return_value=reply):
+        summary = "Morgan lives in Birchwood and teaches music."
+        with patch.object(
+            Ollama,
+            "chat",
+            side_effect=[reply, Reply(json.dumps({"profiles": [summary]}), None)],
+        ):
             changes = consolidate_profile(
                 ollama, existing, [], [turn], [user, morgan]
             ).changes
@@ -261,7 +266,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     "set",
                     ProfileMemory(
                         "profile",
-                        "Morgan lives in Birchwood.\nMorgan lives in Pinecrest.",
+                        summary,
                         2,
                     ),
                 )
@@ -333,7 +338,11 @@ class ProfileMemoryTest(unittest.TestCase):
                 store.save_turn(text, "Okay.")
 
             def respond(messages: list[Message], **_: object) -> Reply:
-                turns = json.loads(messages[-1]["content"])["new_turns"]
+                data = json.loads(messages[-1]["content"])
+                if "drafts" in data:
+                    self.assertEqual(data["drafts"], [summary])
+                    return Reply(json.dumps({"profiles": [summary]}), None)
+                turns = data["new_turns"]
                 if len(turns) == 4:
                     return mixed
                 if turns[0] == "I like mint tea.":
@@ -347,7 +356,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 try:
                     worker.resume()
                     self.assertTrue(finished.wait(6))
-                    self.assertEqual(chat.call_count, 2)
+                    self.assertEqual(chat.call_count, 3)
                     self.assertEqual(store.pending_profile_batch(), (5, [], []))
                 finally:
                     worker.close()
@@ -680,6 +689,11 @@ class ProfileMemoryTest(unittest.TestCase):
             if options.get("response_format"):
                 data = json.loads(messages[-1]["content"])
                 self.assertNotIn("memories", data)
+                if "drafts" in data:
+                    (draft,) = data["drafts"]
+                    self.assertIn("archivist", draft)
+                    self.assertIn("Giheung", draft)
+                    return Reply(json.dumps({"profiles": [draft]}), None)
                 if data["new_turns"][0] == correction_text:
                     self.assertIn("Noname", data["existing_summaries"])
                     self.assertIn("archivist", data["existing_summaries"])
