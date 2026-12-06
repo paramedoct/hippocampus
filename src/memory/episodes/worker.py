@@ -4,10 +4,11 @@ import sqlite3
 from threading import Event, Thread
 from time import perf_counter
 
-from memory import MemoryStore
+from memory import Memory, MemoryStore
 from memory.episodes.classifier import EpisodeClassifier
 from memory.episodes.consolidation import review_candidates
 from memory.episodes.review import choose_episode
+from memory.profile import consolidate_profile
 from ollama_client import Ollama, OllamaError
 
 
@@ -42,11 +43,17 @@ class MemoryWorker:
             if self.closed.wait(0.25) or not self.idle.is_set():
                 continue
             try:
+                background_task = "episode"
                 cursor, batch = self.store.pending_episode_batch(1)
                 if not self.idle.is_set():
                     continue
                 if not batch:
-                    self._consolidate()
+                    anchor = self.store.pending_consolidation()
+                    if anchor is not None:
+                        self._consolidate(anchor)
+                    else:
+                        background_task = "profile"
+                        self._consolidate_profile()
                     continue
                 started = perf_counter()
                 self.ollama.debug(
@@ -98,14 +105,30 @@ class MemoryWorker:
                         else None,
                     )
             except (OllamaError, OSError, sqlite3.Error) as error:
-                self.ollama.debug("episode.postponed", error_type=type(error).__name__)
+                self.ollama.debug(
+                    f"{background_task}.postponed", error_type=type(error).__name__
+                )
                 if self.closed.wait(5):
                     return
                 self.wake.set()
 
-    def _consolidate(self) -> None:
-        anchor = self.store.pending_consolidation()
-        if anchor is None or not self._wait_for_idle():
+    def _consolidate_profile(self) -> None:
+        cursor, recent, batch = self.store.pending_profile_batch()
+        if not batch or not self._wait_for_idle():
+            return
+        existing = self.store.profile_memories()
+        changes = consolidate_profile(self.ollama, existing, recent, batch)
+        if changes is None:
+            raise OllamaError("Invalid profile consolidation response")
+        if not self._wait_for_idle():
+            return
+        finished = self.store.finish_profile_batch(cursor, batch[-1], existing, changes)
+        self.wake.set()
+        if finished and changes:
+            self.ollama.debug("profile.consolidated", changes=len(changes))
+
+    def _consolidate(self, anchor: Memory) -> None:
+        if not self._wait_for_idle():
             return
         reviews = review_candidates(
             self.ollama, self.store, anchor, ready=self._wait_for_idle

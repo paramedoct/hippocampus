@@ -374,8 +374,9 @@ function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
   const fits = (...values) => values.join(" ").toLowerCase().includes(search);
   const records = memory.records.filter((item) => fits(item.text, item.kind, item.speaker, item.id, item.event_date, item.event_time));
-  const searchable = records.filter((item) => item.kind === "manual" || item.kind === "episode");
-  const archived = records.filter((item) => item.kind !== "manual" && item.kind !== "episode");
+  const activeKinds = ["manual", "episode", "fact", "preference", "impression"];
+  const active = records.filter((item) => activeKinds.includes(item.kind));
+  const archived = records.filter((item) => !activeKinds.includes(item.kind));
   function excerptCard(record) {
     const item = make("article", "memory-record");
     const heading = make("div", "memory-head");
@@ -396,7 +397,7 @@ function renderMemory() {
     if (schedule.length) item.append(make("p", "memory-schedule memory-meta", `Event · ${schedule.join(" ")}`));
     return item;
   }
-  const nodes = searchable.map(excerptCard);
+  const nodes = active.map(excerptCard);
   if (!records.length) {
     nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
   }
@@ -527,7 +528,7 @@ async function poll() {
     if (state.events.length) {
       renderSelection();
       if (view === "memory" && state.events.some((event) =>
-        ["episode.finished", "turn.finished"].includes(event.event)
+        ["episode.finished", "profile.consolidated", "turn.finished"].includes(event.event)
         || (event.event === "episode.consolidated" && event.absorbed_id != null))) {
         refreshMemory().catch(() => {});
       }

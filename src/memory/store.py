@@ -8,6 +8,11 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from memory.profile import (
+    PROFILE_BATCH_SIZE,
+    ProfileChange,
+    ProfileMemory,
+)
 from memory.temporal import (
     DateFilter,
     EventTime,
@@ -122,6 +127,7 @@ class MemoryStore:
                 )
                 """)
             self._initialize_episode_history(connection)
+            self._initialize_profile(connection)
             if "merged_into" in memory_columns:
                 archived = connection.execute("""
                     SELECT source.id, retained.id
@@ -136,6 +142,125 @@ class MemoryStore:
                 INSERT OR IGNORE INTO episode_progress (id, last_turn)
                 SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
                 """)
+
+    @staticmethod
+    def _initialize_profile(connection: sqlite3.Connection) -> None:
+        if "profile_key" not in {
+            row[1] for row in connection.execute("PRAGMA table_info(memories)")
+        }:
+            connection.execute("ALTER TABLE memories ADD COLUMN profile_key TEXT")
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS memory_profile_key ON memories(profile_key)
+            WHERE profile_key IS NOT NULL
+            """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS profile_progress (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                last_turn INTEGER NOT NULL
+            )
+            """)
+        connection.execute("""
+            INSERT OR IGNORE INTO profile_progress (id, last_turn)
+            SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
+            """)
+
+    @staticmethod
+    def _profile_memories(connection: sqlite3.Connection) -> list[ProfileMemory]:
+        rows = connection.execute("""
+            SELECT profile_key, kind, text FROM memories
+            WHERE profile_key IS NOT NULL
+            ORDER BY profile_key IN ('user_name', 'preferred_address') DESC,
+                spoken_at DESC, id DESC
+            LIMIT 16
+            """)
+        return [ProfileMemory(*row) for row in rows]
+
+    def profile_memories(self) -> list[ProfileMemory]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return self._profile_memories(connection)
+
+    def pending_profile_batch(
+        self,
+    ) -> tuple[int, list[SourceTurn], list[SourceTurn]]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            cursor = int(
+                connection.execute(
+                    "SELECT last_turn FROM profile_progress WHERE id = 1"
+                ).fetchone()[0]
+            )
+            batch = [
+                SourceTurn(*row)
+                for row in connection.execute(
+                    """
+                    SELECT id, user_text, spoken_at FROM conversation_turns
+                    WHERE id > ? ORDER BY id LIMIT ?
+                    """,
+                    (cursor, PROFILE_BATCH_SIZE),
+                )
+            ]
+            if not batch:
+                return cursor, [], []
+            recent = [
+                SourceTurn(*row)
+                for row in connection.execute(
+                    """
+                    SELECT id, user_text, spoken_at FROM conversation_turns
+                    WHERE id <= ? ORDER BY id DESC LIMIT 3
+                    """,
+                    (cursor,),
+                )
+            ]
+        return cursor, recent[::-1], batch
+
+    def finish_profile_batch(
+        self,
+        cursor: int,
+        last_turn: SourceTurn,
+        existing: list[ProfileMemory],
+        changes: list[ProfileChange],
+    ) -> bool:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if changes and self._profile_memories(connection) != existing:
+                return False
+            result = connection.execute(
+                "UPDATE profile_progress SET last_turn = ? WHERE id = 1 AND last_turn = ?",
+                (last_turn.id, cursor),
+            )
+            if result.rowcount == 0:
+                return False
+            for change in changes:
+                memory = change.memory
+                if change.action == "remove":
+                    connection.execute(
+                        "DELETE FROM memories WHERE profile_key = ?", (memory.key,)
+                    )
+                    continue
+                result = connection.execute(
+                    """
+                    UPDATE memories SET kind = ?, text = ?, spoken_at = ?
+                    WHERE profile_key = ?
+                    """,
+                    (memory.kind, memory.text, last_turn.spoken_at, memory.key),
+                )
+                if result.rowcount == 0:
+                    connection.execute(
+                        """
+                        INSERT INTO memories (
+                            id, speaker, spoken_at, text, embedding_model, embedding,
+                            kind, profile_key, consolidation_pending
+                        )
+                        VALUES (?, 'user', ?, ?, '', '[]', ?, ?, 0)
+                        """,
+                        (
+                            self._next_memory_id(connection),
+                            last_turn.spoken_at,
+                            memory.text,
+                            memory.kind,
+                            memory.key,
+                        ),
+                    )
+            return True
 
     @staticmethod
     def _initialize_episode_history(connection: sqlite3.Connection) -> None:
