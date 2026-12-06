@@ -152,6 +152,13 @@ class MemoryStore:
                 for removed_id, retained_id in archived:
                     self._absorb_episode(connection, retained_id, removed_id)
             connection.execute("""
+                DELETE FROM memories AS source
+                WHERE source.kind = 'source' AND source.spoken_at IN (
+                    SELECT spoken_at FROM memories WHERE kind = 'episode'
+                    UNION SELECT spoken_at FROM episode_mentions
+                )
+                """)
+            connection.execute("""
                 INSERT OR IGNORE INTO episode_progress (id, last_turn)
                 SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
                 """)
@@ -471,6 +478,10 @@ class MemoryStore:
                             subject_id,
                         ),
                     )
+            self._consume_sources(
+                connection,
+                {turn_id for change in changes for turn_id in change.turn_ids},
+            )
             return True
 
     @staticmethod
@@ -624,6 +635,17 @@ class MemoryStore:
                 )
                 if mentions_subject(text, name)
             ),
+        )
+
+    @staticmethod
+    def _consume_sources(connection: sqlite3.Connection, turn_ids: set[int]) -> None:
+        connection.executemany(
+            """
+            DELETE FROM memories WHERE kind = 'source' AND (spoken_at, text) = (
+                SELECT spoken_at, user_text FROM conversation_turns WHERE id = ?
+            )
+            """,
+            ((turn_id,) for turn_id in turn_ids),
         )
 
     def save_turn(
@@ -783,6 +805,7 @@ class MemoryStore:
                     ),
                 )
             self._link_subjects(connection, memory_id, excerpt)
+            self._consume_sources(connection, {source.id})
         return True
 
     def pending_consolidation(self) -> Memory | None:

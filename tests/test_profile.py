@@ -34,6 +34,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     "action": "set",
                     "kind": "fact",
                     "text": "Mistral is an archivist.",
+                    "turn_ids": [1],
                 },
                 {
                     "subject_name": "Sparrow",
@@ -41,6 +42,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     "action": "set",
                     "kind": "fact",
                     "text": "Sparrow has a bronze case.",
+                    "turn_ids": [2],
                 },
             ],
             "events": [{"turn_id": 3, "excerpt": occurrence}],
@@ -85,7 +87,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     ]
                     self.assertEqual(
                         [source.text for source in store.subject_sources(person.id)],
-                        [occurrence, description],
+                        [],
                     )
                     self.assertEqual(
                         [episode.text for episode in store.subject_episodes(person.id)],
@@ -281,7 +283,7 @@ class ProfileMemoryTest(unittest.TestCase):
         }
         valid = {
             "action": "set",
-            "subject_name": "user",
+            "subject_name": "사용자",
             "subject_kind": "person",
             "kind": "preference",
             "text": "The user enjoys woodworking.",
@@ -617,8 +619,8 @@ class ProfileMemoryTest(unittest.TestCase):
                 data = json.loads(messages[-1]["content"])
                 self.assertNotIn("memories", data)
                 if data["new_turns"][0]["text"] == correction_text:
-                    self.assertIn("Noname", messages[1]["content"])
-                    self.assertIn("archivist", messages[1]["content"])
+                    self.assertIn("Noname", data["existing_summaries"])
+                    self.assertIn("archivist", data["existing_summaries"])
                     return Reply(json.dumps(correction), None)
                 self.assertEqual(len(data["new_turns"]), 2)
                 return Reply(json.dumps(initial), None)
@@ -691,5 +693,5 @@ class ProfileMemoryTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     reopened.memory_inventory(),
-                    {"fact": 1, "preference": 1, "source": 3},
+                    {"fact": 1, "preference": 1, "source": 2},
                 )
