@@ -24,29 +24,21 @@ one-off requests, and sensitive disclosures.
   Write it in your own words without assumptions about gender or motives.
 
 Use short English snake_case keys for properties, such as location or model.
-Use subject_id 1 for the user. For another person, device, place, or topic,
-reuse its subject_id from subjects only when its identity is clear. To create
-a subject, supply subject_name quoted from a new turn and subject_kind, and omit
-subject_id. Skip ambiguous references and generic names like "a friend".
+Every change must explicitly identify who or what the property describes.
+Use subject_id 1 only for a property of the user. A fact mentioned by the user
+can describe someone or something else. Keep names out of property keys.
+For another person, device, place, or topic, reuse its subject_id from subjects
+only when its identity is clear. For a new subject, use subject_id null and
+supply subject_name quoted from a new turn and subject_kind. Skip ambiguous
+references and generic names like "a friend".
 Reuse the same property key to revise or expand a memory on that subject.
 For a relationship to another known subject, use related_subject_id and a
 descriptive key such as friend_of or owned_by. The user has subject_id 1.
 Use user_name only for a stated name, and preferred_address only for a requested
 form of address. The text of either slot must be exactly the name or nickname
-given by the user. Omit either slot if the user did not supply it.
+given by the user. Omit either slot if the user did not supply it. A new name
+updates only user_name. A new form of address updates only preferred_address.
 Use other keys for habits, interests, or conversation topics.
-
-Example: with "My name is Casey", "I stayed up drawing again last night", and
-"Sketching in the evenings has been helping me unwind", output:
-{"changes":[{"action":"set","key":"user_name","kind":"fact","text":"Casey"},
-{"action":"set","key":"evening_sketching","kind":"impression",
-"text":"Lately, they unwind by sketching in the evenings."}]}
-
-Next, if Casey says "Call me C. I only sketched on vacation and stopped", output:
-{"changes":[{"action":"set","key":"preferred_address","kind":"preference","text":"C"},
-{"action":"remove","key":"evening_sketching","kind":"impression","text":""}]}
-"Call me C" changes only preferred_address. Casey is still the user's name.
-"My name is Cameron" changes only user_name.
 
 Review every new turn, then include all independent changes in the same list.
 Finding a name or nickname does not finish the review. Output at most one change
@@ -67,12 +59,12 @@ _FORMAT: dict[str, object] = {
                     "key": {"type": "string"},
                     "kind": {"type": "string", "enum": list(PROFILE_KINDS)},
                     "text": {"type": "string"},
-                    "subject_id": {"type": "integer"},
+                    "subject_id": {"type": ["integer", "null"]},
                     "subject_name": {"type": "string"},
                     "subject_kind": {"type": "string", "enum": list(SUBJECT_KINDS)},
                     "related_subject_id": {"type": "integer"},
                 },
-                "required": ["action", "key", "kind", "text"],
+                "required": ["action", "key", "kind", "text", "subject_id"],
                 "additionalProperties": False,
             },
         }
@@ -192,16 +184,17 @@ def consolidate_profile(
             or not isinstance(kind, str)
             or kind not in PROFILE_KINDS
             or not isinstance(content, str)
+            or "subject_id" not in change
         ):
             continue
         content = content.strip()
-        subject_id = change.get("subject_id", USER_SUBJECT.id)
+        subject_id = change.get("subject_id")
         subject_name = change.get("subject_name")
         subject_kind = change.get("subject_kind")
         new_subject = None
         if subject_name is not None:
             if (
-                "subject_id" in change
+                subject_id is not None
                 or not isinstance(subject_name, str)
                 or not isinstance(subject_kind, str)
                 or subject_kind not in SUBJECT_KINDS

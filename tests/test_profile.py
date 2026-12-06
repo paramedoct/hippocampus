@@ -17,6 +17,44 @@ from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
+    def test_third_party_location_requires_an_explicit_subject(self) -> None:
+        turn = SourceTurn(1, "ckc is living in pyeongtaek.", "2026-12-06T09:44:04Z")
+        changes = [
+            {
+                "action": "set",
+                "key": "location_ckc",
+                "kind": "fact",
+                "text": turn.text,
+            },
+            {
+                "action": "set",
+                "subject_id": None,
+                "subject_name": "ckc",
+                "subject_kind": "person",
+                "key": "location",
+                "kind": "fact",
+                "text": "pyeongtaek",
+            },
+        ]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                Ollama,
+                "chat",
+                return_value=Reply(json.dumps({"changes": changes}), None),
+            ),
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            parsed = consolidate_profile(ollama, [], [], [turn])
+            assert parsed is not None
+            self.assertTrue(store.finish_profile_batch(0, turn, [], parsed))
+            (record,) = store.memory_records()
+            self.assertEqual(
+                (record["subject"], record["key"], record["text"]),
+                ("ckc", "location", "pyeongtaek"),
+            )
+
     def test_existing_profile_keys_are_migrated_to_the_user(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "memory.sqlite3"
@@ -63,6 +101,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     "kind": "fact",
                     "text": location,
                     "subject_name": name,
+                    "subject_id": None,
                     "subject_kind": kind,
                 }
                 for name, kind, location in (
@@ -170,24 +209,28 @@ class ProfileMemoryTest(unittest.TestCase):
             "changes": [
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "user_name",
                     "kind": "fact",
                     "text": "Noname",
                 },
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "preferred_address",
                     "kind": "preference",
                     "text": "",
                 },
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "riverside_walks",
                     "kind": "impression",
                     "text": "They often take riverside walks after work.",
                 },
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "friend_location",
                     "kind": "impression",
                     "text": "Suwon",
@@ -202,36 +245,42 @@ class ProfileMemoryTest(unittest.TestCase):
             "changes": [
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "user_name",
                     "kind": "fact",
                     "text": "No",
                 },
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "user_name",
                     "kind": "fact",
                     "text": "Noma",
                 },
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "preferred_address",
                     "kind": "preference",
                     "text": "No",
                 },
                 {
                     "action": "remove",
+                    "subject_id": 1,
                     "key": "riverside_walks",
                     "kind": "impression",
                     "text": "",
                 },
                 {
                     "action": "remove",
+                    "subject_id": 1,
                     "key": "friend_location",
                     "kind": "impression",
                     "text": "",
                 },
                 {
                     "action": "set",
+                    "subject_id": 1,
                     "key": "friend_location",
                     "kind": "impression",
                     "text": "Giheung",
