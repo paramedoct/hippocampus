@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 
 from memory.types import MAX_MEMORY_BYTES, SourceTurn
-from ollama_client import Ollama
+from ollama_client import Message, Ollama
 
 PROFILE_KINDS = ("fact", "preference", "impression")
 PROFILE_BATCH_SIZE = 4
@@ -32,8 +32,11 @@ only when its identity is clear. For a new subject, use subject_id null and
 supply subject_name quoted from a new turn and subject_kind. Skip ambiguous
 references and generic names like "a friend".
 Reuse the same property key to revise or expand a memory on that subject.
-For a relationship to another known subject, use related_subject_id and a
-descriptive key such as friend_of or owned_by. The user has subject_id 1.
+Use related_subject_id only for a relationship between two distinct subjects.
+For friend_of or owned_by, the subject is the friend or owned thing and the
+related subject is the friend or owner on the other end. If the subject is new,
+declare it by name as above. Save independent properties such as location as
+separate changes on the subject they describe, without related_subject_id.
 Use user_name only for a stated name, and preferred_address only for a requested
 form of address. The text of either slot must be exactly the name or nickname
 given by the user. Omit either slot if the user did not supply it. A new name
@@ -59,8 +62,14 @@ _FORMAT: dict[str, object] = {
                     "key": {"type": "string"},
                     "kind": {"type": "string", "enum": list(PROFILE_KINDS)},
                     "text": {"type": "string"},
-                    "subject_id": {"type": ["integer", "null"]},
-                    "subject_name": {"type": "string"},
+                    "subject_id": {
+                        "type": ["integer", "null"],
+                        "description": "ID of the actual owner of the property, or null for a newly named subject. The speaker's ID is only for the speaker's own properties.",
+                    },
+                    "subject_name": {
+                        "type": "string",
+                        "description": "Name quoted from a new turn when the property belongs to a subject without an ID.",
+                    },
                     "subject_kind": {"type": "string", "enum": list(SUBJECT_KINDS)},
                     "related_subject_id": {"type": "integer"},
                 },
@@ -134,28 +143,54 @@ def consolidate_profile(
     batch: Sequence[SourceTurn],
     subjects: Sequence[MemorySubject] = (USER_SUBJECT,),
 ) -> list[ProfileChange] | None:
-    reply = ollama.chat(
-        [
-            {"role": "system", "content": _INSTRUCTIONS},
+    messages: list[Message] = [
+        {"role": "system", "content": _INSTRUCTIONS},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "memories": [asdict(memory) for memory in existing],
+                    "subjects": [asdict(subject) for subject in subjects],
+                    "earlier_turns": [asdict(turn) for turn in recent],
+                    "new_turns": [asdict(turn) for turn in batch],
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+    for _ in range(2):
+        reply = ollama.chat(
+            messages, temperature=0, max_tokens=1024, response_format=_FORMAT
+        )
+        parsed = _parse_profile_changes(reply.text, existing, batch, subjects)
+        if parsed is not None:
+            return parsed
+        messages = [
+            *messages,
+            {"role": "assistant", "content": reply.text},
             {
                 "role": "user",
-                "content": json.dumps(
-                    {
-                        "memories": [asdict(memory) for memory in existing],
-                        "subjects": [asdict(subject) for subject in subjects],
-                        "earlier_turns": [asdict(turn) for turn in recent],
-                        "new_turns": [asdict(turn) for turn in batch],
-                    },
-                    ensure_ascii=False,
+                "content": (
+                    "The previous response failed validation. Reprocess the original new_turns "
+                    "and return the complete changes object. A relationship must connect two "
+                    "different subjects. Use the ID of the subject the property describes, "
+                    "or use null with a grounded subject_name and subject_kind for a new subject. "
+                    "If you put a subject name in a property key, move that name to subject_name "
+                    "and use only the property as the key. Put independent properties in their own changes."
                 ),
             },
-        ],
-        temperature=0,
-        max_tokens=1024,
-        response_format=_FORMAT,
-    )
+        ]
+    return None
+
+
+def _parse_profile_changes(
+    response: str,
+    existing: Sequence[ProfileMemory],
+    batch: Sequence[SourceTurn],
+    subjects: Sequence[MemorySubject],
+) -> list[ProfileChange] | None:
     try:
-        result = json.loads(reply.text)
+        result = json.loads(response)
     except ValueError:
         return None
     if not isinstance(result, dict):
@@ -214,6 +249,41 @@ def consolidate_profile(
                 continue
         elif type(subject_id) is not int or subject_id not in subject_ids:
             continue
+        if action == "set" and subject_id == USER_SUBJECT.id:
+            location_key = re.fullmatch(r"(?:location_(.+)|(.+)_location)", key)
+            if location_key:
+                qualifier = location_key[1] or location_key[2]
+                # A misfiled location can be reassigned only when the source explicitly
+                # states both the named person and their residence.
+                residence = re.fullmatch(
+                    r"(?P<name>[\w-]+)(?:\s+\([^()]+\))?\s+(?:lives|is living|resides)\s+in\s+(?P<place>[^.!?]+)[.!?]?",
+                    content,
+                    re.IGNORECASE,
+                )
+                if residence:
+                    place = residence["place"].strip()
+                    source = re.compile(
+                        r"(?<!\w)(?P<name>[\w-]+)"
+                        + r"\s+(?:lives|is living|resides)\s+in\s+"
+                        + re.escape(place)
+                        + r"(?=\s*(?:[.!?]|$))",
+                        re.IGNORECASE,
+                    )
+                    names = {
+                        match["name"].casefold(): match["name"]
+                        for turn in batch
+                        for match in source.finditer(turn.text)
+                        if match["name"].casefold() in qualifier.split("_")
+                        and match["name"].casefold()
+                        not in {"i", "you", "he", "she", "we", "they", "it"}
+                    }
+                    if len(names) != 1:
+                        return None
+                    normalized, name = next(iter(names.items()))
+                    known = named_subjects.get((normalized, "person"))
+                    subject_id = known.id if known else 0
+                    new_subject = None if known else MemorySubject(0, name, "person")
+                    key, content = "location", place
         if subject_id != USER_SUBJECT.id and key in ("user_name", "preferred_address"):
             continue
         related_id = change.get("related_subject_id")
@@ -223,7 +293,7 @@ def consolidate_profile(
             or related_id == subject_id
             or key in ("user_name", "preferred_address")
         ):
-            continue
+            return None
         previous = existing_by_key.get((subject_id, key))
         if action == "remove":
             if previous is None or previous.kind != kind:

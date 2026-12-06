@@ -17,31 +17,86 @@ from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
-    def test_third_party_location_requires_an_explicit_subject(self) -> None:
-        turn = SourceTurn(1, "ckc is living in pyeongtaek.", "2026-12-06T09:44:04Z")
-        changes = [
-            {
-                "action": "set",
-                "key": "location_ckc",
-                "kind": "fact",
-                "text": turn.text,
-            },
-            {
-                "action": "set",
-                "subject_id": None,
-                "subject_name": "ckc",
-                "subject_kind": "person",
-                "key": "location",
-                "kind": "fact",
-                "text": "pyeongtaek",
-            },
-        ]
+    def test_self_relationship_is_retried_before_applying_profile_changes(self) -> None:
+        turn = SourceTurn(1, "My friend Rowan lives in Dublin.", "2026-12-06T09:44:04Z")
+        relationship = {
+            "action": "set",
+            "key": "friend_of",
+            "kind": "fact",
+            "text": "Rowan is my friend.",
+            "subject_id": 1,
+            "related_subject_id": 1,
+        }
+        invalid = Reply(
+            json.dumps(
+                {"changes": [{**relationship, "action": "remove"}, relationship]}
+            ),
+            None,
+        )
+        rowan = {"subject_id": None, "subject_name": "Rowan", "subject_kind": "person"}
+        corrected = Reply(
+            json.dumps(
+                {
+                    "changes": [
+                        {**relationship, **rowan},
+                        {
+                            **rowan,
+                            "action": "set",
+                            "key": "location",
+                            "kind": "fact",
+                            "text": "Dublin",
+                        },
+                    ]
+                }
+            ),
+            None,
+        )
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with patch.object(Ollama, "chat", side_effect=[invalid, invalid]):
+            self.assertIsNone(consolidate_profile(ollama, [], [], [turn]))
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Ollama, "chat", side_effect=[invalid, corrected]) as chat,
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            parsed = consolidate_profile(ollama, [], [], [turn])
+            assert parsed is not None
+            self.assertEqual(chat.call_count, 2)
+            self.assertTrue(store.finish_profile_batch(0, turn, [], parsed))
+            self.assertEqual(
+                {
+                    (record["subject"], record["key"], record["related_subject"])
+                    for record in store.memory_records()
+                },
+                {("Rowan", "friend_of", "user"), ("Rowan", "location", None)},
+            )
+
+    def test_misfiled_location_is_reassigned_when_the_source_names_its_owner(
+        self,
+    ) -> None:
+        turn = SourceTurn(1, "Hazel lives in Fairhaven.", "2025-04-09T12:00:00Z")
+        misfiled = Reply(
+            json.dumps(
+                {
+                    "changes": [
+                        {
+                            "action": "set",
+                            "subject_id": 1,
+                            "key": "friend_hazel_location",
+                            "kind": "fact",
+                            "text": "Hazle lives in Fairhaven",
+                        }
+                    ]
+                }
+            ),
+            None,
+        )
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(
                 Ollama,
                 "chat",
-                return_value=Reply(json.dumps({"changes": changes}), None),
+                return_value=misfiled,
             ),
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
@@ -52,7 +107,7 @@ class ProfileMemoryTest(unittest.TestCase):
             (record,) = store.memory_records()
             self.assertEqual(
                 (record["subject"], record["key"], record["text"]),
-                ("ckc", "location", "pyeongtaek"),
+                ("Hazel", "location", "Fairhaven"),
             )
 
     def test_existing_profile_keys_are_migrated_to_the_user(self) -> None:
