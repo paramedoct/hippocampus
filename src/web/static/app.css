@@ -186,12 +186,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   color: var(--muted); font-size: .72rem; overflow-wrap: anywhere;
 }
 .memory-meta { font-size: .78rem; }
-.memory-fields {
-  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
-  gap: .3rem .75rem; margin: .6rem 0 0; align-items: baseline;
-}
-.memory-fields dt { color: var(--muted); font-size: .78rem; }
-.memory-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-summary { margin: .6rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-delete { padding: .2rem .5rem; font-size: .78rem; }
 .memory-delete:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
 .memory-delete:disabled { opacity: .5; cursor: default; }

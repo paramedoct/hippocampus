@@ -205,10 +205,10 @@ class Ollama:
                 self.debug("ollama.thinking", detail={"text": "".join(thinking)})
         raise OllamaError(f"Ollama stream ended before completion: {path}")
 
-    def embed(self, text: str) -> tuple[float, ...]:
+    def embed(self, text: str, *, truncate: bool = False) -> tuple[float, ...]:
         data = self._post(
             "/api/embed",
-            {"model": self.embedding_model, "input": text, "truncate": False},
+            {"model": self.embedding_model, "input": text, "truncate": truncate},
         )
         embeddings = data.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != 1:

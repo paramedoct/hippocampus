@@ -240,7 +240,7 @@ class WebSessionTest(unittest.TestCase):
                     for record in first.store.memory_records()
                     if record["kind"] == "episode"
                 )
-                self.assertIsNone(episode["key"])
+                self.assertIsNone(episode["subject_id"])
                 self.assertEqual(episode["text"], fact)
             finally:
                 first.close()

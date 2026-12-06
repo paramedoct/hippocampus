@@ -379,8 +379,7 @@ function renderMemory() {
   const labelFor = (record) => record.reference ?? `#${record.id}`;
   const records = memory.records.filter((item) => fits(
     labelFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
-    item.event_date, item.event_time, item.event_timezone, item.subject_kind, item.related_subject,
-    item.mentioned_subjects?.join(" "),
+    item.event_date, item.event_time, item.event_timezone, item.subject_kind, item.subject,
   ));
   const activeKinds = ["manual", "episode", "fact", "preference", "impression"];
   const active = records.filter((item) => activeKinds.includes(item.kind));
@@ -392,8 +391,12 @@ function renderMemory() {
     const identity = make("div", "memory-identity");
     const tags = make("div", "memory-tags");
     const label = labelFor(record);
-    tags.append(make(record.subject_id == null ? "h3" : "h4", "memory-title", record.key ?? label));
-    if (record.kind) tags.append(make("span", "memory-kind", record.kind));
+    if (record.subject_id == null) {
+      tags.append(make("h3", "memory-title", label));
+      if (record.kind) tags.append(make("span", "memory-kind", record.kind));
+    } else {
+      tags.append(make("h5", "memory-title", record.kind));
+    }
     identity.append(tags);
     const remove = make("button", "pill follow memory-delete", "Delete");
     remove.type = "button";
@@ -401,42 +404,31 @@ function renderMemory() {
     remove.setAttribute("aria-label", `Delete memory ${label}`);
     remove.addEventListener("click", () => deleteMemory(record.id, label, remove));
     heading.append(identity, remove);
-    const fields = make("dl", "memory-fields");
-    for (const [label, value] of [
-      ["Value", record.text],
-      ["Related subject", record.related_subject],
-      ["Mentions", record.mentioned_subjects?.join(", ") || null],
-      ["Speaker", record.speaker],
-      ["Spoken at", record.spoken_at],
-      ["Event date", record.event_date],
-      ["Event time", record.event_time],
-      ["Event timezone", record.event_timezone],
-    ]) {
-      if (value == null) continue;
-      fields.append(make("dt", "", label), make("dd", "", value));
-    }
-    item.append(heading, fields);
+    item.append(heading, make("p", "memory-summary", record.text));
     return item;
   }
-  const subjects = new Map();
+  const subjectKinds = new Map();
   const standalone = [];
   for (const record of active) {
     if (record.subject_id == null) {
       standalone.push(record);
       continue;
     }
+    if (!subjectKinds.has(record.subject_kind)) subjectKinds.set(record.subject_kind, new Map());
+    const subjects = subjectKinds.get(record.subject_kind);
     if (!subjects.has(record.subject_id)) subjects.set(record.subject_id, []);
     subjects.get(record.subject_id).push(record);
   }
   const nodes = [];
-  for (const group of subjects.values()) {
-    const [first] = group;
+  for (const [kind, subjects] of subjectKinds) {
     const section = make("section", "memory-subject");
-    const title = make("h3", "memory-subject-title", first.subject);
-    if (first.subject_kind) title.append(make("span", "memory-kind", first.subject_kind));
-    const members = make("div", "memory-records");
-    members.append(...group.map(memoryCard));
-    section.append(title, members);
+    section.append(make("h3", "memory-subject-title", kind));
+    for (const group of subjects.values()) {
+      const title = make("h4", "memory-subject-title", group[0].subject);
+      const members = make("div", "memory-records");
+      members.append(...group.map(memoryCard));
+      section.append(title, members);
+    }
     nodes.push(section);
   }
   nodes.push(...standalone.map(memoryCard));

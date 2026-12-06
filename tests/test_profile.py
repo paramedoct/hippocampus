@@ -31,14 +31,16 @@ class ProfileMemoryTest(unittest.TestCase):
                 {
                     "subject_name": "Mistral",
                     "subject_kind": "person",
-                    "key": "occupation",
-                    "text": "archivist",
+                    "action": "set",
+                    "kind": "fact",
+                    "text": "Mistral is an archivist.",
                 },
                 {
                     "subject_name": "Sparrow",
                     "subject_kind": "device",
-                    "key": "case_material",
-                    "text": "bronze",
+                    "action": "set",
+                    "kind": "fact",
+                    "text": "Sparrow has a bronze case.",
                 },
             ],
             "events": [{"turn_id": 3, "excerpt": occurrence}],
@@ -91,10 +93,10 @@ class ProfileMemoryTest(unittest.TestCase):
                     )
                     self.assertEqual(
                         {
-                            (memory.key, memory.text)
+                            (memory.kind, memory.text)
                             for memory in store.profile_memories()
                         },
-                        {("occupation", "archivist"), ("case_material", "bronze")},
+                        {("fact", description), ("fact", device_description)},
                     )
                 finally:
                     worker.close()
@@ -112,7 +114,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     [
                         ProfileChange(
                             "set",
-                            ProfileMemory("hobby", "fact", "Weaving", 0),
+                            ProfileMemory("fact", "Lark enjoys weaving.", 0),
                             MemorySubject(0, "Lark", "person"),
                         )
                     ],
@@ -129,7 +131,7 @@ class ProfileMemoryTest(unittest.TestCase):
             record = next(
                 record for record in store.memory_records() if record["id"] == source.id
             )
-            self.assertEqual(record["mentioned_subjects"], ["Lark"])
+            self.assertNotIn("mentioned_subjects", record)
             self.assertTrue(store.delete_memory(source.id))
             self.assertEqual(store.subject_sources(subject.id), [])
 
@@ -188,9 +190,9 @@ class ProfileMemoryTest(unittest.TestCase):
                     "changes": [
                         {
                             "action": "set",
-                            "key": "location",
+                            "subject_kind": "person",
                             "kind": "fact",
-                            "text": "Mapleford",
+                            "text": turn.text,
                             "subject_name": "Aster",
                         }
                     ]
@@ -212,11 +214,10 @@ class ProfileMemoryTest(unittest.TestCase):
             self.assertEqual(
                 (
                     record["subject"],
-                    record["key"],
+                    record["kind"],
                     record["text"],
-                    record["related_subject"],
                 ),
-                ("Aster", "location", "Mapleford", None),
+                ("Aster", "fact", turn.text),
             )
             self.assertEqual(chat.call_count, 1)
             messages = chat.call_args.args[0]
@@ -226,71 +227,26 @@ class ProfileMemoryTest(unittest.TestCase):
                 "subject_id", json.dumps(chat.call_args.kwargs["response_format"])
             )
 
-    def test_conflicting_subject_fields_cannot_overwrite_or_remove_a_memory(
-        self,
-    ) -> None:
+    def test_duplicate_category_updates_cannot_overwrite_a_summary(self) -> None:
         user = MemorySubject(1, "user", "person")
-        neighbor = MemorySubject(2, "Morgan", "person")
-        sibling = MemorySubject(3, "Sidney", "person")
-        existing = [
-            ProfileMemory("location", "fact", "Birchwood"),
-            ProfileMemory(
-                "sibling_of", "fact", "Morgan and Sidney are siblings.", 2, 3
-            ),
-        ]
-        location = {
+        morgan = MemorySubject(2, "Morgan", "person")
+        existing = [ProfileMemory("fact", "Morgan lives in Birchwood.", morgan.id)]
+        valid = {
             "action": "set",
             "kind": "fact",
-            "key": "location",
-            "text": "Pinecrest",
+            "text": "Morgan lives in Pinecrest.",
+            "subject_name": "Morgan",
+            "subject_kind": "person",
         }
-        invalid = Reply(
-            json.dumps(
-                {
-                    "changes": [
-                        {
-                            **location,
-                            "action": "remove",
-                            "text": "",
-                            "subject_name": "user",
-                            "related_subject_name": "Morgan",
-                        },
-                        {
-                            **location,
-                            "subject_name": "user",
-                            "related_subject_name": "Morgan",
-                        },
-                        {
-                            **location,
-                            "key": "friend_of",
-                            "text": "Morgan is my friend.",
-                            "subject_name": "user",
-                            "related_subject_name": "Sidney",
-                        },
-                        {
-                            **location,
-                            "action": "remove",
-                            "key": "sibling_of",
-                            "text": "",
-                            "subject_name": "Morgan",
-                            "related_subject_name": "user",
-                        },
-                        {**location, "subject_name": "Morgan"},
-                    ]
-                }
-            ),
-            None,
-        )
+        duplicate = {**valid, "action": "remove", "text": ""}
         turn = SourceTurn(1, "Morgan lives in Pinecrest.", "2025-04-09T12:00:00Z")
         ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with patch.object(Ollama, "chat", return_value=invalid):
+        reply = Reply(json.dumps({"changes": [valid, duplicate]}), None)
+        with patch.object(Ollama, "chat", return_value=reply):
             changes = consolidate_profile(
-                ollama, existing, [], [turn], [user, neighbor, sibling]
+                ollama, existing, [], [turn], [user, morgan]
             ).changes
-        self.assertEqual(
-            changes,
-            [ProfileChange("set", ProfileMemory("location", "fact", "Pinecrest", 2))],
-        )
+        self.assertEqual(changes, [])
 
     def test_pending_profile_batches_stay_within_each_conversation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -319,19 +275,19 @@ class ProfileMemoryTest(unittest.TestCase):
         rejected = {
             "action": "set",
             "subject_name": "user",
-            "related_subject_name": "user",
-            "key": "friend_of",
+            "subject_kind": "device",
             "kind": "fact",
             "text": "A relationship with the same subject at both ends.",
         }
         valid = {
             "action": "set",
             "subject_name": "user",
-            "key": "hobby",
+            "subject_kind": "person",
             "kind": "preference",
-            "text": "Woodworking",
+            "text": "The user enjoys woodworking.",
         }
-        later = {**valid, "key": "drink", "text": "Mint tea"}
+        summary = "The user enjoys woodworking and likes mint tea."
+        later = {**valid, "text": summary}
         mixed = Reply(json.dumps({"changes": [rejected, valid]}), None)
         rejected_logged = Event()
         finished = Event()
@@ -342,8 +298,7 @@ class ProfileMemoryTest(unittest.TestCase):
             if (
                 record["event"] == "profile.consolidated"
                 and rejected_logged.is_set()
-                and {memory.key for memory in store.profile_memories()}
-                == {"hobby", "drink"}
+                and store.profile_memories() == [ProfileMemory("preference", summary)]
             ):
                 finished.set()
 
@@ -379,59 +334,37 @@ class ProfileMemoryTest(unittest.TestCase):
                 finally:
                     worker.close()
 
-    def test_self_relationship_is_skipped_without_a_second_request(self) -> None:
+    def test_relationship_and_location_share_one_fact_summary(self) -> None:
         turn = SourceTurn(1, "My friend Rowan lives in Dublin.", "2026-12-06T09:44:04Z")
-        relationship = {
-            "action": "set",
-            "key": "friend_of",
-            "kind": "fact",
-            "text": "Rowan is my friend.",
-            "subject_name": "user",
-            "related_subject_name": "user",
-        }
-        invalid = Reply(
-            json.dumps(
-                {"changes": [{**relationship, "action": "remove"}, relationship]}
-            ),
-            None,
-        )
-        rowan = {"subject_name": "Rowan", "subject_kind": "person"}
-        corrected = Reply(
+        summary = "Rowan is the user's friend and lives in Dublin."
+        reply = Reply(
             json.dumps(
                 {
                     "changes": [
-                        relationship,
-                        {**relationship, **rowan},
                         {
-                            **rowan,
                             "action": "set",
-                            "key": "location",
                             "kind": "fact",
-                            "text": "Dublin",
-                        },
+                            "text": summary,
+                            "subject_name": "Rowan",
+                            "subject_kind": "person",
+                        }
                     ]
                 }
             ),
             None,
         )
         ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with patch.object(Ollama, "chat", return_value=invalid):
-            self.assertEqual(consolidate_profile(ollama, [], [], [turn]).changes, [])
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(Ollama, "chat", return_value=corrected) as chat,
+            patch.object(Ollama, "chat", return_value=reply) as chat,
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
-            parsed = consolidate_profile(ollama, [], [], [turn]).changes
-            assert parsed is not None
+            changes = consolidate_profile(ollama, [], [], [turn]).changes
             chat.assert_called_once()
-            self.assertTrue(store.finish_profile_batch(0, turn, [], parsed))
+            self.assertTrue(store.finish_profile_batch(0, turn, [], changes))
+            (record,) = store.memory_records()
             self.assertEqual(
-                {
-                    (record["subject"], record["key"], record["related_subject"])
-                    for record in store.memory_records()
-                },
-                {("Rowan", "friend_of", "user"), ("Rowan", "location", None)},
+                (record["reference"], record["text"]), ("Rowan.fact", summary)
             )
 
     def test_new_subject_name_must_appear_in_the_new_turns(self) -> None:
@@ -443,7 +376,7 @@ class ProfileMemoryTest(unittest.TestCase):
                         {
                             "action": "set",
                             "subject_name": "Hazle",
-                            "key": "location",
+                            "subject_kind": "person",
                             "kind": "fact",
                             "text": "Fairhaven",
                         }
@@ -476,15 +409,63 @@ class ProfileMemoryTest(unittest.TestCase):
                         9, 'user', '2026-12-01', 'Giheung', '', '[]', 'fact', 'friend_location'
                     )
                     """)
+                connection.execute("""
+                    INSERT INTO memories VALUES (
+                        8, 'user', '2026-11-30', 'Archivist', '', '[]', 'fact', 'occupation'
+                    )
+                    """)
             store = MemoryStore(database)
             self.assertEqual(
-                store.profile_memories(),
-                [ProfileMemory("friend_location", "fact", "Giheung")],
+                MemoryStore(database).profile_memories(),
+                [
+                    ProfileMemory(
+                        "fact", "Friend location: Giheung\nOccupation: Archivist"
+                    )
+                ],
             )
             (record,) = store.memory_records()
             self.assertEqual((record["id"], record["subject"]), (9, "user"))
 
-    def test_subject_overview_preserves_scoped_facts_and_shared_episodes(self) -> None:
+    def test_opening_migrated_database_updates_summary_separators(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            MemoryStore(database)
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute(
+                    """
+                    INSERT INTO memories (id, speaker, spoken_at, kind, text, embedding_model, embedding)
+                    VALUES (1, 'user', '2026-12-01', 'fact', ?, 'embed', '[1]')
+                    """,
+                    (
+                        "Occupation — Archivist, often working late — especially on Mondays.",
+                    ),
+                )
+                connection.execute(
+                    "INSERT INTO memory_vectors VALUES (1, 'embed', '[1]')"
+                )
+            self.assertEqual(
+                MemoryStore(database).profile_memories(),
+                [
+                    ProfileMemory(
+                        "fact",
+                        "Occupation: Archivist, often working late — especially on Mondays.",
+                    )
+                ],
+            )
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT * FROM memory_vectors").fetchall(), []
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT embedding_model FROM memories"
+                    ).fetchone(),
+                    ("",),
+                )
+
+    def test_subject_recall_returns_every_category_even_without_subject_argument(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "memory.sqlite3"
             store = MemoryStore(database)
@@ -499,7 +480,6 @@ class ProfileMemoryTest(unittest.TestCase):
             changes = [
                 {
                     "action": "set",
-                    "key": "location",
                     "kind": "fact",
                     "text": location,
                     "subject_name": name,
@@ -531,25 +511,14 @@ class ProfileMemoryTest(unittest.TestCase):
             bulk = [
                 ProfileChange(
                     "set",
-                    ProfileMemory(f"interest_{index}", "fact", f"Interest {index}"),
-                )
-                for index in range(17)
-            ]
-            bulk.append(
-                ProfileChange(
-                    "set",
                     ProfileMemory(
-                        "friend_of",
-                        "fact",
-                        "Mina is my friend.",
-                        mina,
-                        subjects["user"],
+                        "fact", "Mina is my friend and lives in Suwon.", mina
                     ),
-                )
-            )
-            bulk.append(
-                ProfileChange("set", ProfileMemory("location", "fact", "Suwon", mina))
-            )
+                ),
+                ProfileChange(
+                    "set", ProfileMemory("preference", "Mina prefers mint tea.", mina)
+                ),
+            ]
             self.assertTrue(
                 store.finish_profile_batch(
                     1,
@@ -558,55 +527,48 @@ class ProfileMemoryTest(unittest.TestCase):
                     bulk,
                 )
             )
-            locations = {
-                memory.subject_id: memory.text
-                for memory in store.profile_memories()
-                if memory.key == "location"
-            }
-            self.assertEqual(locations, {mina: "Suwon", atlas: "Studio"})
             references = {
                 record["reference"]
                 for record in store.memory_records()
-                if record["key"] == "location"
+                if record["subject_id"] is not None
             }
-            self.assertEqual(references, {"Mina.location", "Atlas.location"})
+            self.assertEqual(references, {"Mina.fact", "Mina.preference", "Atlas.fact"})
             with patch.object(Ollama, "embed", return_value=(1.0,)):
                 matches = store.search(ollama, "location", include_profile=True)
             self.assertTrue(references <= {match.reference for match in matches})
-            question = "What do you remember about me?"
-
-            def chat(messages: list[Message], **options: object) -> Reply:
-                if "tools" in options:
-                    return Reply(
-                        "",
-                        None,
-                        ToolCall(
-                            "search_memories",
-                            {
-                                "query": "user profile",
-                                "evidence": question,
-                                "subject": "user",
-                            },
-                        ),
+            for question, query, subject in (
+                ("What do you remember about Mina?", "Mina profile", "Mina"),
+                ("What do you remember about Mina?", "profile", None),
+                ("Where does my friend live?", "friend location", None),
+            ):
+                with self.subTest(question=question, query=query, subject=subject):
+                    arguments: dict[str, object] = {
+                        "query": query,
+                        "evidence": question,
+                    }
+                    if subject is not None:
+                        arguments["subject"] = subject
+                    route = Reply("", None, ToolCall("search_memories", arguments))
+                    mina_matches = [
+                        match for match in matches if match.subject_id == mina
+                    ]
+                    with (
+                        patch.object(
+                            Ollama, "chat", side_effect=[route, Reply("Overview", None)]
+                        ) as chat,
+                        patch.object(store, "search", return_value=mina_matches),
+                    ):
+                        reply, recalled = respond_with_memory(
+                            ollama, store, [], question, 0.5, 0.05
+                        )
+                    self.assertTrue(recalled)
+                    self.assertEqual(reply.text, "Overview")
+                    _, overview = chat.call_args.kwargs["tool_result"]
+                    self.assertEqual(
+                        overview,
+                        "Mina (person)\n\nPreference\nMina prefers mint tea.\n\n"
+                        "Fact\nMina is my friend and lives in Suwon.",
                     )
-                tool_result = options["tool_result"]
-                assert isinstance(tool_result, tuple)
-                overview = json.loads(tool_result[1])
-                self.assertEqual(len(overview["facts"]), 18)
-                self.assertTrue(
-                    any(fact["key"] == "interest_0" for fact in overview["facts"])
-                )
-                self.assertTrue(
-                    any(fact["subject"] == "Mina" for fact in overview["facts"])
-                )
-                return Reply("Overview", None)
-
-            with patch.object(Ollama, "chat", side_effect=chat):
-                reply, recalled = respond_with_memory(
-                    ollama, store, [], question, 0.5, 0.05
-                )
-            self.assertTrue(recalled)
-            self.assertEqual(reply.text, "Overview")
 
     def test_profile_survives_reset_and_is_rewritten_after_correction(self) -> None:
         consolidated = Event()
@@ -615,36 +577,22 @@ class ProfileMemoryTest(unittest.TestCase):
             if record["event"] == "profile.consolidated":
                 consolidated.set()
 
+        def change(kind: str, text: str, action: str = "set") -> dict[str, str]:
+            return {
+                "action": action,
+                "subject_name": "user",
+                "subject_kind": "person",
+                "kind": kind,
+                "text": text,
+            }
+
         initial = {
             "changes": [
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "user_name",
-                    "kind": "fact",
-                    "text": "Noname",
-                },
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "preferred_address",
-                    "kind": "preference",
-                    "text": "",
-                },
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "riverside_walks",
-                    "kind": "impression",
-                    "text": "They often take riverside walks after work.",
-                },
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "friend_location",
-                    "kind": "impression",
-                    "text": "Suwon",
-                },
+                change(
+                    "fact",
+                    "The user's name is Noname. Their friend lives in Suwon. The user is an archivist.",
+                ),
+                change("impression", "They often take riverside walks after work."),
             ]
         }
         correction_text = (
@@ -653,48 +601,12 @@ class ProfileMemoryTest(unittest.TestCase):
         )
         correction = {
             "changes": [
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "user_name",
-                    "kind": "fact",
-                    "text": "No",
-                },
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "user_name",
-                    "kind": "fact",
-                    "text": "Noma",
-                },
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "preferred_address",
-                    "kind": "preference",
-                    "text": "No",
-                },
-                {
-                    "action": "remove",
-                    "subject_name": "user",
-                    "key": "riverside_walks",
-                    "kind": "impression",
-                    "text": "",
-                },
-                {
-                    "action": "remove",
-                    "subject_name": "user",
-                    "key": "friend_location",
-                    "kind": "impression",
-                    "text": "",
-                },
-                {
-                    "action": "set",
-                    "subject_name": "user",
-                    "key": "friend_location",
-                    "kind": "impression",
-                    "text": "Giheung",
-                },
+                change(
+                    "fact",
+                    "The user's name is Noma. Their friend lives in Giheung. The user is an archivist.",
+                ),
+                change("preference", "The user prefers to be called No."),
+                change("impression", "", "remove"),
             ]
         }
 
@@ -703,17 +615,15 @@ class ProfileMemoryTest(unittest.TestCase):
                 data = json.loads(messages[-1]["content"])
                 self.assertNotIn("memories", data)
                 if data["new_turns"][0]["text"] == correction_text:
-                    self.assertEqual(
-                        data["new_turns"][0]["text"],
-                        correction_text,
-                    )
+                    self.assertIn("Noname", messages[1]["content"])
+                    self.assertIn("archivist", messages[1]["content"])
                     return Reply(json.dumps(correction), None)
                 self.assertEqual(len(data["new_turns"]), 2)
                 return Reply(json.dumps(initial), None)
             prompt = messages[0]["content"]
             self.assertIn("Noma", prompt)
             self.assertNotIn("Noname", prompt)
-            self.assertIn('"text": "No"', prompt)
+            self.assertIn("prefers to be called No", prompt)
             self.assertNotIn("riverside walks", prompt)
             return Reply("Hey, No!", None)
 
@@ -724,7 +634,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 "http://localhost", "chat", "embed", 1, trace=Trace(listener=trace)
             )
             store.save_turn(
-                "My name is Noname. I walked by the river today. My friend lives in Suwon.",
+                "My name is Noname. I am an archivist. I walked by the river today. My friend lives in Suwon.",
                 "Hi!",
             )
             store.save_turn("I took the same walk after work again.", "Nice.")
@@ -768,17 +678,16 @@ class ProfileMemoryTest(unittest.TestCase):
                 self.assertFalse(recalled)
                 self.assertEqual(
                     {
-                        record["key"]: record["text"]
+                        record["kind"]: record["text"]
                         for record in reopened.memory_records()
-                        if record["key"] is not None
+                        if record["subject_id"] is not None
                     },
                     {
-                        "user_name": "Noma",
-                        "preferred_address": "No",
-                        "friend_location": "Giheung",
+                        "fact": "The user's name is Noma. Their friend lives in Giheung. The user is an archivist.",
+                        "preference": "The user prefers to be called No.",
                     },
                 )
                 self.assertEqual(
                     reopened.memory_inventory(),
-                    {"fact": 1, "preference": 1, "impression": 1, "source": 3},
+                    {"fact": 1, "preference": 1, "source": 3},
                 )

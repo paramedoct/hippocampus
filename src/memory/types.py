@@ -28,6 +28,7 @@ class Match:
     memory: Memory
     score: float
     reference: str | None = None
+    subject_id: int | None = None
 
 
 @dataclass(frozen=True)

@@ -54,7 +54,7 @@ def memory_tools() -> list[dict[str, object]]:
                         "evidence": EVIDENCE_FIELD,
                         "subject": {
                             "type": "string",
-                            "description": "Exact saved subject name, or 'user' for the speaker, when asked for a complete overview of that subject. Omit for a specific event or a dated lookup.",
+                            "description": "Exact saved subject name, or 'user' for the speaker, when asked for that subject's saved profile or a lasting detail about them. Omit for a specific event or a dated lookup.",
                         },
                         "when": {
                             "type": "string",
@@ -103,8 +103,8 @@ def recall_messages(
         "conversation, newly shared information, and general questions. Use the "
         "current conversation first. In casual conversation, avoid bringing up "
         "memory or asking the user to supply earlier conversation details. "
-        "For a complete overview of a saved subject, set subject to its exact name "
-        "or 'user' for the speaker. For a specific fact, use a specific search query."
+        "For saved profile information about a subject, set subject to its exact name "
+        "or 'user' for the speaker. For an event, use a specific search query."
     )
     temporal_guidance = (
         f"Today is {today.isoformat()} ({zone.key}). For a dated recall, "

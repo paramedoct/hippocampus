@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
@@ -157,28 +158,11 @@ class MemoryStore:
 
     @staticmethod
     def _initialize_profile(connection: sqlite3.Connection) -> None:
-        if "profile_key" not in {
-            row[1] for row in connection.execute("PRAGMA table_info(memories)")
-        }:
-            connection.execute("ALTER TABLE memories ADD COLUMN profile_key TEXT")
-        if "profile_subject_id" not in {
-            row[1] for row in connection.execute("PRAGMA table_info(memories)")
-        }:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(memories)")}
+        if "profile_subject_id" not in columns:
             connection.execute(
                 "ALTER TABLE memories ADD COLUMN profile_subject_id INTEGER NOT NULL DEFAULT 1"
             )
-        if "related_subject_id" not in {
-            row[1] for row in connection.execute("PRAGMA table_info(memories)")
-        }:
-            connection.execute(
-                "ALTER TABLE memories ADD COLUMN related_subject_id INTEGER"
-            )
-        connection.execute("DROP INDEX IF EXISTS memory_profile_key")
-        connection.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS memory_subject_profile_key
-            ON memories(profile_subject_id, profile_key)
-            WHERE profile_key IS NOT NULL
-            """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS memory_subjects (
                 id INTEGER PRIMARY KEY,
@@ -192,6 +176,22 @@ class MemoryStore:
             "INSERT OR IGNORE INTO memory_subjects VALUES (?, ?, ?, ?)",
             (USER_SUBJECT.id, USER_SUBJECT.name, USER_SUBJECT.name, USER_SUBJECT.kind),
         )
+        MemoryStore._migrate_profile_summaries(connection, columns)
+        for memory_id, text in connection.execute("""
+            SELECT id, text FROM memories
+            WHERE kind IN ('fact', 'preference', 'impression') AND instr(text, ' — ') > 0
+            """).fetchall():
+            summary = re.sub(
+                r"^([A-Z0-9][a-z0-9 ]{0,63}) — ", r"\1: ", text, flags=re.MULTILINE
+            )
+            if summary != text:
+                connection.execute(
+                    "UPDATE memories SET text = ?, embedding_model = '', embedding = '[]' WHERE id = ?",
+                    (summary, memory_id),
+                )
+                connection.execute(
+                    "DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,)
+                )
         migrate_links = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'episode_subjects'"
         ).fetchone()
@@ -240,10 +240,66 @@ class MemoryStore:
             """)
 
     @staticmethod
+    def _migrate_profile_summaries(
+        connection: sqlite3.Connection, columns: set[str]
+    ) -> None:
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'memory_subject_profile_category'"
+        ).fetchone():
+            return
+        if "profile_key" in columns:
+            connection.execute("DROP INDEX IF EXISTS memory_profile_key")
+            connection.execute("DROP INDEX IF EXISTS memory_subject_profile_key")
+            related_name = "NULL"
+            related_join = ""
+            if "related_subject_id" in columns:
+                related_name = "related.name"
+                related_join = "LEFT JOIN memory_subjects AS related ON related.id = m.related_subject_id"
+            rows = connection.execute(f"""
+                SELECT m.id, m.profile_subject_id, m.kind, m.profile_key, m.text, {related_name}
+                FROM memories AS m
+                {related_join}
+                WHERE m.profile_key IS NOT NULL
+                ORDER BY m.spoken_at DESC, m.id DESC
+                """).fetchall()
+            groups: dict[tuple[int, str], list[tuple[int, str]]] = {}
+            for memory_id, subject_id, kind, key, text, related in rows:
+                label = key.replace("_", " ").capitalize()
+                description = f"{label}: {text}"
+                if related:
+                    description += f" ({related})"
+                groups.setdefault((subject_id, kind), []).append(
+                    (memory_id, description)
+                )
+            for entries in groups.values():
+                retained_id = entries[0][0]
+                summary = "\n".join(description for _, description in entries)
+                connection.execute(
+                    """
+                    UPDATE memories SET profile_key = NULL, text = ?,
+                                        embedding_model = '', embedding = '[]'
+                    WHERE id = ?
+                    """,
+                    (summary, retained_id),
+                )
+                connection.execute(
+                    "DELETE FROM memory_vectors WHERE memory_id = ?", (retained_id,)
+                )
+                connection.executemany(
+                    "DELETE FROM memories WHERE id = ?",
+                    ((memory_id,) for memory_id, _ in entries[1:]),
+                )
+        connection.execute("""
+            CREATE UNIQUE INDEX memory_subject_profile_category
+            ON memories(profile_subject_id, kind)
+            WHERE kind IN ('fact', 'preference', 'impression')
+            """)
+
+    @staticmethod
     def _profile_memories(connection: sqlite3.Connection) -> list[ProfileMemory]:
         rows = connection.execute("""
-            SELECT profile_key, kind, text, profile_subject_id, related_subject_id FROM memories
-            WHERE profile_key IS NOT NULL
+            SELECT kind, text, profile_subject_id FROM memories
+            WHERE kind IN ('fact', 'preference', 'impression')
             ORDER BY spoken_at DESC, id DESC
             """)
         return [ProfileMemory(*row) for row in rows]
@@ -376,23 +432,21 @@ class MemoryStore:
                         )
                 if change.action == "remove":
                     connection.execute(
-                        "DELETE FROM memories WHERE profile_subject_id = ? AND profile_key = ?",
-                        (subject_id, memory.key),
+                        "DELETE FROM memories WHERE profile_subject_id = ? AND kind = ?",
+                        (subject_id, memory.kind),
                     )
                     continue
                 result = connection.execute(
                     """
-                    UPDATE memories SET kind = ?, text = ?, spoken_at = ?, related_subject_id = ?
-                    WHERE profile_subject_id = ? AND profile_key = ?
+                    UPDATE memories SET text = ?, spoken_at = ?
+                    WHERE profile_subject_id = ? AND kind = ?
                     RETURNING id
                     """,
                     (
-                        memory.kind,
                         memory.text,
                         last_turn.spoken_at,
-                        memory.related_subject_id,
                         subject_id,
-                        memory.key,
+                        memory.kind,
                     ),
                 )
                 updated = result.fetchone()
@@ -405,18 +459,16 @@ class MemoryStore:
                         """
                         INSERT INTO memories (
                             id, speaker, spoken_at, text, embedding_model, embedding,
-                            kind, profile_key, profile_subject_id, related_subject_id, consolidation_pending
+                            kind, profile_subject_id, consolidation_pending
                         )
-                        VALUES (?, 'user', ?, ?, '', '[]', ?, ?, ?, ?, 0)
+                        VALUES (?, 'user', ?, ?, '', '[]', ?, ?, 0)
                         """,
                         (
                             self._next_memory_id(connection),
                             last_turn.spoken_at,
                             memory.text,
                             memory.kind,
-                            memory.key,
                             subject_id,
-                            memory.related_subject_id,
                         ),
                     )
             return True
@@ -487,7 +539,6 @@ class MemoryStore:
             return [
                 {
                     "id": memory_id,
-                    "key": profile_key,
                     "kind": kind,
                     "speaker": speaker,
                     "spoken_at": spoken_at,
@@ -498,13 +549,10 @@ class MemoryStore:
                     "subject": subject,
                     "subject_id": subject_id,
                     "subject_kind": subject_kind,
-                    "reference": f"{subject}.{profile_key}" if subject else None,
-                    "related_subject": related_subject,
-                    "mentioned_subjects": json.loads(mentioned_subjects),
+                    "reference": f"{subject}.{kind}" if subject else None,
                 }
                 for (
                     memory_id,
-                    profile_key,
                     kind,
                     speaker,
                     spoken_at,
@@ -515,22 +563,13 @@ class MemoryStore:
                     subject,
                     subject_id,
                     subject_kind,
-                    related_subject,
-                    mentioned_subjects,
                 ) in connection.execute("""
-                    SELECT m.id, m.profile_key, m.kind, m.speaker, m.spoken_at, m.text,
+                    SELECT m.id, m.kind, m.speaker, m.spoken_at, m.text,
                            m.event_date, m.event_time, m.event_timezone,
-                           subject.name, subject.id, subject.kind, related.name,
-                           (SELECT json_group_array(name) FROM (
-                               SELECT DISTINCT named.name
-                               FROM memory_subject_links AS link
-                               JOIN memory_subjects AS named ON named.id = link.subject_id
-                               WHERE link.memory_id = m.id ORDER BY named.name
-                           ))
+                           subject.name, subject.id, subject.kind
                     FROM memories AS m
                     LEFT JOIN memory_subjects AS subject
-                        ON m.profile_key IS NOT NULL AND subject.id = m.profile_subject_id
-                    LEFT JOIN memory_subjects AS related ON related.id = m.related_subject_id
+                        ON m.kind IN ('fact', 'preference', 'impression') AND subject.id = m.profile_subject_id
                     ORDER BY m.spoken_at DESC, m.id DESC
                 """)
             ]
@@ -913,12 +952,14 @@ class MemoryStore:
         connection.execute("DELETE FROM memories WHERE id = ?", (removed_id,))
 
     @staticmethod
-    def _encode_document(ollama: Ollama, text: str) -> tuple[float, ...]:
+    def _encode_document(
+        ollama: Ollama, text: str, *, truncate: bool = False
+    ) -> tuple[float, ...]:
         if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
             text = f"title: none | text: {text}"
         elif "lfm2.5-embedding-350m" in ollama.embedding_model.casefold():
             text = f"document: {text}"
-        return ollama.embed(text)
+        return ollama.embed(text, truncate=True) if truncate else ollama.embed(text)
 
     def remember(
         self, ollama: Ollama, speaker: str, spoken_at: str, text: str
@@ -1016,13 +1057,13 @@ class MemoryStore:
                 SELECT m.id, m.speaker, m.spoken_at, m.text,
                        m.event_date, m.event_time, m.event_timezone,
                        CASE WHEN m.embedding_model = ? THEN m.embedding ELSE v.embedding END,
-                       m.profile_key, subject.name
+                       m.kind, subject.name, subject.id
                 FROM memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
-                LEFT JOIN memory_subjects AS subject ON subject.id = m.profile_subject_id
+                LEFT JOIN memory_subjects AS subject ON m.kind IN ('fact', 'preference', 'impression') AND subject.id = m.profile_subject_id
                 WHERE (? = 0 OR m.kind = 'episode')
                   AND (
-                    ((m.kind IN ('manual', 'episode') OR (? AND m.profile_key IS NOT NULL)) AND NOT ?)
+                    ((m.kind IN ('manual', 'episode') OR (? AND m.kind IN ('fact', 'preference', 'impression'))) AND NOT ?)
                     OR (m.kind = 'source' AND ?)
                   )
                 {constraints}
@@ -1047,12 +1088,17 @@ class MemoryStore:
             event_time,
             event_timezone,
             embedding,
-            profile_key,
+            kind,
             subject_name,
+            subject_id,
         ) in rows:
-            document = f"{subject_name} {profile_key}: {text}" if profile_key else text
+            document = (
+                f"{subject_name} ({kind})\n{text}" if subject_id is not None else text
+            )
             if embedding is None:
-                stored = self._encode_document(ollama, document)
+                stored = self._encode_document(
+                    ollama, document, truncate=subject_id is not None
+                )
                 with closing(sqlite3.connect(self.database)) as connection, connection:
                     connection.execute(
                         """
@@ -1075,7 +1121,7 @@ class MemoryStore:
                 event_time,
                 event_timezone,
             )
-            reference = f"{subject_name}.{profile_key}" if profile_key else None
-            matches.append(Match(memory, score, reference))
+            reference = f"{subject_name}.{kind}" if subject_id is not None else None
+            matches.append(Match(memory, score, reference, subject_id))
         matches.sort(key=lambda match: match.score, reverse=True)
         return matches
