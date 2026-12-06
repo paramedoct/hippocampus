@@ -138,5 +138,12 @@ class ProfileMemoryTest(unittest.TestCase):
                 )
                 self.assertFalse(recalled)
                 self.assertEqual(
+                    {
+                        record["key"]: record["text"]
+                        for record in reopened.memory_records()
+                    },
+                    {"user_name": "Noma", "preferred_address": "No"},
+                )
+                self.assertEqual(
                     reopened.memory_inventory(), {"fact": 1, "preference": 1}
                 )

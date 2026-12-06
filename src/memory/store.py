@@ -328,6 +328,7 @@ class MemoryStore:
             return [
                 {
                     "id": memory_id,
+                    "key": profile_key,
                     "kind": kind,
                     "speaker": speaker,
                     "spoken_at": spoken_at,
@@ -338,6 +339,7 @@ class MemoryStore:
                 }
                 for (
                     memory_id,
+                    profile_key,
                     kind,
                     speaker,
                     spoken_at,
@@ -346,7 +348,7 @@ class MemoryStore:
                     event_time,
                     event_timezone,
                 ) in connection.execute("""
-                    SELECT id, kind, speaker, spoken_at, text,
+                    SELECT id, profile_key, kind, speaker, spoken_at, text,
                            event_date, event_time, event_timezone FROM memories
                     ORDER BY spoken_at DESC, id DESC
                 """)

@@ -373,38 +373,52 @@ function renderTurn(events) {
 function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
   const fits = (...values) => values.join(" ").toLowerCase().includes(search);
-  const records = memory.records.filter((item) => fits(item.text, item.kind, item.speaker, item.id, item.event_date, item.event_time));
+  const keyFor = (record) => record.key ?? `${record.kind}:${record.id}`;
+  const records = memory.records.filter((item) => fits(
+    keyFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
+    item.event_date, item.event_time, item.event_timezone,
+  ));
   const activeKinds = ["manual", "episode", "fact", "preference", "impression"];
   const active = records.filter((item) => activeKinds.includes(item.kind));
   const archived = records.filter((item) => !activeKinds.includes(item.kind));
-  function excerptCard(record) {
+  function memoryCard(record) {
     const item = make("article", "memory-record");
     const heading = make("div", "memory-head");
     const identity = make("div", "memory-identity");
     const tags = make("div", "memory-tags");
     tags.append(make("h3", "memory-title", `#${record.id}`));
     if (record.kind) tags.append(make("span", "memory-kind", record.kind));
-    const time = new Date(record.spoken_at);
-    identity.append(tags, make("span", "memory-meta", Number.isNaN(time.getTime()) ? record.spoken_at : time.toLocaleString()));
+    identity.append(tags);
     const remove = make("button", "pill follow memory-delete", "Delete");
     remove.type = "button";
     remove.disabled = deletingMemories.has(record.id);
     remove.setAttribute("aria-label", `Delete memory #${record.id}`);
     remove.addEventListener("click", () => deleteMemory(record.id, remove));
     heading.append(identity, remove);
-    item.append(heading, make("p", "memory-text", record.text));
-    const schedule = [record.event_date, record.event_time, record.event_timezone].filter(Boolean);
-    if (schedule.length) item.append(make("p", "memory-schedule memory-meta", `Event · ${schedule.join(" ")}`));
+    const fields = make("dl", "memory-fields");
+    for (const [label, value] of [
+      ["Key", keyFor(record)],
+      ["Value", record.text],
+      ["Speaker", record.speaker],
+      ["Spoken at", record.spoken_at],
+      ["Event date", record.event_date],
+      ["Event time", record.event_time],
+      ["Event timezone", record.event_timezone],
+    ]) {
+      if (value == null) continue;
+      fields.append(make("dt", "", label), make("dd", "", value));
+    }
+    item.append(heading, fields);
     return item;
   }
-  const nodes = active.map(excerptCard);
+  const nodes = active.map(memoryCard);
   if (!records.length) {
     nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
   }
   const panel = byId("memory-list");
   if (archived.length) {
     const list = make("div", "memory-records");
-    list.append(...archived.map(excerptCard));
+    list.append(...archived.map(memoryCard));
     const archive = make("details", "memory-archive");
     const summary = make("summary", "", "Archive");
     summary.append(make("span", "memory-meta", "Excluded from recall"), make("span", "memory-count", String(archived.length)));

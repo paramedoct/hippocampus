@@ -223,6 +223,13 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(
                     self.wait_for_event(first, "episode.finished")["action"], "saved"
                 )
+                episode = next(
+                    record
+                    for record in first.store.memory_records()
+                    if record["kind"] == "episode"
+                )
+                self.assertIsNone(episode["key"])
+                self.assertEqual(episode["text"], fact)
             finally:
                 first.close()
 
