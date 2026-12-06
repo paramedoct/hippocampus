@@ -120,8 +120,6 @@ class MemoryWorker:
         changes = consolidate_profile(
             self.ollama, existing, recent, batch, self.store.memory_subjects()
         )
-        if changes is None:
-            raise OllamaError("Invalid profile consolidation response")
         if not self._wait_for_idle():
             return
         finished = self.store.finish_profile_batch(cursor, batch[-1], existing, changes)

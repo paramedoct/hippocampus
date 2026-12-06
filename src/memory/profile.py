@@ -142,7 +142,7 @@ def consolidate_profile(
     recent: Sequence[SourceTurn],
     batch: Sequence[SourceTurn],
     subjects: Sequence[MemorySubject] = (USER_SUBJECT,),
-) -> list[ProfileChange] | None:
+) -> list[ProfileChange]:
     messages: list[Message] = [
         {"role": "system", "content": _INSTRUCTIONS},
         {
@@ -158,13 +158,18 @@ def consolidate_profile(
             ),
         },
     ]
-    for _ in range(2):
+    fallback: list[ProfileChange] = []
+    for attempt in range(2):
         reply = ollama.chat(
             messages, temperature=0, max_tokens=1024, response_format=_FORMAT
         )
-        parsed = _parse_profile_changes(reply.text, existing, batch, subjects)
-        if parsed is not None:
+        parsed, rejected = _parse_profile_changes(reply.text, existing, batch, subjects)
+        if not rejected:
             return parsed
+        if parsed:
+            fallback = parsed
+        if attempt == 1:
+            break
         messages = [
             *messages,
             {"role": "assistant", "content": reply.text},
@@ -180,7 +185,12 @@ def consolidate_profile(
                 ),
             },
         ]
-    return None
+    ollama.debug(
+        "profile.validation_exhausted",
+        batch_turn_ids=[turn.id for turn in batch],
+        accepted_changes=len(fallback),
+    )
+    return fallback
 
 
 def _parse_profile_changes(
@@ -188,16 +198,16 @@ def _parse_profile_changes(
     existing: Sequence[ProfileMemory],
     batch: Sequence[SourceTurn],
     subjects: Sequence[MemorySubject],
-) -> list[ProfileChange] | None:
+) -> tuple[list[ProfileChange], bool]:
     try:
         result = json.loads(response)
     except ValueError:
-        return None
+        return [], True
     if not isinstance(result, dict):
-        return None
+        return [], True
     changes = result.get("changes")
     if not isinstance(changes, list) or len(changes) > 12:
-        return None
+        return [], True
     existing_by_key = {(memory.subject_id, memory.key): memory for memory in existing}
     subject_ids = {subject.id for subject in subjects}
     named_subjects = {
@@ -205,6 +215,7 @@ def _parse_profile_changes(
     }
     new_texts = [turn.text.casefold() for turn in batch]
     parsed: dict[tuple[int | tuple[str, str], str], ProfileChange] = {}
+    rejected = False
     for change in changes:
         if not isinstance(change, dict):
             continue
@@ -278,7 +289,8 @@ def _parse_profile_changes(
                         not in {"i", "you", "he", "she", "we", "they", "it"}
                     }
                     if len(names) != 1:
-                        return None
+                        rejected = True
+                        continue
                     normalized, name = next(iter(names.items()))
                     known = named_subjects.get((normalized, "person"))
                     subject_id = known.id if known else 0
@@ -293,7 +305,8 @@ def _parse_profile_changes(
             or related_id == subject_id
             or key in ("user_name", "preferred_address")
         ):
-            return None
+            rejected = True
+            continue
         previous = existing_by_key.get((subject_id, key))
         if action == "remove":
             if previous is None or previous.kind != kind:
@@ -323,10 +336,13 @@ def _parse_profile_changes(
                 ProfileMemory(key, kind, content, subject_id, related_id),
                 new_subject,
             )
-    return [
-        change
-        for change in parsed.values()
-        if change.action == "remove"
-        or change.memory
-        != existing_by_key.get((change.memory.subject_id, change.memory.key))
-    ]
+    return (
+        [
+            change
+            for change in parsed.values()
+            if change.action == "remove"
+            or change.memory
+            != existing_by_key.get((change.memory.subject_id, change.memory.key))
+        ],
+        rejected,
+    )

@@ -17,6 +17,71 @@ from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
+    def test_invalid_profile_response_does_not_block_later_batches(self) -> None:
+        rejected = {
+            "action": "set",
+            "subject_id": 1,
+            "related_subject_id": 1,
+            "key": "friend_of",
+            "kind": "fact",
+            "text": "A relationship with the same subject at both ends.",
+        }
+        valid = {
+            "action": "set",
+            "subject_id": 1,
+            "key": "hobby",
+            "kind": "preference",
+            "text": "Woodworking",
+        }
+        later = {**valid, "key": "drink", "text": "Mint tea"}
+        mixed = Reply(json.dumps({"changes": [rejected, valid]}), None)
+        exhausted = Event()
+        finished = Event()
+
+        def trace(record: dict[str, object]) -> None:
+            if record["event"] == "profile.validation_exhausted":
+                exhausted.set()
+            if (
+                record["event"] == "profile.consolidated"
+                and exhausted.is_set()
+                and {memory.key for memory in store.profile_memories()}
+                == {"hobby", "drink"}
+            ):
+                finished.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            ollama = Ollama(
+                "http://localhost", "chat", "embed", 1, trace=Trace(listener=trace)
+            )
+            for text in (
+                "Hi.",
+                "I enjoy woodworking.",
+                "I made a shelf.",
+                "It turned out well.",
+                "I like mint tea.",
+            ):
+                store.save_turn(text, "Okay.")
+            with patch.object(
+                Ollama,
+                "chat",
+                side_effect=[
+                    mixed,
+                    mixed,
+                    Reply(json.dumps({"changes": [later]}), None),
+                ],
+            ) as chat:
+                worker = MemoryWorker(
+                    store, ollama, classifier=lambda *_: EpisodeDecision("skip")
+                )
+                try:
+                    worker.resume()
+                    self.assertTrue(finished.wait(6))
+                    self.assertEqual(chat.call_count, 3)
+                    self.assertEqual(store.pending_profile_batch(), (5, [], []))
+                finally:
+                    worker.close()
+
     def test_self_relationship_is_retried_before_applying_profile_changes(self) -> None:
         turn = SourceTurn(1, "My friend Rowan lives in Dublin.", "2026-12-06T09:44:04Z")
         relationship = {
@@ -53,7 +118,7 @@ class ProfileMemoryTest(unittest.TestCase):
         )
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         with patch.object(Ollama, "chat", side_effect=[invalid, invalid]):
-            self.assertIsNone(consolidate_profile(ollama, [], [], [turn]))
+            self.assertEqual(consolidate_profile(ollama, [], [], [turn]), [])
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(Ollama, "chat", side_effect=[invalid, corrected]) as chat,
