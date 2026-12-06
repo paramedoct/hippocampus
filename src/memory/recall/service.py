@@ -225,6 +225,11 @@ def respond_with_memory(
     )
     excerpt: dict[str, object] | None = asdict(memory) if memory else None
     selected_id = memory.id if memory is not None and excerpt is not None else None
+    selected_reference = next(
+        (match.reference for match in matches if match.memory.id == selected_id), None
+    )
+    if excerpt is not None and selected_reference is not None:
+        excerpt["reference"] = selected_reference
     ollama.debug(
         "memory.search",
         min_score=min_score,
@@ -233,7 +238,15 @@ def respond_with_memory(
         decision=decision,
         selected=selected_id,
         candidates=[
-            {"id": match.memory.id, "score": round(match.score, 4)}
+            {
+                "id": match.memory.id,
+                "score": round(match.score, 4),
+                **(
+                    {"reference": match.reference}
+                    if match.reference is not None
+                    else {}
+                ),
+            }
             for match in matches[:3]
         ],
         candidate_count=len(matches),

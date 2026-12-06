@@ -128,7 +128,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .recall-tuning[open] > summary, #turn-details > .detail[open] > summary { color: var(--text); }
 .recall-excerpt { margin: .65rem 0; padding-inline-start: .65rem; border-inline-start: 2px solid var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; }
 .score-label { color: var(--muted); font-size: .75rem; margin: .7rem 0 .25rem; }
-.score-row { display: grid; grid-template-columns: 3rem minmax(0, 1fr) 3.1rem; align-items: center; gap: .45rem; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.score-row { display: grid; grid-template-columns: minmax(3rem, 1fr) minmax(0, 2fr) 3.1rem; align-items: center; gap: .45rem; font-size: .82rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .score-row > :last-child { text-align: end; }
 .score-row meter { width: 100%; }
 .score-row meter::-webkit-meter-optimum-value { background: var(--blue); }
@@ -153,6 +153,10 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .detail summary { cursor: pointer; font-weight: 650; font-size: .875rem; color: var(--blue); }
 .detail pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow-y: auto; font-size: .83rem; margin: .65rem 0 0; }
 .memory-list, .memory-records { display: grid; gap: .5rem; }
+.memory-subject-title {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem;
+  margin: .4rem 0 0; font-size: .95rem; overflow-wrap: anywhere;
+}
 .memory-archive > summary {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem;
   padding: .4rem 0; border-bottom: 1px solid var(--line); font-size: .9rem; font-weight: 650;

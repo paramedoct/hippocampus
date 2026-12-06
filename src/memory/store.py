@@ -459,6 +459,9 @@ class MemoryStore:
                     "event_time": event_time,
                     "event_timezone": event_timezone,
                     "subject": subject,
+                    "subject_id": subject_id,
+                    "subject_kind": subject_kind,
+                    "reference": f"{subject}.{profile_key}" if subject else None,
                     "related_subject": related_subject,
                 }
                 for (
@@ -472,10 +475,13 @@ class MemoryStore:
                     event_time,
                     event_timezone,
                     subject,
+                    subject_id,
+                    subject_kind,
                     related_subject,
                 ) in connection.execute("""
                     SELECT m.id, m.profile_key, m.kind, m.speaker, m.spoken_at, m.text,
-                           m.event_date, m.event_time, m.event_timezone, subject.name, related.name
+                           m.event_date, m.event_time, m.event_timezone,
+                           subject.name, subject.id, subject.kind, related.name
                     FROM memories AS m
                     LEFT JOIN memory_subjects AS subject
                         ON m.profile_key IS NOT NULL AND subject.id = m.profile_subject_id
@@ -993,6 +999,7 @@ class MemoryStore:
                 event_time,
                 event_timezone,
             )
-            matches.append(Match(memory, score))
+            reference = f"{subject_name}.{profile_key}" if profile_key else None
+            matches.append(Match(memory, score, reference))
         matches.sort(key=lambda match: match.score, reverse=True)
         return matches

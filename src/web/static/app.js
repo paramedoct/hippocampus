@@ -305,7 +305,10 @@ function renderTurn(events) {
   if (events.length) {
     const disabled = find("memory.disabled");
     const selected = search?.selected != null;
-    const status = selected ? `Recalled #${search.selected}`
+    const candidates = search?.candidates || [];
+    const selectedReference = search?.context?.selected_excerpt?.reference
+      ?? candidates.find(({ id }) => id === search?.selected)?.reference;
+    const status = selected ? `Recalled ${selectedReference ?? `#${search.selected}`}`
       : search?.status === "error" ? "Search failed"
       : search?.decision === "below_min_score" ? "Low score"
       : search?.decision === "ambiguous_scores" ? "Close scores"
@@ -322,21 +325,21 @@ function renderTurn(events) {
     const excerpt = search?.context?.selected_excerpt?.text;
     if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
     if (followup) recall.append(make("p", "memory-meta", followup.memory_included ? "Sent to model" : "No memory sent"));
-    const candidates = search?.candidates || [];
     if (candidates.length) {
       recall.append(make("h4", "score-label", "Cosine similarity · −1 to 1"));
       if (Number.isFinite(search.min_score) && Number.isFinite(search.min_gap)) {
         recall.append(make("p", "memory-meta", `Minimum score ${search.min_score} · minimum gap ${search.min_gap}`));
       }
-      for (const { id, score } of candidates) {
+      for (const { id, reference, score } of candidates) {
         const row = make("div", "score-row");
         row.dataset.selected = String(id === search.selected);
+        const label = reference ?? `#${id}`;
         const bar = make("meter");
         bar.min = -1;
         bar.max = 1;
         bar.value = score;
-        bar.setAttribute("aria-label", `Memory ${id} cosine similarity`);
-        row.append(make("span", "", `#${id}`), bar, make("span", "", score.toFixed(3)));
+        bar.setAttribute("aria-label", `Memory ${label} cosine similarity`);
+        row.append(make("span", "", label), bar, make("span", "", score.toFixed(3)));
         recall.append(row);
       }
     }
@@ -373,10 +376,10 @@ function renderTurn(events) {
 function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
   const fits = (...values) => values.join(" ").toLowerCase().includes(search);
-  const keyFor = (record) => record.key ?? `${record.kind}:${record.id}`;
+  const labelFor = (record) => record.reference ?? `#${record.id}`;
   const records = memory.records.filter((item) => fits(
-    keyFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
-    item.event_date, item.event_time, item.event_timezone, item.subject, item.related_subject,
+    labelFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
+    item.event_date, item.event_time, item.event_timezone, item.subject_kind, item.related_subject,
   ));
   const activeKinds = ["manual", "episode", "fact", "preference", "impression"];
   const active = records.filter((item) => activeKinds.includes(item.kind));
@@ -386,19 +389,18 @@ function renderMemory() {
     const heading = make("div", "memory-head");
     const identity = make("div", "memory-identity");
     const tags = make("div", "memory-tags");
-    tags.append(make("h3", "memory-title", `#${record.id}`));
+    const label = labelFor(record);
+    tags.append(make(record.subject_id == null ? "h3" : "h4", "memory-title", record.key ?? label));
     if (record.kind) tags.append(make("span", "memory-kind", record.kind));
     identity.append(tags);
     const remove = make("button", "pill follow memory-delete", "Delete");
     remove.type = "button";
     remove.disabled = deletingMemories.has(record.id);
-    remove.setAttribute("aria-label", `Delete memory #${record.id}`);
-    remove.addEventListener("click", () => deleteMemory(record.id, remove));
+    remove.setAttribute("aria-label", `Delete memory ${label}`);
+    remove.addEventListener("click", () => deleteMemory(record.id, label, remove));
     heading.append(identity, remove);
     const fields = make("dl", "memory-fields");
     for (const [label, value] of [
-      ["Subject", record.subject],
-      ["Key", keyFor(record)],
       ["Value", record.text],
       ["Related subject", record.related_subject],
       ["Speaker", record.speaker],
@@ -413,7 +415,28 @@ function renderMemory() {
     item.append(heading, fields);
     return item;
   }
-  const nodes = active.map(memoryCard);
+  const subjects = new Map();
+  const standalone = [];
+  for (const record of active) {
+    if (record.subject_id == null) {
+      standalone.push(record);
+      continue;
+    }
+    if (!subjects.has(record.subject_id)) subjects.set(record.subject_id, []);
+    subjects.get(record.subject_id).push(record);
+  }
+  const nodes = [];
+  for (const group of subjects.values()) {
+    const [first] = group;
+    const section = make("section", "memory-subject");
+    const title = make("h3", "memory-subject-title", first.subject);
+    if (first.subject_kind) title.append(make("span", "memory-kind", first.subject_kind));
+    const members = make("div", "memory-records");
+    members.append(...group.map(memoryCard));
+    section.append(title, members);
+    nodes.push(section);
+  }
+  nodes.push(...standalone.map(memoryCard));
   if (!records.length) {
     nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
   }
@@ -444,13 +467,13 @@ async function refreshMemory() {
   renderMemory();
 }
 
-async function deleteMemory(id, button) {
-  if (deletingMemories.has(id) || !window.confirm(`Delete memory #${id}?`)) return;
+async function deleteMemory(id, label, button) {
+  if (deletingMemories.has(id) || !window.confirm(`Delete memory ${label}?`)) return;
   deletingMemories.add(id);
   button.disabled = true;
   const status = byId("memory-action-status");
   status.hidden = false;
-  status.textContent = `Deleting memory #${id}…`;
+  status.textContent = `Deleting memory ${label}…`;
   try {
     const response = await fetch(`/api/memories/${id}`, { method: "DELETE" });
     if (!response.ok && response.status !== 404) {
@@ -458,7 +481,7 @@ async function deleteMemory(id, button) {
     }
     memoryRefresh += 1;
     memory.records = memory.records.filter((record) => record.id !== id);
-    status.textContent = response.ok ? `Deleted memory #${id}.` : `Memory #${id} was already removed.`;
+    status.textContent = response.ok ? `Deleted memory ${label}.` : `Memory ${label} was already removed.`;
   } catch (error) {
     status.textContent = error.message || "Unable to delete the memory.";
   } finally {

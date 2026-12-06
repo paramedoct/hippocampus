@@ -414,6 +414,15 @@ class ProfileMemoryTest(unittest.TestCase):
                 if memory.key == "location"
             }
             self.assertEqual(locations, {mina: "Suwon", atlas: "Studio"})
+            references = {
+                record["reference"]
+                for record in store.memory_records()
+                if record["key"] == "location"
+            }
+            self.assertEqual(references, {"Mina.location", "Atlas.location"})
+            with patch.object(Ollama, "embed", return_value=(1.0,)):
+                matches = store.search(ollama, "location", include_profile=True)
+            self.assertTrue(references <= {match.reference for match in matches})
             question = "What do you remember about me?"
 
             def chat(messages: list[Message], **options: object) -> Reply:

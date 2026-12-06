@@ -27,6 +27,7 @@ class Memory:
 class Match:
     memory: Memory
     score: float
+    reference: str | None = None
 
 
 @dataclass(frozen=True)
