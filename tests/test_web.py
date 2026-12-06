@@ -65,7 +65,7 @@ class WebSessionTest(unittest.TestCase):
         initial = BytesIO(
             b'{"message":{"content":"Draft","tool_calls":[{"function":'
             b'{"name":"search_memories","arguments":{"query":"meeting with Sam",'
-            b'"evidence":"talking with Sam"}}}]}}'
+            b'"evidence":"meeting with Sam"}}}]}}'
         )
         final = BytesIO(b'{"message":{"content":"How did it go?"},"done":true}\n')
         memory = Memory(3, "user", "2026-01-01", "I have a meeting with Sam.")
@@ -78,7 +78,7 @@ class WebSessionTest(unittest.TestCase):
                 ollama,
                 MemoryStore(Path(directory) / "test.sqlite3"),
                 [],
-                "I just got back from talking with Sam.",
+                "When was my meeting with Sam?",
                 0.55,
                 0.04,
             )

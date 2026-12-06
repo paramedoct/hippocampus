@@ -27,6 +27,31 @@ def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, ob
 
 
 class ConversationTest(unittest.TestCase):
+    def test_declarations_are_answered_without_recall_tools_or_search_guidance(
+        self,
+    ) -> None:
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            for current in ("Lumen is my telescope.", "루멘은 내 망원경이야."):
+                with (
+                    self.subTest(current=current),
+                    patch.object(
+                        Ollama, "chat", return_value=Reply("Got it.", None)
+                    ) as chat,
+                    patch.object(MemoryStore, "search") as search,
+                ):
+                    _, recalled = respond_with_memory(
+                        ollama, store, [], current, 0.55, 0.04
+                    )
+                    self.assertFalse(recalled)
+                    search.assert_not_called()
+                    chat.assert_called_once()
+                    self.assertNotIn("tools", chat.call_args.kwargs)
+                    self.assertNotIn(
+                        "search_memories", chat.call_args.args[0][0]["content"]
+                    )
+
     def test_session_context_only_trims_after_the_byte_budget_is_exceeded(self) -> None:
         history: list[Message] = []
         for _ in range(6):
@@ -41,7 +66,7 @@ class ConversationTest(unittest.TestCase):
 
     def test_rejected_tool_preserves_reply_paragraphs_and_output_limit(self) -> None:
         reply = "The zeta function is defined by the series:\n\nζ(s) = ∑ n^(-s)."
-        question = "Define the zeta function."
+        question = "What is the zeta function?"
         events: list[dict[str, object]] = []
         payloads: list[dict[str, object]] = []
 
@@ -141,7 +166,7 @@ class ConversationTest(unittest.TestCase):
         for current, payload in zip(inputs, payloads, strict=True):
             expected.append({"role": "user", "content": current})
             self.assertEqual(payload["messages"], expected)
-            self.assertEqual(payload["tools"], payloads[0]["tools"])
+            self.assertNotIn("tools", payload)
             expected.append({"role": "assistant", "content": "Okay."})
 
     def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:
@@ -246,7 +271,7 @@ class ConversationTest(unittest.TestCase):
                     ollama,
                     store,
                     [{"role": "user", "content": prior_question}],
-                    "I bought a book.",
+                    "What did I buy at the shop?",
                     0.55,
                     0.04,
                 )

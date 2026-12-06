@@ -1,13 +1,35 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
-from conversation.context import build_messages
 from ollama_client import Message, Ollama, Reply, ToolCall
+
+_QUESTION_START = re.compile(
+    r"(?:^|[.!?]\s+)(?:(?:who|what|when|where|why|which|how)\b|"
+    r"(?:do|did|does|can|could|would|will|have|has|is|are|was|were)\s+(?:i|you|we|he|she|they|it)\b|"
+    r"(?:please\s+)?(?:tell|remind|show)\s+me\b)",
+    re.IGNORECASE,
+)
+_KOREAN_REQUEST = re.compile(
+    r"(?:알려\s*(?:줘|주세요)|말해\s*(?:줘|주세요)|기억나(?:요|니)?|기억해(?:요|니)|"
+    r"인가요|나요|까요|니|습니까)[.!\s]*$"
+)
+
+
+def allows_recall(current: str) -> bool:
+    text = current.strip()
+    return (
+        "?" in text
+        or "？" in text
+        or _QUESTION_START.search(text) is not None
+        or _KOREAN_REQUEST.search(text) is not None
+    )
+
 
 EVIDENCE_FIELD = {
     "type": "string",
@@ -72,16 +94,17 @@ class RecallRouter(Protocol):
 
 
 def recall_messages(
-    history: list[Message], current: str, today: date, zone: ZoneInfo
+    dialogue: list[Message], today: date, zone: ZoneInfo
 ) -> list[Message]:
-    messages = build_messages(history, current)
     memory_guidance = (
         "Call search_memories only when the user directly asks for a specific "
         "fact they previously shared, decided, or experienced and the answer is "
         "missing from this conversation. Respond directly to greetings, casual "
         "conversation, newly shared information, and general questions. Use the "
         "current conversation first. In casual conversation, avoid bringing up "
-        "memory or asking the user to supply earlier conversation details."
+        "memory or asking the user to supply earlier conversation details. "
+        "For a complete overview of a saved subject, set subject to its exact name "
+        "or 'user' for the speaker. For a specific fact, use a specific search query."
     )
     temporal_guidance = (
         f"Today is {today.isoformat()} ({zone.key}). For a dated recall, "
@@ -91,10 +114,13 @@ def recall_messages(
         "Use the event_date and event_time "
         "from the tool result when available."
     )
-    messages[0]["content"] = (
-        f"{memory_guidance}\n{temporal_guidance}\n\n{messages[0]['content']}"
-    )
-    return messages
+    return [
+        {
+            "role": "system",
+            "content": f"{memory_guidance}\n{temporal_guidance}\n\n{dialogue[0]['content']}",
+        },
+        *dialogue[1:],
+    ]
 
 
 def route_with_tools(ollama: Ollama, messages: list[Message]) -> Reply:
