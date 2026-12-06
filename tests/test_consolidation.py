@@ -185,6 +185,42 @@ class ConsolidationTest(unittest.TestCase):
                 [],
             )
 
+    def test_duplicate_rewrite_takes_priority_over_existing_text(self) -> None:
+        first = Memory(1, "user", "2026-12-01", "My Northwind interview is online.")
+        second = Memory(2, "user", "2026-12-02", "The Northwind interview is remote.")
+        summary = "My interview with Northwind will take place online."
+        proposal = Reply(
+            json.dumps(
+                {
+                    "relationship": "duplicate",
+                    "first_evidence": "Northwind interview",
+                    "second_evidence": "Northwind interview",
+                }
+            ),
+            None,
+        )
+        verified = Reply('{"same_identity": true, "preserves_facts": true}', None)
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        for generated, expected in ((summary, summary), ("", first.text)):
+            with (
+                self.subTest(generated=generated),
+                patch.object(
+                    Ollama,
+                    "chat",
+                    side_effect=[
+                        proposal,
+                        Reply(json.dumps({"summary": generated}), None),
+                        verified,
+                    ],
+                ) as chat,
+            ):
+                self.assertEqual(
+                    review_pair(ollama, first, second, ZoneInfo("UTC")),
+                    EpisodeReview(second, "duplicate", expected),
+                )
+                verification = json.loads(chat.call_args.args[0][-1]["content"])
+                self.assertEqual(verification["summary"], expected)
+
     def test_a_summary_that_drops_a_fact_is_rejected(self) -> None:
         first = Memory(1, "user", "2026-12-01", "The Northwind interview is online.")
         second = Memory(
