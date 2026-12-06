@@ -376,7 +376,7 @@ function renderMemory() {
   const keyFor = (record) => record.key ?? `${record.kind}:${record.id}`;
   const records = memory.records.filter((item) => fits(
     keyFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
-    item.event_date, item.event_time, item.event_timezone,
+    item.event_date, item.event_time, item.event_timezone, item.subject, item.related_subject,
   ));
   const activeKinds = ["manual", "episode", "fact", "preference", "impression"];
   const active = records.filter((item) => activeKinds.includes(item.kind));
@@ -397,8 +397,10 @@ function renderMemory() {
     heading.append(identity, remove);
     const fields = make("dl", "memory-fields");
     for (const [label, value] of [
+      ["Subject", record.subject],
       ["Key", keyFor(record)],
       ["Value", record.text],
+      ["Related subject", record.related_subject],
       ["Speaker", record.speaker],
       ["Spoken at", record.spoken_at],
       ["Event date", record.event_date],

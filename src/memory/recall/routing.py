@@ -30,6 +30,10 @@ def memory_tools() -> list[dict[str, object]]:
                             "description": "Specific person, event, or topic to look up.",
                         },
                         "evidence": EVIDENCE_FIELD,
+                        "subject": {
+                            "type": "string",
+                            "description": "Exact saved subject name, or 'user' for the speaker, when asked for a complete overview of that subject. Omit for a specific event or a dated lookup.",
+                        },
                         "when": {
                             "type": "string",
                             "description": "Optional date from the question: today, tomorrow, yesterday, 오늘, 내일, 어제, or YYYY-MM-DD.",

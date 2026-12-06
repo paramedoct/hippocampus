@@ -117,7 +117,9 @@ class MemoryWorker:
         if not batch or not self._wait_for_idle():
             return
         existing = self.store.profile_memories()
-        changes = consolidate_profile(self.ollama, existing, recent, batch)
+        changes = consolidate_profile(
+            self.ollama, existing, recent, batch, self.store.memory_subjects()
+        )
         if changes is None:
             raise OllamaError("Invalid profile consolidation response")
         if not self._wait_for_idle():

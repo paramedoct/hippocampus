@@ -10,8 +10,11 @@ from pathlib import Path
 
 from memory.profile import (
     PROFILE_BATCH_SIZE,
+    USER_SUBJECT,
+    MemorySubject,
     ProfileChange,
     ProfileMemory,
+    mentions_subject,
 )
 from memory.temporal import (
     DateFilter,
@@ -149,9 +152,49 @@ class MemoryStore:
             row[1] for row in connection.execute("PRAGMA table_info(memories)")
         }:
             connection.execute("ALTER TABLE memories ADD COLUMN profile_key TEXT")
+        if "profile_subject_id" not in {
+            row[1] for row in connection.execute("PRAGMA table_info(memories)")
+        }:
+            connection.execute(
+                "ALTER TABLE memories ADD COLUMN profile_subject_id INTEGER NOT NULL DEFAULT 1"
+            )
+        if "related_subject_id" not in {
+            row[1] for row in connection.execute("PRAGMA table_info(memories)")
+        }:
+            connection.execute(
+                "ALTER TABLE memories ADD COLUMN related_subject_id INTEGER"
+            )
+        connection.execute("DROP INDEX IF EXISTS memory_profile_key")
         connection.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS memory_profile_key ON memories(profile_key)
+            CREATE UNIQUE INDEX IF NOT EXISTS memory_subject_profile_key
+            ON memories(profile_subject_id, profile_key)
             WHERE profile_key IS NOT NULL
+            """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS memory_subjects (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                normalized_name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                UNIQUE (normalized_name, kind)
+            )
+            """)
+        connection.execute(
+            "INSERT OR IGNORE INTO memory_subjects VALUES (?, ?, ?, ?)",
+            (USER_SUBJECT.id, USER_SUBJECT.name, USER_SUBJECT.name, USER_SUBJECT.kind),
+        )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS episode_subjects (
+                subject_id INTEGER NOT NULL REFERENCES memory_subjects(id),
+                memory_id INTEGER NOT NULL REFERENCES memories(id),
+                PRIMARY KEY (subject_id, memory_id)
+            )
+            """)
+        connection.execute("""
+            CREATE TRIGGER IF NOT EXISTS delete_episode_subjects AFTER DELETE ON memories
+            BEGIN
+                DELETE FROM episode_subjects WHERE memory_id = OLD.id;
+            END
             """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS profile_progress (
@@ -167,17 +210,40 @@ class MemoryStore:
     @staticmethod
     def _profile_memories(connection: sqlite3.Connection) -> list[ProfileMemory]:
         rows = connection.execute("""
-            SELECT profile_key, kind, text FROM memories
+            SELECT profile_key, kind, text, profile_subject_id, related_subject_id FROM memories
             WHERE profile_key IS NOT NULL
-            ORDER BY profile_key IN ('user_name', 'preferred_address') DESC,
-                spoken_at DESC, id DESC
-            LIMIT 16
+            ORDER BY spoken_at DESC, id DESC
             """)
         return [ProfileMemory(*row) for row in rows]
 
     def profile_memories(self) -> list[ProfileMemory]:
         with closing(sqlite3.connect(self.database)) as connection:
             return self._profile_memories(connection)
+
+    def memory_subjects(self) -> list[MemorySubject]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return [
+                MemorySubject(*row)
+                for row in connection.execute(
+                    "SELECT id, name, kind FROM memory_subjects ORDER BY id"
+                )
+            ]
+
+    def subject_episodes(self, subject_id: int) -> list[Memory]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return [
+                Memory(*row)
+                for row in connection.execute(
+                    """
+                    SELECT id, speaker, spoken_at, text, event_date, event_time, event_timezone
+                    FROM memories
+                    WHERE kind = 'episode' AND (
+                        ? = 1 OR id IN (SELECT memory_id FROM episode_subjects WHERE subject_id = ?)
+                    ) ORDER BY spoken_at DESC, id DESC
+                    """,
+                    (subject_id, subject_id),
+                )
+            ]
 
     def pending_profile_batch(
         self,
@@ -231,26 +297,64 @@ class MemoryStore:
                 return False
             for change in changes:
                 memory = change.memory
+                subject_id = memory.subject_id
+                subject = change.new_subject
+                if subject is not None:
+                    created = connection.execute(
+                        "INSERT OR IGNORE INTO memory_subjects (name, normalized_name, kind) VALUES (?, ?, ?)",
+                        (subject.name, subject.name.casefold(), subject.kind),
+                    )
+                    subject_id = int(
+                        connection.execute(
+                            "SELECT id FROM memory_subjects WHERE normalized_name = ? AND kind = ?",
+                            (subject.name.casefold(), subject.kind),
+                        ).fetchone()[0]
+                    )
+                    if created.rowcount:
+                        connection.executemany(
+                            "INSERT OR IGNORE INTO episode_subjects VALUES (?, ?)",
+                            (
+                                (subject_id, memory_id)
+                                for memory_id, text in connection.execute(
+                                    "SELECT id, text FROM memories WHERE kind = 'episode'"
+                                )
+                                if mentions_subject(text, subject.name)
+                            ),
+                        )
                 if change.action == "remove":
                     connection.execute(
-                        "DELETE FROM memories WHERE profile_key = ?", (memory.key,)
+                        "DELETE FROM memories WHERE profile_subject_id = ? AND profile_key = ?",
+                        (subject_id, memory.key),
                     )
                     continue
                 result = connection.execute(
                     """
-                    UPDATE memories SET kind = ?, text = ?, spoken_at = ?
-                    WHERE profile_key = ?
+                    UPDATE memories SET kind = ?, text = ?, spoken_at = ?, related_subject_id = ?
+                    WHERE profile_subject_id = ? AND profile_key = ?
+                    RETURNING id
                     """,
-                    (memory.kind, memory.text, last_turn.spoken_at, memory.key),
+                    (
+                        memory.kind,
+                        memory.text,
+                        last_turn.spoken_at,
+                        memory.related_subject_id,
+                        subject_id,
+                        memory.key,
+                    ),
                 )
-                if result.rowcount == 0:
+                updated = result.fetchone()
+                if updated is not None:
+                    connection.execute(
+                        "DELETE FROM memory_vectors WHERE memory_id = ?", (updated[0],)
+                    )
+                else:
                     connection.execute(
                         """
                         INSERT INTO memories (
                             id, speaker, spoken_at, text, embedding_model, embedding,
-                            kind, profile_key, consolidation_pending
+                            kind, profile_key, profile_subject_id, related_subject_id, consolidation_pending
                         )
-                        VALUES (?, 'user', ?, ?, '', '[]', ?, ?, 0)
+                        VALUES (?, 'user', ?, ?, '', '[]', ?, ?, ?, ?, 0)
                         """,
                         (
                             self._next_memory_id(connection),
@@ -258,6 +362,8 @@ class MemoryStore:
                             memory.text,
                             memory.kind,
                             memory.key,
+                            subject_id,
+                            memory.related_subject_id,
                         ),
                     )
             return True
@@ -336,6 +442,8 @@ class MemoryStore:
                     "event_date": event_date,
                     "event_time": event_time,
                     "event_timezone": event_timezone,
+                    "subject": subject,
+                    "related_subject": related_subject,
                 }
                 for (
                     memory_id,
@@ -347,10 +455,16 @@ class MemoryStore:
                     event_date,
                     event_time,
                     event_timezone,
+                    subject,
+                    related_subject,
                 ) in connection.execute("""
-                    SELECT id, profile_key, kind, speaker, spoken_at, text,
-                           event_date, event_time, event_timezone FROM memories
-                    ORDER BY spoken_at DESC, id DESC
+                    SELECT m.id, m.profile_key, m.kind, m.speaker, m.spoken_at, m.text,
+                           m.event_date, m.event_time, m.event_timezone, subject.name, related.name
+                    FROM memories AS m
+                    LEFT JOIN memory_subjects AS subject
+                        ON m.profile_key IS NOT NULL AND subject.id = m.profile_subject_id
+                    LEFT JOIN memory_subjects AS related ON related.id = m.related_subject_id
+                    ORDER BY m.spoken_at DESC, m.id DESC
                 """)
             ]
 
@@ -463,6 +577,7 @@ class MemoryStore:
                 return False
             if source is None:
                 return True
+            memory_id = previous.id if previous else self._next_memory_id(connection)
             if previous is not None:
                 updated = connection.execute(
                     """
@@ -512,7 +627,7 @@ class MemoryStore:
                     VALUES (?, 'user', ?, ?, ?, ?, 'episode', ?, ?, ?)
                     """,
                     (
-                        self._next_memory_id(connection),
+                        memory_id,
                         source.spoken_at,
                         text,
                         ollama.embedding_model,
@@ -522,6 +637,17 @@ class MemoryStore:
                         timing.event_timezone,
                     ),
                 )
+            connection.executemany(
+                "INSERT OR IGNORE INTO episode_subjects VALUES (?, ?)",
+                (
+                    (subject_id, memory_id)
+                    for subject_id, name in connection.execute(
+                        "SELECT id, name FROM memory_subjects WHERE id != ?",
+                        (USER_SUBJECT.id,),
+                    )
+                    if mentions_subject(excerpt, name)
+                ),
+            )
         return True
 
     def pending_consolidation(self) -> Memory | None:
@@ -674,6 +800,13 @@ class MemoryStore:
     ) -> None:
         connection.execute(
             """
+            INSERT OR IGNORE INTO episode_subjects (subject_id, memory_id)
+            SELECT subject_id, ? FROM episode_subjects WHERE memory_id = ?
+            """,
+            (retained_id, removed_id),
+        )
+        connection.execute(
+            """
             INSERT OR IGNORE INTO episode_mentions (memory_id, spoken_at)
             SELECT ?, spoken_at FROM memories WHERE id = ?
             UNION ALL
@@ -740,12 +873,14 @@ class MemoryStore:
         episodes_only: bool = False,
         date_filter: DateFilter | None = None,
         consolidation_anchor: int | None = None,
+        include_profile: bool = False,
     ) -> list[Match]:
         constraints = ""
         parameters: list[str | bool | int] = [
             ollama.embedding_model,
             ollama.embedding_model,
             episodes_only,
+            include_profile,
         ]
         if date_filter is not None and date_filter.basis == "event":
             constraints = "AND m.event_date = ?"
@@ -781,10 +916,13 @@ class MemoryStore:
                 f"""
                 SELECT m.id, m.speaker, m.spoken_at, m.text,
                        m.event_date, m.event_time, m.event_timezone,
-                       CASE WHEN m.embedding_model = ? THEN m.embedding ELSE v.embedding END
+                       CASE WHEN m.embedding_model = ? THEN m.embedding ELSE v.embedding END,
+                       m.profile_key, subject.name
                 FROM memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
-                WHERE m.kind IN ('manual', 'episode') AND (? = 0 OR m.kind = 'episode')
+                LEFT JOIN memory_subjects AS subject ON subject.id = m.profile_subject_id
+                WHERE (? = 0 OR m.kind = 'episode')
+                  AND (m.kind IN ('manual', 'episode') OR (? AND m.profile_key IS NOT NULL))
                 {constraints}
                 ORDER BY m.id
                 """,
@@ -807,9 +945,12 @@ class MemoryStore:
             event_time,
             event_timezone,
             embedding,
+            profile_key,
+            subject_name,
         ) in rows:
+            document = f"{subject_name} {profile_key}: {text}" if profile_key else text
             if embedding is None:
-                stored = self._encode_document(ollama, text)
+                stored = self._encode_document(ollama, document)
                 with closing(sqlite3.connect(self.database)) as connection, connection:
                     connection.execute(
                         """
@@ -827,7 +968,7 @@ class MemoryStore:
                 memory_id,
                 speaker,
                 spoken_at,
-                text,
+                document,
                 event_date,
                 event_time,
                 event_timezone,
