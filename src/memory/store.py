@@ -16,6 +16,7 @@ from memory.profile import (
     ProfileChange,
     ProfileMemory,
     mentions_subject,
+    source_clauses,
 )
 from memory.temporal import (
     DateFilter,
@@ -153,9 +154,8 @@ class MemoryStore:
                     self._absorb_episode(connection, retained_id, removed_id)
             connection.execute("""
                 DELETE FROM memories AS source
-                WHERE source.kind = 'source' AND source.spoken_at IN (
-                    SELECT spoken_at FROM memories WHERE kind = 'episode'
-                    UNION SELECT spoken_at FROM episode_mentions
+                WHERE source.kind = 'source' AND (source.spoken_at, source.text) IN (
+                    SELECT spoken_at, text FROM memories WHERE kind = 'episode'
                 )
                 """)
             connection.execute("""
@@ -238,6 +238,20 @@ class MemoryStore:
         connection.execute("""
             INSERT OR IGNORE INTO profile_progress (id, last_turn)
             SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
+            """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS profile_evidence (
+                memory_id INTEGER NOT NULL REFERENCES memories(id),
+                turn_id INTEGER NOT NULL REFERENCES conversation_turns(id),
+                excerpt TEXT NOT NULL,
+                PRIMARY KEY (memory_id, turn_id, excerpt)
+            )
+            """)
+        connection.execute("""
+            CREATE TRIGGER IF NOT EXISTS delete_profile_evidence AFTER DELETE ON memories
+            BEGIN
+                DELETE FROM profile_evidence WHERE memory_id = OLD.id;
+            END
             """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS episode_candidates (
@@ -330,6 +344,16 @@ class MemoryStore:
     def subject_sources(self, subject_id: int) -> list[Memory]:
         return self._subject_records(subject_id, "source")
 
+    def recent_sources(self) -> list[Memory]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return [
+                Memory(*row)
+                for row in connection.execute("""
+                    SELECT id, speaker, spoken_at, text, event_date, event_time, event_timezone
+                    FROM memories WHERE kind = 'source' ORDER BY id DESC
+                    """)
+            ]
+
     def _subject_records(self, subject_id: int, kind: str) -> list[Memory]:
         with closing(sqlite3.connect(self.database)) as connection:
             return [
@@ -393,6 +417,8 @@ class MemoryStore:
         existing: list[ProfileMemory],
         changes: list[ProfileChange],
         events: Sequence[SourceTurn] = (),
+        *,
+        consumed_turn_ids: frozenset[int] = frozenset(),
     ) -> bool:
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -458,10 +484,12 @@ class MemoryStore:
                 )
                 updated = result.fetchone()
                 if updated is not None:
+                    memory_id = int(updated[0])
                     connection.execute(
-                        "DELETE FROM memory_vectors WHERE memory_id = ?", (updated[0],)
+                        "DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,)
                     )
                 else:
+                    memory_id = self._next_memory_id(connection)
                     connection.execute(
                         """
                         INSERT INTO memories (
@@ -471,17 +499,21 @@ class MemoryStore:
                         VALUES (?, 'user', ?, ?, '', '[]', ?, ?, 0)
                         """,
                         (
-                            self._next_memory_id(connection),
+                            memory_id,
                             last_turn.spoken_at,
                             memory.text,
                             memory.kind,
                             subject_id,
                         ),
                     )
-            self._consume_sources(
-                connection,
-                {turn_id for change in changes for turn_id in change.turn_ids},
-            )
+                connection.executemany(
+                    "INSERT OR IGNORE INTO profile_evidence VALUES (?, ?, ?)",
+                    (
+                        (memory_id, item.turn_id, item.excerpt)
+                        for item in change.evidence
+                    ),
+                )
+            self._consume_sources(connection, set(consumed_turn_ids))
             return True
 
     @staticmethod
@@ -805,7 +837,15 @@ class MemoryStore:
                     ),
                 )
             self._link_subjects(connection, memory_id, excerpt)
-            self._consume_sources(connection, {source.id})
+            original = connection.execute(
+                "SELECT user_text FROM conversation_turns WHERE id = ?", (source.id,)
+            ).fetchone()
+            if (
+                original is not None
+                and original[0].strip() == excerpt.strip()
+                and len(source_clauses(original[0])) == 1
+            ):
+                self._consume_sources(connection, {source.id})
         return True
 
     def pending_consolidation(self) -> Memory | None:

@@ -54,7 +54,7 @@ def memory_tools() -> list[dict[str, object]]:
                         "evidence": EVIDENCE_FIELD,
                         "subject": {
                             "type": "string",
-                            "description": "Exact saved subject name, or 'user' for the speaker, when asked for that subject's saved profile or a lasting detail about them. Omit for a specific event or a dated lookup.",
+                            "description": "Exact name from the user question, even if it has no saved summary, or 'user' for the speaker, when asked for that subject's saved profile or a lasting detail about them. Omit for a specific event or a dated lookup.",
                         },
                         "when": {
                             "type": "string",

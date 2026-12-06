@@ -120,12 +120,22 @@ class MemoryWorker:
             return True
         existing = self.store.profile_memories()
         review = consolidate_profile(
-            self.ollama, existing, recent, batch, self.store.memory_subjects()
+            self.ollama,
+            existing,
+            recent,
+            batch,
+            self.store.memory_subjects(),
+            retry_rejected=True,
         )
         if not self._wait_for_idle():
             return True
         finished = self.store.finish_profile_batch(
-            cursor, batch[-1], existing, review.changes, review.events
+            cursor,
+            batch[-1],
+            existing,
+            review.changes,
+            review.events,
+            consumed_turn_ids=review.consumed_turn_ids,
         )
         self.wake.set()
         if finished and review.changes:

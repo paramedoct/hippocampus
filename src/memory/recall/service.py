@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from datetime import datetime
 from time import perf_counter
 
 from conversation.context import MAX_MESSAGE_BYTES, build_messages
-from memory import MemoryStore
-from memory.profile import USER_SUBJECT, MemorySubject, ProfileMemory, mentions_subject
+from memory import Memory, MemoryStore
+from memory.profile import (
+    USER_SUBJECT,
+    MemorySubject,
+    ProfileMemory,
+    clause_owner,
+    mentions_subject,
+    source_clauses,
+)
 from memory.recall.routing import (
     RecallRouter,
     allows_recall,
@@ -21,10 +29,33 @@ from memory.temporal import (
     SPOKEN_DATE,
     DateFilter,
     date_from_match,
+    event_time_from_excerpt,
     explicit_date,
     mentioned_weekdays,
 )
 from ollama_client import Message, Ollama, OllamaError, Reply, ToolCall
+
+_EXPLICIT_SUBJECT = re.compile(
+    r"(?i:^(?:what (?:do you remember|do you recall|did i (?:tell you|say)|have i told you) about)\s+)"
+    r"(?P<name>[A-Z][\w-]*(?: [A-Z][\w-]*)*)[?!.]?\s*$"
+)
+
+
+def matches_recall_date(memory: Memory, date_filter: DateFilter | None) -> bool:
+    if date_filter is None:
+        return True
+    if date_filter.basis == "spoken":
+        return (
+            datetime.fromisoformat(memory.spoken_at).astimezone(date_filter.zone).date()
+            == date_filter.day
+        )
+    event_date = (
+        memory.event_date
+        or event_time_from_excerpt(
+            memory.text, memory.spoken_at, date_filter.zone
+        ).event_date
+    )
+    return event_date == date_filter.day.isoformat()
 
 
 def respond_with_memory(
@@ -40,7 +71,14 @@ def respond_with_memory(
 ) -> tuple[Reply, bool]:
     today = datetime.now(store.zone).date()
     messages = build_messages(history, current)
-    if router is None and allows_recall(current):
+    explicit_subject = _EXPLICIT_SUBJECT.fullmatch(current.strip())
+    if router is None and explicit_subject:
+        name = explicit_subject["name"]
+        call: ToolCall | None = ToolCall(
+            "search_memories", {"query": name, "subject": name, "evidence": current}
+        )
+        reply = None
+    elif router is None and allows_recall(current):
         reply = route_with_tools(ollama, recall_messages(messages, today, store.zone))
         call = reply.tool_call
     elif router is not None:
@@ -59,7 +97,7 @@ def respond_with_memory(
     ollama.debug(
         "tool.requested",
         tool=call.name if call.name == "search_memories" else "unknown",
-        source="model",
+        source="explicit_subject" if router is None and explicit_subject else "model",
         detail={"name": call.name, "arguments": call.arguments},
     )
 
@@ -97,31 +135,29 @@ def respond_with_memory(
     profile = store.profile_memories()
     subjects = store.memory_subjects()
     named = [
-        subject
+        subject.name
         for subject in subjects
         if subject.id != USER_SUBJECT.id and mentions_subject(current, subject.name)
     ]
+    if explicit_subject:
+        named = [explicit_subject["name"]]
     requested_subject = call.arguments.get("subject")
-    subject_query = requested_subject if isinstance(requested_subject, str) else query
-    requested_day = explicit_date(current, today)
+    if not named and isinstance(requested_subject, str):
+        candidate = requested_subject.strip()
+        if candidate and (
+            candidate.casefold() == USER_SUBJECT.name
+            or mentions_subject(current, candidate)
+        ):
+            named = [candidate]
     if (
-        isinstance(subject_query, str)
-        and when is None
-        and basis is None
-        and requested_day is None
-        and not mentioned_weekdays(current)
+        not named
+        and isinstance(query, str)
+        and re.fullmatch(r"[A-Z][\w-]*(?: [A-Z][\w-]*)*", query.strip())
     ):
-        matching_subjects = [
-            subject
-            for subject in subjects
-            if subject.name.casefold() == subject_query.strip().casefold()
-        ]
-        if len(matching_subjects) == 1:
-            summary = subject_summary(matching_subjects[0], profile)
-            if summary:
-                return continue_with_memory(
-                    ollama, messages, call, summary, found=True
-                ), True
+        candidate = query.strip()
+        if mentions_subject(current, candidate):
+            named = [candidate]
+    requested_day = explicit_date(current, today)
     date_filter = None
     valid_temporal = version is None
     spoken_date = SPOKEN_DATE.search(current) is not None
@@ -151,6 +187,77 @@ def respond_with_memory(
         else:
             valid_temporal = False
     weekdays = mentioned_weekdays(current) if date_filter is None else set()
+    if named:
+        if requested_day is not None and date_filter is None and valid_temporal:
+            date_filter = DateFilter(
+                "spoken" if spoken_date else "event", requested_day, store.zone
+            )
+        scoped = []
+        known_names = [
+            subject.name for subject in subjects if subject.id != USER_SUBJECT.id
+        ]
+        raw_sources = None
+        for name in dict.fromkeys(named):
+            matching = [
+                subject
+                for subject in subjects
+                if subject.name.casefold() == name.casefold()
+            ]
+            if (
+                valid_temporal
+                and requested_day is None
+                and not weekdays
+                and date_filter is None
+                and len(matching) == 1
+            ):
+                summary = subject_summary(matching[0], profile)
+                if summary:
+                    scoped.append(summary)
+                    continue
+            if not valid_temporal:
+                continue
+            if len(matching) == 1 and (date_filter is not None or weekdays):
+                episodes = [
+                    episode.text
+                    for episode in store.subject_episodes(matching[0].id)
+                    if matches_recall_date(episode, date_filter)
+                    and (not weekdays or weekdays & mentioned_weekdays(episode.text))
+                ]
+                if episodes:
+                    scoped.append(
+                        f"{name}\nSaved episodes:\n" + "\n".join(episodes[:6])
+                    )
+                    continue
+            if raw_sources is None:
+                raw_sources = store.recent_sources()
+            clauses = []
+            for raw in raw_sources:
+                if allows_recall(raw.text):
+                    continue
+                if not matches_recall_date(raw, date_filter):
+                    continue
+                for clause in source_clauses(raw.text):
+                    owner = clause_owner(clause, [name, *known_names])
+                    if owner is None or owner.casefold() != name.casefold():
+                        continue
+                    if weekdays and not weekdays & mentioned_weekdays(clause):
+                        continue
+                    if clause not in clauses:
+                        clauses.append(clause)
+                if len(clauses) >= 6:
+                    break
+            if clauses:
+                quoted = "\n".join(clauses[:6])
+                scoped.append(f"{name}\nVerbatim user statements:\n{quoted}")
+        if not scoped:
+            ollama.debug("memory.skipped", reason="no_matching_subject_evidence")
+            return Reply(
+                f"I do not have matching saved information about {', '.join(named)}.",
+                None,
+            ), True
+        return continue_with_memory(
+            ollama, messages, call, "\n\n".join(scoped), found=True
+        ), True
     if weekdays:
         query = current
     matches = []
@@ -270,22 +377,6 @@ def respond_with_memory(
                 return continue_with_memory(
                     ollama, messages, call, summary, found=True
                 ), True
-    if (
-        named
-        and date_filter is None
-        and requested_day is None
-        and not weekdays
-        and valid_temporal
-    ):
-        summaries = [subject_summary(subject, profile) for subject in named]
-        summary = "\n\n".join(filter(None, summaries))
-        if summary:
-            if memory is not None:
-                label = "User message" if source_result else "Recalled memory"
-                summary += f"\n\n{label} ({memory.spoken_at})\n{memory.text}"
-            return continue_with_memory(
-                ollama, messages, call, summary, found=True
-            ), True
     result: dict[str, object] = {"past_excerpt": excerpt}
     if date_filter is not None:
         result["date_filter"] = {
@@ -324,6 +415,7 @@ def continue_with_memory(
         "If the user directly asks for a past fact and a detail is still needed, "
         "ask briefly for that detail. Treat a raw user_message as a quotation of "
         "what the user said and use only facts they explicitly stated. "
+        "For named subjects, use only statements assigned to that subject. "
         "Treat impressions as tentative and respect the latest correction. "
         "Avoid any stock memory disclaimer or search status."
     )
