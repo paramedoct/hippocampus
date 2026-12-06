@@ -380,10 +380,12 @@ function renderMemory() {
   const records = memory.records.filter((item) => fits(
     labelFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
     item.event_date, item.event_time, item.event_timezone, item.subject_kind, item.related_subject,
+    item.mentioned_subjects?.join(" "),
   ));
   const activeKinds = ["manual", "episode", "fact", "preference", "impression"];
   const active = records.filter((item) => activeKinds.includes(item.kind));
-  const archived = records.filter((item) => !activeKinds.includes(item.kind));
+  const sources = records.filter((item) => item.kind === "source");
+  const archived = records.filter((item) => item.kind !== "source" && !activeKinds.includes(item.kind));
   function memoryCard(record) {
     const item = make("article", "memory-record");
     const heading = make("div", "memory-head");
@@ -403,6 +405,7 @@ function renderMemory() {
     for (const [label, value] of [
       ["Value", record.text],
       ["Related subject", record.related_subject],
+      ["Mentions", record.mentioned_subjects?.join(", ") || null],
       ["Speaker", record.speaker],
       ["Spoken at", record.spoken_at],
       ["Event date", record.event_date],
@@ -441,14 +444,19 @@ function renderMemory() {
     nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
   }
   const panel = byId("memory-list");
-  if (archived.length) {
+  for (const [kind, title, description, group] of [
+    ["source", "Source messages", "Used when organized memories have no match", sources],
+    ["archive", "Archive", "Excluded from recall", archived],
+  ]) {
+    if (!group.length) continue;
     const list = make("div", "memory-records");
-    list.append(...archived.map(memoryCard));
+    list.append(...group.map(memoryCard));
     const archive = make("details", "memory-archive");
-    const summary = make("summary", "", "Archive");
-    summary.append(make("span", "memory-meta", "Excluded from recall"), make("span", "memory-count", String(archived.length)));
+    archive.dataset.kind = kind;
+    const summary = make("summary", "", title);
+    summary.append(make("span", "memory-meta", description), make("span", "memory-count", String(group.length)));
     archive.append(summary, list);
-    archive.open = Boolean(search) || Boolean(panel.querySelector("details")?.open);
+    archive.open = Boolean(search) || Boolean(panel.querySelector(`details[data-kind="${kind}"]`)?.open);
     nodes.push(archive);
   }
   panel.replaceChildren(...nodes);

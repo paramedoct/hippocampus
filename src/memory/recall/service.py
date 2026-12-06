@@ -153,12 +153,26 @@ def respond_with_memory(
             episodes = [
                 asdict(episode) for episode in store.subject_episodes(subject.id)
             ]
+            sources = [
+                {**asdict(source), "source": "user_message"}
+                for source in store.subject_sources(subject.id)
+                if not allows_recall(source.text)
+            ]
             overview = json.dumps(
-                {"subject": asdict(subject), "facts": facts, "episodes": episodes},
+                {
+                    "subject": asdict(subject),
+                    "facts": facts,
+                    "episodes": episodes,
+                    "sources": sources,
+                },
                 ensure_ascii=False,
             )
             return continue_with_memory(
-                ollama, messages, call, overview, found=bool(facts or episodes)
+                ollama,
+                messages,
+                call,
+                overview,
+                found=bool(facts or episodes or sources),
             ), True
     date_filter = None
     valid_temporal = version is None
@@ -219,12 +233,36 @@ def respond_with_memory(
             search_status = "completed"
         except OllamaError:
             search_status = "error"
-    memory, decision = choose_memory(
-        current,
-        query.strip() if isinstance(query, str) else "",
-        matches,
-        selector if selector is not None else ScoreSelector(min_score, min_gap),
-    )
+    search_query = query.strip() if isinstance(query, str) else ""
+    select = selector if selector is not None else ScoreSelector(min_score, min_gap)
+    memory, decision = choose_memory(current, search_query, matches, select)
+    source_result = False
+    if search_status == "completed" and decision in (
+        "no_candidates",
+        "below_min_score",
+    ):
+        try:
+            sources_by_text = {
+                match.memory.text.strip().casefold(): match
+                for match in store.search(
+                    ollama, search_query, date_filter=date_filter, sources_only=True
+                )
+                if not allows_recall(match.memory.text)
+                and (not weekdays or weekdays & mentioned_weekdays(match.memory.text))
+            }
+            source_matches = list(sources_by_text.values())
+            source_memory, source_decision = choose_memory(
+                current, search_query, source_matches, select
+            )
+            if source_memory is not None:
+                memory, decision, matches = (
+                    source_memory,
+                    source_decision,
+                    source_matches,
+                )
+                source_result = True
+        except OllamaError:
+            ollama.debug("memory.source_search_failed")
     excerpt: dict[str, object] | None = asdict(memory) if memory else None
     selected_id = memory.id if memory is not None and excerpt is not None else None
     selected_reference = next(
@@ -232,6 +270,8 @@ def respond_with_memory(
     )
     if excerpt is not None and selected_reference is not None:
         excerpt["reference"] = selected_reference
+    if excerpt is not None and source_result:
+        excerpt["source"] = "user_message"
     ollama.debug(
         "memory.search",
         min_score=min_score,
@@ -283,7 +323,9 @@ def continue_with_memory(
         "Answer directly using the conversation and any relevant result. An empty "
         "result leaves ordinary conversation and general questions unchanged. "
         "If the user directly asks for a past fact and a detail is still needed, "
-        "ask briefly for that detail. Avoid any stock memory disclaimer or search status."
+        "ask briefly for that detail. Treat a raw user_message as a quotation of "
+        "what the user said and use only facts they explicitly stated. "
+        "Avoid any stock memory disclaimer or search status."
     )
     system = messages[0]["content"]
     return ollama.chat(

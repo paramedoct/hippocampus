@@ -22,6 +22,87 @@ from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
+    def test_source_is_linked_to_an_existing_subject_without_a_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(database)
+            turn = SourceTurn(1, "I know Lark.", "2025-04-09T12:00:00Z")
+            self.assertTrue(
+                store.finish_profile_batch(
+                    0,
+                    turn,
+                    [],
+                    [
+                        ProfileChange(
+                            "set",
+                            ProfileMemory("hobby", "fact", "Weaving", 0),
+                            MemorySubject(0, "Lark", "person"),
+                        )
+                    ],
+                )
+            )
+            store.save_turn("Lark repairs harps.", "Okay.")
+            store.save_turn("A meadowlark is a bird.", "Okay.")
+            store = MemoryStore(database)
+            subject = next(
+                subject for subject in store.memory_subjects() if subject.name == "Lark"
+            )
+            (source,) = store.subject_sources(subject.id)
+            self.assertEqual(source.text, "Lark repairs harps.")
+            record = next(
+                record for record in store.memory_records() if record["id"] == source.id
+            )
+            self.assertEqual(record["mentioned_subjects"], ["Lark"])
+            self.assertTrue(store.delete_memory(source.id))
+            self.assertEqual(store.subject_sources(subject.id), [])
+
+    def test_raw_source_survives_empty_extraction_and_can_answer_a_later_question(
+        self,
+    ) -> None:
+        source = "Indigo restores antique clocks."
+        question = "What does Indigo restore?"
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(database)
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            store.save_turn(source, "Interesting.")
+            cursor, recent, turns = store.pending_profile_batch()
+            with patch.object(
+                Ollama, "chat", return_value=Reply('{"changes": []}', None)
+            ):
+                changes = consolidate_profile(ollama, [], recent, turns)
+            self.assertTrue(store.finish_profile_batch(cursor, turns[-1], [], changes))
+            store.start_conversation()
+            reopened = MemoryStore(database)
+            self.assertEqual(reopened.load_recent_messages(5), [])
+            (record,) = reopened.memory_records()
+            self.assertEqual((record["kind"], record["text"]), ("source", source))
+
+            lookup = ToolCall(
+                "search_memories", {"query": "Indigo restores", "evidence": question}
+            )
+            with (
+                patch.object(
+                    Ollama,
+                    "chat",
+                    side_effect=[
+                        Reply("", None, lookup),
+                        Reply("Antique clocks.", None),
+                    ],
+                ) as chat,
+                patch.object(Ollama, "embed", return_value=(1.0,)),
+            ):
+                reply, recalled = respond_with_memory(
+                    ollama, reopened, [], question, 0.55, 0.04
+                )
+            self.assertTrue(recalled)
+            self.assertEqual(reply.text, "Antique clocks.")
+            _, payload = chat.call_args.kwargs["tool_result"]
+            excerpt = json.loads(payload)["past_excerpt"]
+            self.assertEqual(
+                (excerpt["source"], excerpt["text"]), ("user_message", source)
+            )
+
     def test_first_location_creates_subject_by_name(self) -> None:
         turn = SourceTurn(1, "Aster lives in Mapleford.", "2025-04-09T12:00:00Z")
         reply = Reply(
@@ -543,8 +624,8 @@ class ProfileMemoryTest(unittest.TestCase):
         def chat(messages: list[Message], **options: object) -> Reply:
             if options.get("response_format"):
                 data = json.loads(messages[-1]["content"])
-                if data["memories"]:
-                    self.assertIn("riverside_walks", str(data["memories"]))
+                self.assertNotIn("memories", data)
+                if data["new_turns"][0]["text"] == correction_text:
                     self.assertEqual(
                         data["new_turns"][0]["text"],
                         correction_text,
@@ -579,7 +660,8 @@ class ProfileMemoryTest(unittest.TestCase):
                     self.assertTrue(consolidated.wait(3))
                     records = store.memory_records()
                     self.assertEqual(
-                        {record["kind"] for record in records}, {"fact", "impression"}
+                        {record["kind"] for record in records},
+                        {"fact", "impression", "source"},
                     )
                     name_id = next(
                         record["id"] for record in records if record["kind"] == "fact"
@@ -611,6 +693,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     {
                         record["key"]: record["text"]
                         for record in reopened.memory_records()
+                        if record["key"] is not None
                     },
                     {
                         "user_name": "Noma",
@@ -620,5 +703,5 @@ class ProfileMemoryTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     reopened.memory_inventory(),
-                    {"fact": 1, "preference": 1, "impression": 1},
+                    {"fact": 1, "preference": 1, "impression": 1, "source": 3},
                 )

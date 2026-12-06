@@ -192,19 +192,36 @@ class MemoryStore:
             "INSERT OR IGNORE INTO memory_subjects VALUES (?, ?, ?, ?)",
             (USER_SUBJECT.id, USER_SUBJECT.name, USER_SUBJECT.name, USER_SUBJECT.kind),
         )
+        migrate_links = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'episode_subjects'"
+        ).fetchone()
+        if migrate_links:
+            connection.execute(
+                "ALTER TABLE episode_subjects RENAME TO memory_subject_links"
+            )
+            connection.execute("DROP TRIGGER IF EXISTS delete_episode_subjects")
         connection.execute("""
-            CREATE TABLE IF NOT EXISTS episode_subjects (
+            CREATE TABLE IF NOT EXISTS memory_subject_links (
                 subject_id INTEGER NOT NULL REFERENCES memory_subjects(id),
                 memory_id INTEGER NOT NULL REFERENCES memories(id),
                 PRIMARY KEY (subject_id, memory_id)
             )
             """)
         connection.execute("""
-            CREATE TRIGGER IF NOT EXISTS delete_episode_subjects AFTER DELETE ON memories
+            CREATE INDEX IF NOT EXISTS memory_subject_links_by_memory
+            ON memory_subject_links (memory_id)
+            """)
+        connection.execute("""
+            CREATE TRIGGER IF NOT EXISTS delete_memory_subject_links AFTER DELETE ON memories
             BEGIN
-                DELETE FROM episode_subjects WHERE memory_id = OLD.id;
+                DELETE FROM memory_subject_links WHERE memory_id = OLD.id;
             END
             """)
+        if migrate_links:
+            for memory_id, text in connection.execute(
+                "SELECT id, text FROM memories WHERE kind = 'source'"
+            ):
+                MemoryStore._link_subjects(connection, memory_id, text)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS profile_progress (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -239,6 +256,12 @@ class MemoryStore:
             ]
 
     def subject_episodes(self, subject_id: int) -> list[Memory]:
+        return self._subject_records(subject_id, "episode")
+
+    def subject_sources(self, subject_id: int) -> list[Memory]:
+        return self._subject_records(subject_id, "source")
+
+    def _subject_records(self, subject_id: int, kind: str) -> list[Memory]:
         with closing(sqlite3.connect(self.database)) as connection:
             return [
                 Memory(*row)
@@ -246,11 +269,11 @@ class MemoryStore:
                     """
                     SELECT id, speaker, spoken_at, text, event_date, event_time, event_timezone
                     FROM memories
-                    WHERE kind = 'episode' AND (
-                        ? = 1 OR id IN (SELECT memory_id FROM episode_subjects WHERE subject_id = ?)
+                    WHERE kind = ? AND (
+                        ? = 1 OR id IN (SELECT memory_id FROM memory_subject_links WHERE subject_id = ?)
                     ) ORDER BY spoken_at DESC, id DESC
                     """,
-                    (subject_id, subject_id),
+                    (kind, subject_id, subject_id),
                 )
             ]
 
@@ -328,11 +351,11 @@ class MemoryStore:
                     )
                     if created.rowcount:
                         connection.executemany(
-                            "INSERT OR IGNORE INTO episode_subjects VALUES (?, ?)",
+                            "INSERT OR IGNORE INTO memory_subject_links VALUES (?, ?)",
                             (
                                 (subject_id, memory_id)
                                 for memory_id, text in connection.execute(
-                                    "SELECT id, text FROM memories WHERE kind = 'episode'"
+                                    "SELECT id, text FROM memories WHERE kind IN ('episode', 'source')"
                                 )
                                 if mentions_subject(text, subject.name)
                             ),
@@ -463,6 +486,7 @@ class MemoryStore:
                     "subject_kind": subject_kind,
                     "reference": f"{subject}.{profile_key}" if subject else None,
                     "related_subject": related_subject,
+                    "mentioned_subjects": json.loads(mentioned_subjects),
                 }
                 for (
                     memory_id,
@@ -478,10 +502,17 @@ class MemoryStore:
                     subject_id,
                     subject_kind,
                     related_subject,
+                    mentioned_subjects,
                 ) in connection.execute("""
                     SELECT m.id, m.profile_key, m.kind, m.speaker, m.spoken_at, m.text,
                            m.event_date, m.event_time, m.event_timezone,
-                           subject.name, subject.id, subject.kind, related.name
+                           subject.name, subject.id, subject.kind, related.name,
+                           (SELECT json_group_array(name) FROM (
+                               SELECT DISTINCT named.name
+                               FROM memory_subject_links AS link
+                               JOIN memory_subjects AS named ON named.id = link.subject_id
+                               WHERE link.memory_id = m.id ORDER BY named.name
+                           ))
                     FROM memories AS m
                     LEFT JOIN memory_subjects AS subject
                         ON m.profile_key IS NOT NULL AND subject.id = m.profile_subject_id
@@ -526,19 +557,47 @@ class MemoryStore:
             )
         return messages
 
+    @staticmethod
+    def _link_subjects(
+        connection: sqlite3.Connection, memory_id: int, text: str
+    ) -> None:
+        connection.executemany(
+            "INSERT OR IGNORE INTO memory_subject_links VALUES (?, ?)",
+            (
+                (subject_id, memory_id)
+                for subject_id, name in connection.execute(
+                    "SELECT id, name FROM memory_subjects WHERE id != ?",
+                    (USER_SUBJECT.id,),
+                )
+                if mentions_subject(text, name)
+            ),
+        )
+
     def save_turn(
         self, user_text: str, assistant_text: str, *, recalled: bool = False
     ) -> None:
+        spoken_at = datetime.now(timezone.utc).isoformat()
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "INSERT INTO conversation_turns (user_text, assistant_text, spoken_at, recalled) VALUES (?, ?, ?, ?)",
                 (
                     user_text,
                     assistant_text,
-                    datetime.now(timezone.utc).isoformat(),
+                    spoken_at,
                     recalled,
                 ),
             )
+            memory_id = self._next_memory_id(connection)
+            connection.execute(
+                """
+                INSERT INTO memories (
+                    id, speaker, spoken_at, text, embedding_model, embedding,
+                    kind, consolidation_pending
+                ) VALUES (?, 'user', ?, ?, '', '[]', 'source', 0)
+                """,
+                (memory_id, spoken_at, user_text),
+            )
+            self._link_subjects(connection, memory_id, user_text)
 
     def pending_episode_batch(self, batch_size: int) -> tuple[int, list[SourceTurn]]:
         with closing(sqlite3.connect(self.database)) as connection:
@@ -663,17 +722,7 @@ class MemoryStore:
                         timing.event_timezone,
                     ),
                 )
-            connection.executemany(
-                "INSERT OR IGNORE INTO episode_subjects VALUES (?, ?)",
-                (
-                    (subject_id, memory_id)
-                    for subject_id, name in connection.execute(
-                        "SELECT id, name FROM memory_subjects WHERE id != ?",
-                        (USER_SUBJECT.id,),
-                    )
-                    if mentions_subject(excerpt, name)
-                ),
-            )
+            self._link_subjects(connection, memory_id, excerpt)
         return True
 
     def pending_consolidation(self) -> Memory | None:
@@ -826,8 +875,8 @@ class MemoryStore:
     ) -> None:
         connection.execute(
             """
-            INSERT OR IGNORE INTO episode_subjects (subject_id, memory_id)
-            SELECT subject_id, ? FROM episode_subjects WHERE memory_id = ?
+            INSERT OR IGNORE INTO memory_subject_links (subject_id, memory_id)
+            SELECT subject_id, ? FROM memory_subject_links WHERE memory_id = ?
             """,
             (retained_id, removed_id),
         )
@@ -900,6 +949,7 @@ class MemoryStore:
         date_filter: DateFilter | None = None,
         consolidation_anchor: int | None = None,
         include_profile: bool = False,
+        sources_only: bool = False,
     ) -> list[Match]:
         constraints = ""
         parameters: list[str | bool | int] = [
@@ -907,6 +957,8 @@ class MemoryStore:
             ollama.embedding_model,
             episodes_only,
             include_profile,
+            sources_only,
+            sources_only,
         ]
         if date_filter is not None and date_filter.basis == "event":
             constraints = "AND m.event_date = ?"
@@ -948,7 +1000,10 @@ class MemoryStore:
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
                 LEFT JOIN memory_subjects AS subject ON subject.id = m.profile_subject_id
                 WHERE (? = 0 OR m.kind = 'episode')
-                  AND (m.kind IN ('manual', 'episode') OR (? AND m.profile_key IS NOT NULL))
+                  AND (
+                    ((m.kind IN ('manual', 'episode') OR (? AND m.profile_key IS NOT NULL)) AND NOT ?)
+                    OR (m.kind = 'source' AND ?)
+                  )
                 {constraints}
                 ORDER BY m.id
                 """,
