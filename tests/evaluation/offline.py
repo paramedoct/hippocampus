@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TypedDict, cast
 
-from conversation.context import HANGUL, build_messages, recent_history
+from conversation.context import build_messages, recent_history
 from memory import Match, Memory, MemoryStore
 from memory.recall.selection import RecallSelector, ScoreSelector, choose_memory
 from ollama_client import Message, Ollama, OllamaError, Reply
@@ -72,12 +72,9 @@ def evaluation_messages(
 ) -> list[Message]:
     messages = build_messages(history, current)
     if memory is not None:
-        korean = HANGUL.search(current) is not None
         excerpt = json.dumps(asdict(memory), ensure_ascii=False)
         messages[0]["content"] += (
-            " 과거 발췌는 관련 있을 때만 참고하고, 최근 대화의 흐름을 우선해."
-            if korean
-            else " Use the past excerpt only when relevant and prioritize recent dialogue."
+            " Use the past excerpt only when relevant and prioritize recent dialogue."
         )
         messages[0]["content"] += f"\n\nPast conversation excerpt:\n{excerpt}"
     return messages

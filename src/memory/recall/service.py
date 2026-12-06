@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime
 from time import perf_counter
 
-from conversation.context import HANGUL, MAX_MESSAGE_BYTES
+from conversation.context import MAX_MESSAGE_BYTES
 from memory import MemoryStore
 from memory.profile import USER_SUBJECT, mentions_subject
 from memory.recall.routing import RecallRouter, recall_messages, route_with_tools
@@ -265,12 +265,7 @@ def continue_with_memory(
 ) -> Reply:
     ollama.debug("tool.followup", tool=call.name, memory_included=found)
     guidance = (
-        "현재 대화와 관련 있는 검색 결과를 바탕으로 질문에 바로 답해. "
-        "검색 결과가 비어 있어도 대화에 답이 있으면 그 내용을 사용하고, 잡담이나 일반 질문에는 평소처럼 답해. "
-        "사용자가 과거의 구체적인 사실을 직접 묻고 답에 필요한 정보가 없을 때는 그 항목만 짧게 물어봐. "
-        "기억이 없다는 문구나 검색 상태를 답변에 넣지 마."
-        if HANGUL.search(messages[-1]["content"])
-        else "Answer directly using the conversation and any relevant result. An empty "
+        "Answer directly using the conversation and any relevant result. An empty "
         "result leaves ordinary conversation and general questions unchanged. "
         "If the user directly asks for a past fact and a detail is still needed, "
         "ask briefly for that detail. Avoid any stock memory disclaimer or search status."
