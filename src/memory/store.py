@@ -192,6 +192,7 @@ class MemoryStore:
                 connection.execute(
                     "DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,)
                 )
+        MemoryStore._collapse_profile_categories(connection)
         migrate_links = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'episode_subjects'"
         ).fetchone()
@@ -244,7 +245,7 @@ class MemoryStore:
         connection: sqlite3.Connection, columns: set[str]
     ) -> None:
         if connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'memory_subject_profile_category'"
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN ('memory_subject_profile_category', 'memory_subject_profile')"
         ).fetchone():
             return
         if "profile_key" in columns:
@@ -296,10 +297,72 @@ class MemoryStore:
             """)
 
     @staticmethod
+    def _collapse_profile_categories(connection: sqlite3.Connection) -> None:
+        has_legacy = connection.execute(
+            "SELECT 1 FROM memories WHERE kind IN ('fact', 'preference', 'impression') LIMIT 1"
+        ).fetchone()
+        if not has_legacy:
+            connection.execute("DROP INDEX IF EXISTS memory_subject_profile_category")
+            connection.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS memory_subject_profile
+                ON memories(profile_subject_id) WHERE kind = 'profile'
+                """)
+            return
+
+        rows = connection.execute("""
+            SELECT id, profile_subject_id, text, spoken_at
+            FROM memories WHERE kind IN ('fact', 'preference', 'impression', 'profile')
+            ORDER BY profile_subject_id, (kind = 'profile') DESC, id
+            """).fetchall()
+        groups: dict[int, list[tuple[int, str, str]]] = {}
+        for memory_id, subject_id, body, spoken_at in rows:
+            groups.setdefault(subject_id, []).append((memory_id, body, spoken_at))
+        evidence_exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_evidence'"
+        ).fetchone()
+        for entries in groups.values():
+            retained_id = entries[0][0]
+            body = "\n".join(
+                dict.fromkeys(
+                    line for _, text, _ in entries for line in text.splitlines() if line
+                )
+            )
+            newest = max(spoken_at for _, _, spoken_at in entries)
+            if evidence_exists:
+                connection.executemany(
+                    """
+                    INSERT OR IGNORE INTO profile_evidence (memory_id, turn_id, excerpt)
+                    SELECT ?, turn_id, excerpt FROM profile_evidence WHERE memory_id = ?
+                    """,
+                    ((retained_id, memory_id) for memory_id, _, _ in entries[1:]),
+                )
+            connection.executemany(
+                "DELETE FROM memories WHERE id = ?",
+                ((memory_id,) for memory_id, _, _ in entries[1:]),
+            )
+            updated = connection.execute(
+                """
+                UPDATE memories SET kind = 'profile', text = ?, spoken_at = ?,
+                    embedding_model = '', embedding = '[]'
+                WHERE id = ? AND (kind != 'profile' OR text != ?)
+                """,
+                (body, newest, retained_id, body),
+            )
+            if updated.rowcount:
+                connection.execute(
+                    "DELETE FROM memory_vectors WHERE memory_id = ?", (retained_id,)
+                )
+        connection.execute("DROP INDEX IF EXISTS memory_subject_profile_category")
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS memory_subject_profile
+            ON memories(profile_subject_id) WHERE kind = 'profile'
+            """)
+
+    @staticmethod
     def _profile_memories(connection: sqlite3.Connection) -> list[ProfileMemory]:
         rows = connection.execute("""
             SELECT kind, text, profile_subject_id FROM memories
-            WHERE kind IN ('fact', 'preference', 'impression')
+            WHERE kind = 'profile'
             ORDER BY spoken_at DESC, id DESC
             """)
         return [ProfileMemory(*row) for row in rows]
@@ -580,7 +643,7 @@ class MemoryStore:
                            subject.name, subject.id, subject.kind
                     FROM memories AS m
                     LEFT JOIN memory_subjects AS subject
-                        ON m.kind IN ('fact', 'preference', 'impression') AND subject.id = m.profile_subject_id
+                        ON m.kind = 'profile' AND subject.id = m.profile_subject_id
                     ORDER BY m.spoken_at DESC, m.id DESC
                 """)
             ]
@@ -1110,10 +1173,10 @@ class MemoryStore:
                        m.kind, subject.name, subject.id
                 FROM memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.embedding_model = ?
-                LEFT JOIN memory_subjects AS subject ON m.kind IN ('fact', 'preference', 'impression') AND subject.id = m.profile_subject_id
+                LEFT JOIN memory_subjects AS subject ON m.kind = 'profile' AND subject.id = m.profile_subject_id
                 WHERE (? = 0 OR m.kind = 'episode')
                   AND (
-                    ((m.kind IN ('manual', 'episode') OR (? AND m.kind IN ('fact', 'preference', 'impression'))) AND NOT ?)
+                    ((m.kind IN ('manual', 'episode') OR (? AND m.kind = 'profile')) AND NOT ?)
                     OR (m.kind = 'source' AND ?)
                   )
                 {constraints}

@@ -381,7 +381,7 @@ function renderMemory() {
     labelFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
     item.event_date, item.event_time, item.event_timezone, item.subject_kind, item.subject,
   ));
-  const activeKinds = ["manual", "episode", "fact", "preference", "impression"];
+  const activeKinds = ["manual", "episode", "profile"];
   const active = records.filter((item) => activeKinds.includes(item.kind));
   const sources = records.filter((item) => item.kind === "source");
   const archived = records.filter((item) => item.kind !== "source" && !activeKinds.includes(item.kind));
@@ -395,7 +395,7 @@ function renderMemory() {
       tags.append(make("h3", "memory-title", label));
       if (record.kind) tags.append(make("span", "memory-kind", record.kind));
     } else {
-      tags.append(make("h5", "memory-title", record.kind));
+      tags.append(make("h4", "memory-title", record.subject));
     }
     identity.append(tags);
     const remove = make("button", "pill follow memory-delete", "Delete");
@@ -414,21 +414,16 @@ function renderMemory() {
       standalone.push(record);
       continue;
     }
-    if (!subjectKinds.has(record.subject_kind)) subjectKinds.set(record.subject_kind, new Map());
-    const subjects = subjectKinds.get(record.subject_kind);
-    if (!subjects.has(record.subject_id)) subjects.set(record.subject_id, []);
-    subjects.get(record.subject_id).push(record);
+    if (!subjectKinds.has(record.subject_kind)) subjectKinds.set(record.subject_kind, []);
+    subjectKinds.get(record.subject_kind).push(record);
   }
   const nodes = [];
   for (const [kind, subjects] of subjectKinds) {
     const section = make("section", "memory-subject");
     section.append(make("h3", "memory-subject-title", kind));
-    for (const group of subjects.values()) {
-      const title = make("h4", "memory-subject-title", group[0].subject);
-      const members = make("div", "memory-records");
-      members.append(...group.map(memoryCard));
-      section.append(title, members);
-    }
+    const members = make("div", "memory-records");
+    members.append(...subjects.map(memoryCard));
+    section.append(members);
     nodes.push(section);
   }
   nodes.push(...standalone.map(memoryCard));

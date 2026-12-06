@@ -378,14 +378,10 @@ def respond_with_memory(
 
 
 def subject_summary(subject: MemorySubject, profile: list[ProfileMemory]) -> str:
-    sections = [
-        f"{memory.kind.capitalize()}\n{memory.text}"
-        for memory in profile
-        if memory.subject_id == subject.id
-    ]
-    if not sections:
-        return ""
-    return f"{subject.name} ({subject.kind})\n\n" + "\n\n".join(sections)
+    memory = next(
+        (memory for memory in profile if memory.subject_id == subject.id), None
+    )
+    return f"{subject.name} ({subject.kind})\n\n{memory.text}" if memory else ""
 
 
 def continue_with_memory(

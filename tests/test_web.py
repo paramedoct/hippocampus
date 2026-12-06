@@ -202,11 +202,10 @@ class WebSessionTest(unittest.TestCase):
                 proposal: dict[str, object]
                 if "new_turns" in source:
                     proposal = {
-                        "changes": [],
-                        "events": [
-                            {"turn_id": turn["id"], "excerpt": fact}
-                            for turn in source["new_turns"]
-                            if turn["text"] == fact
+                        "changes": [
+                            {"action": "episode", "turn_index": index, "text": turn}
+                            for index, turn in enumerate(source["new_turns"], start=1)
+                            if turn == fact
                         ],
                     }
                 else:

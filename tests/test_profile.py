@@ -104,7 +104,7 @@ class ProfileMemoryTest(unittest.TestCase):
                             (memory.kind, memory.text)
                             for memory in store.profile_memories()
                         },
-                        {("fact", person_summary), ("fact", device_summary)},
+                        {("profile", person_summary), ("profile", device_summary)},
                     )
                 finally:
                     worker.close()
@@ -122,7 +122,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     [
                         ProfileChange(
                             "set",
-                            ProfileMemory("fact", "Lark enjoys weaving.", 0),
+                            ProfileMemory("profile", "Lark enjoys weaving.", 0),
                             MemorySubject(0, "Lark", "person"),
                         )
                     ],
@@ -225,20 +225,20 @@ class ProfileMemoryTest(unittest.TestCase):
                     record["kind"],
                     record["text"],
                 ),
-                ("Aster", "fact", "Mapleford is where Aster lives."),
+                ("Aster", "profile", "Mapleford is where Aster lives."),
             )
             self.assertEqual(chat.call_count, 1)
             messages = chat.call_args.args[0]
             data = json.loads(messages[1]["content"])
-            self.assertEqual(data["subjects"], [{"name": "user", "kind": "person"}])
+            self.assertEqual(data, {"new_turns": [turn.text]})
             self.assertNotIn(
                 "subject_id", json.dumps(chat.call_args.kwargs["response_format"])
             )
 
-    def test_last_model_action_is_used_for_the_same_category(self) -> None:
+    def test_untargeted_removal_cannot_delete_a_profile(self) -> None:
         user = MemorySubject(1, "user", "person")
         morgan = MemorySubject(2, "Morgan", "person")
-        existing = [ProfileMemory("fact", "Morgan lives in Birchwood.", morgan.id)]
+        existing = [ProfileMemory("profile", "Morgan lives in Birchwood.", morgan.id)]
         valid = {
             "action": "set",
             "kind": "fact",
@@ -255,7 +255,17 @@ class ProfileMemoryTest(unittest.TestCase):
                 ollama, existing, [], [turn], [user, morgan]
             ).changes
         self.assertEqual(
-            changes, [ProfileChange("remove", ProfileMemory("fact", "", 2))]
+            changes,
+            [
+                ProfileChange(
+                    "set",
+                    ProfileMemory(
+                        "profile",
+                        "Morgan lives in Birchwood.\nMorgan lives in Pinecrest.",
+                        2,
+                    ),
+                )
+            ],
         )
 
     def test_pending_profile_batches_stay_within_each_conversation(self) -> None:
@@ -284,9 +294,8 @@ class ProfileMemoryTest(unittest.TestCase):
     def test_invalid_profile_response_does_not_block_later_batches(self) -> None:
         rejected = {
             "action": "set",
-            "subject_name": "user",
+            "subject_name": "",
             "subject_kind": "device",
-            "kind": "invalid",
             "text": "A relationship with the same subject at both ends.",
         }
         valid = {
@@ -296,8 +305,8 @@ class ProfileMemoryTest(unittest.TestCase):
             "kind": "preference",
             "text": "The user enjoys woodworking.",
         }
-        summary = "The user enjoys woodworking and likes mint tea."
-        later = {**valid, "text": summary}
+        summary = "The user enjoys woodworking.\nThe user likes mint tea."
+        later = {**valid, "action": "add", "text": "The user likes mint tea."}
         mixed = Reply(json.dumps({"changes": [rejected, valid]}), None)
         finished = Event()
 
@@ -305,7 +314,7 @@ class ProfileMemoryTest(unittest.TestCase):
             if record[
                 "event"
             ] == "profile.consolidated" and store.profile_memories() == [
-                ProfileMemory("preference", summary)
+                ProfileMemory("profile", summary)
             ]:
                 finished.set()
 
@@ -327,7 +336,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 turns = json.loads(messages[-1]["content"])["new_turns"]
                 if len(turns) == 4:
                     return mixed
-                if turns[0]["id"] == 5:
+                if turns[0] == "I like mint tea.":
                     return Reply(json.dumps({"changes": [later]}), None)
                 return Reply('{"changes":[]}', None)
 
@@ -373,7 +382,7 @@ class ProfileMemoryTest(unittest.TestCase):
             self.assertTrue(store.finish_profile_batch(0, turn, [], changes))
             (record,) = store.memory_records()
             self.assertEqual(
-                (record["reference"], record["text"]), ("Rowan.fact", summary)
+                (record["reference"], record["text"]), ("Rowan.profile", summary)
             )
 
     def test_accepts_the_subject_name_resolved_by_the_model(self) -> None:
@@ -429,12 +438,49 @@ class ProfileMemoryTest(unittest.TestCase):
                 MemoryStore(database).profile_memories(),
                 [
                     ProfileMemory(
-                        "fact", "Friend location: Giheung\nOccupation: Archivist"
+                        "profile", "Friend location: Giheung\nOccupation: Archivist"
                     )
                 ],
             )
             (record,) = store.memory_records()
             self.assertEqual((record["id"], record["subject"]), (9, "user"))
+
+    def test_category_migration_keeps_all_notes_in_one_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            MemoryStore(database)
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO memory_subjects VALUES (2, 'Atlas', 'atlas', 'device')"
+                )
+                connection.executemany(
+                    """
+                    INSERT INTO memories (id,speaker,spoken_at,text,embedding_model,embedding,kind,profile_subject_id)
+                    VALUES (?, 'user', '2026-12-01', ?, 'embed', '[1]', ?, ?)
+                    """,
+                    [
+                        (1, "The user engineers software.", "fact", 1),
+                        (2, "The user likes tea.", "preference", 1),
+                        (3, "The user often works late.", "impression", 1),
+                        (4, "Atlas has a black case.", "fact", 2),
+                    ],
+                )
+                connection.execute(
+                    "INSERT INTO memory_vectors VALUES (1, 'embed', '[1]')"
+                )
+            store = MemoryStore(database)
+            self.assertEqual(
+                {memory.subject_id: memory.text for memory in store.profile_memories()},
+                {
+                    1: "The user engineers software.\nThe user likes tea.\nThe user often works late.",
+                    2: "Atlas has a black case.",
+                },
+            )
+            self.assertEqual(MemoryStore(database).memory_inventory(), {"profile": 2})
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT * FROM memory_vectors").fetchall(), []
+                )
 
     def test_opening_migrated_database_updates_summary_separators(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -457,7 +503,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 MemoryStore(database).profile_memories(),
                 [
                     ProfileMemory(
-                        "fact",
+                        "profile",
                         "Occupation: Archivist, often working late — especially on Mondays.",
                     )
                 ],
@@ -527,12 +573,11 @@ class ProfileMemoryTest(unittest.TestCase):
                 ProfileChange(
                     "set",
                     ProfileMemory(
-                        "fact", "Mina is my friend and lives in Suwon.", mina
+                        "profile",
+                        "Mina is my friend and lives in Suwon.\nMina prefers mint tea.",
+                        mina,
                     ),
-                ),
-                ProfileChange(
-                    "set", ProfileMemory("preference", "Mina prefers mint tea.", mina)
-                ),
+                )
             ]
             self.assertTrue(
                 store.finish_profile_batch(
@@ -547,7 +592,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 for record in store.memory_records()
                 if record["subject_id"] is not None
             }
-            self.assertEqual(references, {"Mina.fact", "Mina.preference", "Atlas.fact"})
+            self.assertEqual(references, {"Mina.profile", "Atlas.profile"})
             with patch.object(Ollama, "embed", return_value=(1.0,)):
                 matches = store.search(ollama, "location", include_profile=True)
             self.assertTrue(references <= {match.reference for match in matches})
@@ -587,8 +632,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     _, overview = chat.call_args.kwargs["tool_result"]
                     self.assertEqual(
                         overview,
-                        "Mina (person)\n\nPreference\nMina prefers mint tea.\n\n"
-                        "Fact\nMina is my friend and lives in Suwon.",
+                        "Mina (person)\n\nMina is my friend and lives in Suwon.\nMina prefers mint tea.",
                     )
 
     def test_profile_survives_reset_and_is_rewritten_after_correction(self) -> None:
@@ -622,18 +666,13 @@ class ProfileMemoryTest(unittest.TestCase):
         )
         correction = {
             "changes": [
+                {**change("fact", "Noma", "replace"), "target": "Noname"},
+                {**change("fact", "Giheung", "replace"), "target": "Suwon"},
+                change("preference", "The user prefers to be called No.", "add"),
                 {
-                    **change(
-                        "fact",
-                        "The user's name is Noma. Their friend lives in Giheung. The user is an archivist.",
-                    ),
-                    "supersedes": [
-                        "The user's name is Noname.",
-                        "Their friend lives in Suwon.",
-                    ],
+                    **change("impression", "", "remove"),
+                    "target": "They often take riverside walks after work.",
                 },
-                change("preference", "The user prefers to be called No."),
-                change("impression", "", "remove"),
             ]
         }
 
@@ -641,7 +680,7 @@ class ProfileMemoryTest(unittest.TestCase):
             if options.get("response_format"):
                 data = json.loads(messages[-1]["content"])
                 self.assertNotIn("memories", data)
-                if data["new_turns"][0]["text"] == correction_text:
+                if data["new_turns"][0] == correction_text:
                     self.assertIn("Noname", data["existing_summaries"])
                     self.assertIn("archivist", data["existing_summaries"])
                     return Reply(json.dumps(correction), None)
@@ -676,10 +715,12 @@ class ProfileMemoryTest(unittest.TestCase):
                     records = store.memory_records()
                     self.assertEqual(
                         {record["kind"] for record in records},
-                        {"fact", "impression", "source"},
+                        {"profile", "source"},
                     )
                     name_id = next(
-                        record["id"] for record in records if record["kind"] == "fact"
+                        record["id"]
+                        for record in records
+                        if record["kind"] == "profile"
                     )
                     consolidated.clear()
                     store.start_conversation()
@@ -699,7 +740,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     next(
                         record["id"]
                         for record in reopened.memory_records()
-                        if record["kind"] == "fact"
+                        if record["kind"] == "profile"
                     ),
                     name_id,
                 )
@@ -711,11 +752,10 @@ class ProfileMemoryTest(unittest.TestCase):
                         if record["subject_id"] is not None
                     },
                     {
-                        "fact": "The user's name is Noma. Their friend lives in Giheung. The user is an archivist.",
-                        "preference": "The user prefers to be called No.",
+                        "profile": "The user's name is Noma.\nTheir friend lives in Giheung.\nThe user is an archivist.\nThe user prefers to be called No.",
                     },
                 )
                 self.assertEqual(
                     reopened.memory_inventory(),
-                    {"fact": 1, "preference": 1, "source": 3},
+                    {"profile": 1, "source": 3},
                 )

@@ -73,7 +73,6 @@ def score(
 def output(name: str, kind: str, text: str) -> dict[str, object]:
     return {
         "action": "set",
-        "kind": "fact",
         "text": text,
         "subject_name": name,
         "subject_kind": kind,
@@ -105,6 +104,9 @@ class GroundedMemoryTest(unittest.TestCase):
                 self.ollama, previous, recent, batch, self.store.memory_subjects()
             )
         model.assert_called_once()
+        request = json.loads(model.call_args.args[0][-1]["content"])
+        for memory in previous:
+            self.assertIn(memory.text, request["existing_summaries"])
         self.assertTrue(
             self.store.finish_profile_batch(
                 cursor,
@@ -122,7 +124,7 @@ class GroundedMemoryTest(unittest.TestCase):
                 "\n".join(item[3] for item in group),
                 [output(name, kind, text) for name, kind, _, text in group],
             )
-        self.assertEqual(self.store.memory_inventory(), {"fact": 6})
+        self.assertEqual(self.store.memory_inventory(), {"profile": 6})
         rows = {row["subject"]: row for row in self.store.memory_records()}
         for name, kind, expected, _ in PROFILES:
             with self.subTest(subject=name):
@@ -198,6 +200,17 @@ class GroundedMemoryTest(unittest.TestCase):
             answer_nora.text, "I do not have matching saved information about Nora."
         )
 
+    def test_job_statement_creates_one_profile_without_a_category(self) -> None:
+        self.learn(
+            "나는 소프트웨어 엔지니어야",
+            [{"text": "사용자는 소프트웨어 엔지니어로 일한다."}, {"text": "id: 121"}],
+        )
+        (memory,) = self.store.profile_memories()
+        self.assertEqual(
+            (memory.kind, memory.text),
+            ("profile", "사용자는 소프트웨어 엔지니어로 일한다."),
+        )
+
     def test_same_profile_can_be_reinforced_extended_and_corrected(self) -> None:
         first = "Bath is where Mira lives."
         self.learn("Mira lives in Bath.", [output("Mira", "person", first)])
@@ -205,17 +218,22 @@ class GroundedMemoryTest(unittest.TestCase):
         self.learn("Mira lives in Bath.", [output("Mira", "person", first)])
         self.assertEqual(self.store.memory_records(), [record])
 
-        extended = f"{first} Mira works as a baker."
+        extended = f"{first}\nMira works as a baker."
         self.learn("Mira works as a baker.", [output("Mira", "person", extended)])
         (row,) = self.store.memory_records()
         self.assertEqual((row["id"], row["text"]), (record["id"], extended))
 
-        corrected = "Mira works as a baker and now lives in York."
-        self.learn(
-            "Mira moved to York from Bath.", [output("Mira", "person", corrected)]
-        )
+        corrected = {
+            **output("Mira", "person", "York"),
+            "action": "replace",
+            "target": "Bath",
+        }
+        self.learn("Mira moved to York from Bath.", [corrected])
         (row,) = self.store.memory_records()
-        self.assertEqual((row["id"], row["text"]), (record["id"], corrected))
+        self.assertEqual(
+            (row["id"], row["text"]),
+            (record["id"], "York is where Mira lives.\nMira works as a baker."),
+        )
 
     def test_multisentence_continuation_is_saved_without_evidence_checks(self) -> None:
         earlier = "나는 위성개발을 지원하는 프로그램을 만들어"
@@ -233,9 +251,64 @@ class GroundedMemoryTest(unittest.TestCase):
         ]
         self.learn(continuation, [change])
         self.assertEqual(
-            [memory.text for memory in self.store.profile_memories()], [summary]
+            [memory.text for memory in self.store.profile_memories()],
+            [f"사용자는 위성 개발 지원 프로그램을 만든다.\n{summary}"],
         )
         self.assertEqual(self.store.recent_sources(), [])
+
+    def test_same_card_merges_all_facts_and_drops_model_turn_labels(self) -> None:
+        program = "The user is creating a program to support satellite development."
+        energy = "The program provides energy-budget analysis."
+        self.learn(
+            "Mira lives in Bath.",
+            [output("Mira", "person", "Bath is where Mira lives.")],
+        )
+        self.learn(
+            "I build satellite software with energy-budget analysis.",
+            [
+                output("user", "person", f"{program} {energy}"),
+            ],
+        )
+        design = "The program mainly supports mission design."
+        malformed = output(
+            "user", "person", "Turn ID 118: The user said the program supports design."
+        )
+        del malformed["subject_kind"]
+        malformed["sTurn ID 118: ubject_kind"] = "person"
+        self.learn(
+            "It mainly supports mission design.",
+            [
+                output("user", "person", program),
+                output("user", "person", design),
+                malformed,
+                output("user", "person", "id: 121"),
+            ],
+        )
+        memory = next(
+            item for item in self.store.profile_memories() if item.subject_id == 1
+        )
+        self.assertEqual(memory.text, f"{program}\n{energy}\n{design}")
+        self.assertEqual(len(self.store.recent_sources()), 1)
+
+    def test_unmatched_edit_cannot_replace_the_entire_card(self) -> None:
+        original = "Mira lives in Bath. She works as a baker."
+        self.learn(
+            "Mira lives in Bath and is a baker.", [output("Mira", "person", original)]
+        )
+        self.learn(
+            "Mira moved to York.",
+            [
+                {
+                    **output("Mira", "person", "Mira lives in York."),
+                    "action": "replace",
+                    "target": original,
+                },
+            ],
+        )
+        self.assertEqual(
+            self.store.profile_memories()[0].text,
+            "Mira lives in Bath.\nShe works as a baker.",
+        )
 
     def test_regression_score_distinguishes_omission_from_contamination(self) -> None:
         self.assertEqual(
