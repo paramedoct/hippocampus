@@ -11,12 +11,120 @@ from events import Trace
 from memory import MemoryStore, SourceTurn
 from memory.episodes.classifier import EpisodeDecision
 from memory.episodes.worker import MemoryWorker
-from memory.profile import ProfileChange, ProfileMemory, consolidate_profile
+from memory.profile import (
+    MemorySubject,
+    ProfileChange,
+    ProfileMemory,
+    consolidate_profile,
+)
 from memory.recall.service import respond_with_memory
 from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
+    def test_first_location_creates_subject_even_with_an_unknown_model_id(self) -> None:
+        turn = SourceTurn(1, "Aster lives in Mapleford.", "2025-04-09T12:00:00Z")
+        reply = Reply(
+            json.dumps(
+                {
+                    "changes": [
+                        {
+                            "action": "set",
+                            "key": "location",
+                            "kind": "fact",
+                            "text": "Aster lives in Mapleford.",
+                            "subject_id": 20,
+                            "related_subject_id": 21,
+                        }
+                    ]
+                }
+            ),
+            None,
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Ollama, "chat", return_value=reply) as chat,
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            changes = consolidate_profile(
+                ollama, [], [], [turn], store.memory_subjects()
+            )
+            self.assertTrue(store.finish_profile_batch(0, turn, [], changes))
+            (record,) = store.memory_records()
+            self.assertEqual(
+                (
+                    record["subject"],
+                    record["key"],
+                    record["text"],
+                    record["related_subject"],
+                ),
+                ("Aster", "location", "Mapleford", None),
+            )
+            self.assertEqual(chat.call_count, 1)
+
+    def test_conflicting_subject_fields_cannot_overwrite_or_remove_a_memory(
+        self,
+    ) -> None:
+        user = MemorySubject(1, "user", "person")
+        neighbor = MemorySubject(2, "Morgan", "person")
+        sibling = MemorySubject(3, "Sidney", "person")
+        existing = [
+            ProfileMemory("location", "fact", "Birchwood"),
+            ProfileMemory(
+                "sibling_of", "fact", "Morgan and Sidney are siblings.", 2, 3
+            ),
+        ]
+        location = {
+            "action": "set",
+            "kind": "fact",
+            "key": "location",
+            "text": "Pinecrest",
+        }
+        invalid = Reply(
+            json.dumps(
+                {
+                    "changes": [
+                        {
+                            **location,
+                            "action": "remove",
+                            "text": "",
+                            "subject_id": 1,
+                            "related_subject_id": 2,
+                        },
+                        {**location, "subject_id": 1, "related_subject_id": 2},
+                        {
+                            **location,
+                            "key": "friend_of",
+                            "text": "Morgan is my friend.",
+                            "subject_id": 1,
+                            "related_subject_id": 3,
+                        },
+                        {
+                            **location,
+                            "action": "remove",
+                            "key": "sibling_of",
+                            "text": "",
+                            "subject_id": 2,
+                            "related_subject_id": 1,
+                        },
+                        {**location, "subject_id": 2},
+                    ]
+                }
+            ),
+            None,
+        )
+        turn = SourceTurn(1, "Morgan lives in Pinecrest.", "2025-04-09T12:00:00Z")
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with patch.object(Ollama, "chat", side_effect=[invalid, invalid]):
+            changes = consolidate_profile(
+                ollama, existing, [], [turn], [user, neighbor, sibling]
+            )
+        self.assertEqual(
+            changes,
+            [ProfileChange("set", ProfileMemory("location", "fact", "Pinecrest", 2))],
+        )
+
     def test_pending_profile_batches_stay_within_each_conversation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "memory.sqlite3"

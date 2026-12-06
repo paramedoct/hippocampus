@@ -38,6 +38,9 @@ For friend_of or owned_by, the subject is the friend or owned thing and the
 related subject is the friend or owner on the other end. If the subject is new,
 declare it by name as above. Save independent properties such as location as
 separate changes on the subject they describe, without related_subject_id.
+For the user's friendships, put the other person in subject_id and the user in
+related_subject_id. A removal must match the stored subject, key, kind, and
+related_subject_id. Omit related_subject_id when removing a standalone property.
 Use user_name only for a stated name, and preferred_address only for a requested
 form of address. The text of either slot must be exactly the name or nickname
 given by the user. Omit either slot if the user did not supply it. A new name
@@ -239,6 +242,61 @@ def _parse_profile_changes(
         subject_name = change.get("subject_name")
         subject_kind = change.get("subject_kind")
         new_subject = None
+        related_id = change.get("related_subject_id")
+        if action == "set" and (
+            subject_id == USER_SUBJECT.id
+            or related_id is not None
+            or (type(subject_id) is int and subject_id not in subject_ids)
+            or (subject_id is None and subject_name is None)
+        ):
+            location_key = re.fullmatch(r"(?:location_(.+)|(.+)_location)", key)
+            if location_key or key == "location":
+                # A misfiled location can be reassigned only when the source explicitly
+                # states both the named person and their residence.
+                residence = re.fullmatch(
+                    r"(?P<name>[\w-]+)(?:\s+\([^()]+\))?\s+(?:lives|is living|resides)\s+in\s+(?P<place>[^.!?]+)[.!?]?",
+                    content,
+                    re.IGNORECASE,
+                )
+                if residence:
+                    names_in_change = (
+                        (location_key[1] or location_key[2]).split("_")
+                        if location_key
+                        else [residence["name"].casefold()]
+                    )
+                    place = residence["place"].strip()
+                    source = re.compile(
+                        r"(?<!\w)(?P<name>[\w-]+)"
+                        + r"\s+(?:lives|is living|resides)\s+in\s+"
+                        + re.escape(place)
+                        + r"(?=\s*(?:[.!?]|$))",
+                        re.IGNORECASE,
+                    )
+                    korean_source = re.compile(
+                        r"(?<!\w)(?P<name>[\w-]+?)(?:은|는|이|가)?\s+"
+                        + re.escape(place)
+                        + r"\s*에(?:서)?\s*(?:살아(?:요)?|살고\s*있(?:어(?:요)?|다|습니다)|삽니다|산다|거주(?:해(?:요)?|한다|합니다))(?=\s*(?:[.!?]|$))",
+                        re.IGNORECASE,
+                    )
+                    names = {
+                        match["name"].casefold(): match["name"]
+                        for turn in batch
+                        for pattern in (source, korean_source)
+                        for match in pattern.finditer(turn.text)
+                        if match["name"].casefold() in names_in_change
+                        and match["name"].casefold()
+                        not in {"i", "you", "he", "she", "we", "they", "it"}
+                    }
+                    if len(names) != 1:
+                        rejected = True
+                        continue
+                    normalized, name = next(iter(names.items()))
+                    known = named_subjects.get((normalized, "person"))
+                    subject_id = known.id if known else None
+                    new_subject = None if known else MemorySubject(0, name, "person")
+                    key, content = "location", place
+                    related_id = None
+                    subject_name = None
         if subject_name is not None:
             if (
                 subject_id is not None
@@ -256,61 +314,31 @@ def _parse_profile_changes(
                 subject_id = known.id
             elif any(mentions_subject(turn, subject_name) for turn in new_texts):
                 new_subject = MemorySubject(0, subject_name, subject_kind)
-                subject_id = 0
             else:
                 continue
+        if new_subject is not None:
+            subject_id = new_subject.id
         elif type(subject_id) is not int or subject_id not in subject_ids:
             continue
-        if action == "set" and subject_id == USER_SUBJECT.id:
-            location_key = re.fullmatch(r"(?:location_(.+)|(.+)_location)", key)
-            if location_key:
-                qualifier = location_key[1] or location_key[2]
-                # A misfiled location can be reassigned only when the source explicitly
-                # states both the named person and their residence.
-                residence = re.fullmatch(
-                    r"(?P<name>[\w-]+)(?:\s+\([^()]+\))?\s+(?:lives|is living|resides)\s+in\s+(?P<place>[^.!?]+)[.!?]?",
-                    content,
-                    re.IGNORECASE,
-                )
-                if residence:
-                    place = residence["place"].strip()
-                    source = re.compile(
-                        r"(?<!\w)(?P<name>[\w-]+)"
-                        + r"\s+(?:lives|is living|resides)\s+in\s+"
-                        + re.escape(place)
-                        + r"(?=\s*(?:[.!?]|$))",
-                        re.IGNORECASE,
-                    )
-                    names = {
-                        match["name"].casefold(): match["name"]
-                        for turn in batch
-                        for match in source.finditer(turn.text)
-                        if match["name"].casefold() in qualifier.split("_")
-                        and match["name"].casefold()
-                        not in {"i", "you", "he", "she", "we", "they", "it"}
-                    }
-                    if len(names) != 1:
-                        rejected = True
-                        continue
-                    normalized, name = next(iter(names.items()))
-                    known = named_subjects.get((normalized, "person"))
-                    subject_id = known.id if known else 0
-                    new_subject = None if known else MemorySubject(0, name, "person")
-                    key, content = "location", place
         if subject_id != USER_SUBJECT.id and key in ("user_name", "preferred_address"):
             continue
-        related_id = change.get("related_subject_id")
         if related_id is not None and (
             type(related_id) is not int
             or related_id not in subject_ids
             or related_id == subject_id
-            or key in ("user_name", "preferred_address")
+            or key in ("user_name", "preferred_address", "location")
         ):
+            rejected = True
+            continue
+        if key == "friend_of" and (subject_id == USER_SUBJECT.id or related_id is None):
             rejected = True
             continue
         previous = existing_by_key.get((subject_id, key))
         if action == "remove":
             if previous is None or previous.kind != kind:
+                continue
+            if previous.related_subject_id != related_id:
+                rejected = True
                 continue
         elif (
             not content
