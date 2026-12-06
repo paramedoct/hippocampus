@@ -13,9 +13,8 @@ from memory.episodes.consolidation import (
     paraphrase_episode,
     review_correction,
     valid_summary,
-    verify_episode_merge,
 )
-from memory.profile import detail_words, same_wording
+from memory.profile import detail_words, same_wording, supported_words
 from memory.temporal import (
     EventTime,
     combine_event_times,
@@ -186,9 +185,9 @@ def choose_episode(
             updated_timing = event_time_from_excerpt(
                 excerpt, source.spoken_at, zone, previous.schedule
             )
-            current = Memory(source.id, "user", source.spoken_at, excerpt)
-            if summary is not None and verify_episode_merge(
-                ollama, previous, current, summary
+            if summary is not None and supported_words(
+                detail_words(previous.text) | detail_words(excerpt),
+                detail_words(summary),
             ):
                 if (
                     same_wording(summary, previous.text)

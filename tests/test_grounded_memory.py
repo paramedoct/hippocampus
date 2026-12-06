@@ -359,6 +359,43 @@ class GroundedMemoryTest(unittest.TestCase):
             self.assertEqual(store.profile_memories()[0].text, corrected["text"])
             self.assertEqual(store.recent_sources()[0].text, "Mira likes chess.")
 
+    def test_korean_profile_is_rewritten_without_a_model_validation_round_trip(
+        self,
+    ) -> None:
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            raw = "나는 위성개발을 지원하는 프로그램을 만들어."
+            rewritten = "이 사람은 위성 개발을 지원하는 프로그램을 만들고 있습니다."
+            store.save_turn(raw, "Understood.")
+            cursor, recent, batch = store.pending_profile_batch()
+            proposal = output("user", "person", raw, batch[0].id, raw)
+            with patch.object(
+                Ollama,
+                "chat",
+                side_effect=[
+                    Reply(json.dumps({"changes": [proposal]}), None),
+                    Reply(json.dumps({"summary": rewritten}), None),
+                ],
+            ) as chat:
+                review = consolidate_profile(
+                    ollama, [], recent, batch, retry_rejected=True
+                )
+            self.assertEqual(chat.call_count, 2)
+            self.assertTrue(
+                store.finish_profile_batch(
+                    cursor,
+                    batch[0],
+                    [],
+                    review.changes,
+                    review.events,
+                    consumed_turn_ids=review.consumed_turn_ids,
+                )
+            )
+            self.assertEqual(
+                [memory.text for memory in store.profile_memories()], [rewritten]
+            )
+
     def test_regression_score_distinguishes_omission_from_contamination(self) -> None:
         self.assertEqual(
             score(

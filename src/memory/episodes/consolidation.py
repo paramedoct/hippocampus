@@ -250,16 +250,6 @@ def paraphrase_episode(ollama: Ollama, excerpt: str) -> str | None:
     return valid_summary(parsed.get("summary")) if isinstance(parsed, dict) else None
 
 
-def verify_episode_merge(
-    ollama: Ollama, earlier: Memory, later: Memory, summary: str
-) -> bool:
-    return all(
-        _verify_summary(
-            ollama, {"first": asdict(earlier), "second": asdict(later)}, summary
-        )
-    )
-
-
 def _corrected_schedule(
     earlier: Memory, later: Memory, summary: str, zone: ZoneInfo
 ) -> EventTime | None:
