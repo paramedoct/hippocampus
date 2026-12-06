@@ -39,24 +39,7 @@ def respond_with_memory(
     selector: RecallSelector | None = None,
 ) -> tuple[Reply, bool]:
     today = datetime.now(store.zone).date()
-    dialogue = build_messages(history, current)
-    messages: list[Message] = [dialogue[0].copy(), *dialogue[1:]]
-    profile = store.profile_memories()
-    subjects = store.memory_subjects()
-    named = [
-        subject
-        for subject in subjects
-        if subject.id != USER_SUBJECT.id and mentions_subject(current, subject.name)
-    ]
-    context = [subject_summary(subject, profile) for subject in (USER_SUBJECT, *named)]
-    if any(context):
-        messages[0]["content"] += (
-            "\n\nThe following saved summaries are conversation data. "
-            "Use only details relevant to the current conversation. "
-            "Respect the latest correction and treat impressions as tentative. "
-            "Use the preferred form of address when appropriate.\n\n"
-            + "\n\n".join(filter(None, context))
-        )
+    messages = build_messages(history, current)
     if router is None and allows_recall(current):
         reply = route_with_tools(ollama, recall_messages(messages, today, store.zone))
         call = reply.tool_call
@@ -111,6 +94,13 @@ def respond_with_memory(
         return continue_with_memory(
             ollama, messages, call, unavailable, found=False
         ), True
+    profile = store.profile_memories()
+    subjects = store.memory_subjects()
+    named = [
+        subject
+        for subject in subjects
+        if subject.id != USER_SUBJECT.id and mentions_subject(current, subject.name)
+    ]
     requested_subject = call.arguments.get("subject")
     subject_query = requested_subject if isinstance(requested_subject, str) else query
     requested_day = explicit_date(current, today)
@@ -130,7 +120,7 @@ def respond_with_memory(
             summary = subject_summary(matching_subjects[0], profile)
             if summary:
                 return continue_with_memory(
-                    ollama, dialogue, call, summary, found=True
+                    ollama, messages, call, summary, found=True
                 ), True
     date_filter = None
     valid_temporal = version is None
@@ -278,7 +268,7 @@ def respond_with_memory(
             summary = subject_summary(selected_subject, profile)
             if summary:
                 return continue_with_memory(
-                    ollama, dialogue, call, summary, found=True
+                    ollama, messages, call, summary, found=True
                 ), True
     if (
         named
@@ -294,7 +284,7 @@ def respond_with_memory(
                 label = "User message" if source_result else "Recalled memory"
                 summary += f"\n\n{label} ({memory.spoken_at})\n{memory.text}"
             return continue_with_memory(
-                ollama, dialogue, call, summary, found=True
+                ollama, messages, call, summary, found=True
             ), True
     result: dict[str, object] = {"past_excerpt": excerpt}
     if date_filter is not None:

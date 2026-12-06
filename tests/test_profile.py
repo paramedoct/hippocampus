@@ -563,6 +563,8 @@ class ProfileMemoryTest(unittest.TestCase):
                         )
                     self.assertTrue(recalled)
                     self.assertEqual(reply.text, "Overview")
+                    routing_prompt = chat.call_args_list[0].args[0][0]["content"]
+                    self.assertNotIn("Mina prefers mint tea", routing_prompt)
                     _, overview = chat.call_args.kwargs["tool_result"]
                     self.assertEqual(
                         overview,
@@ -621,11 +623,11 @@ class ProfileMemoryTest(unittest.TestCase):
                 self.assertEqual(len(data["new_turns"]), 2)
                 return Reply(json.dumps(initial), None)
             prompt = messages[0]["content"]
-            self.assertIn("Noma", prompt)
+            self.assertNotIn("Noma", prompt)
             self.assertNotIn("Noname", prompt)
-            self.assertIn("prefers to be called No", prompt)
+            self.assertNotIn("prefers to be called No", prompt)
             self.assertNotIn("riverside walks", prompt)
-            return Reply("Hey, No!", None)
+            return Reply("Hey!", None)
 
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "memory.sqlite3"
@@ -666,7 +668,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 reply, recalled = respond_with_memory(
                     ollama, reopened, [], "Hey!", 0.5, 0.05
                 )
-                self.assertEqual(reply.text, "Hey, No!")
+                self.assertEqual(reply.text, "Hey!")
                 self.assertEqual(
                     next(
                         record["id"]
