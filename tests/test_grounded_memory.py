@@ -96,9 +96,19 @@ class GroundedMemoryTest(unittest.TestCase):
                 cursor, recent, batch = store.pending_profile_batch()
                 turn = batch[0]
 
+                paraphrases = {
+                    "Mira": "Mira likes ceramics, lives in Bristol, and works as a vet.",
+                    "Felix": "Felix likes hiking, lives in York, and works as a photographer.",
+                    "Hana": "Hana likes swimming, lives in Bath, and works as a baker.",
+                    "Orchid": "With 32GB of memory, Orchid is a silver ThinkPad X13.",
+                    "Cedar": "With 128GB of storage, Cedar is a green Pixel 8a.",
+                    "Harbor": "With 256GB of storage, Harbor is a gray Galaxy Tab S9.",
+                }
+
                 def extract(
                     messages: list[Message],
                     group: tuple[ProfileFixture, ...] = group,
+                    paraphrases: dict[str, str] = paraphrases,
                     turn_id: int = turn.id,
                     **_: object,
                 ) -> Reply:
@@ -117,7 +127,17 @@ class GroundedMemoryTest(unittest.TestCase):
                     item = next(profile for profile in group if profile[3] == raw)
                     return Reply(
                         json.dumps(
-                            {"changes": [output(item[0], item[1], raw, turn_id, raw)]}
+                            {
+                                "changes": [
+                                    output(
+                                        item[0],
+                                        item[1],
+                                        paraphrases[item[0]],
+                                        turn_id,
+                                        raw,
+                                    )
+                                ]
+                            }
                         ),
                         None,
                     )
@@ -272,6 +292,72 @@ class GroundedMemoryTest(unittest.TestCase):
                         answer.text,
                         "I do not have matching saved information about Nora.",
                     )
+
+    def test_rephrases_reinforces_and_extends_one_summary(self) -> None:
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(database)
+
+            def learn(raw: str, prose: str, supersedes: tuple[str, ...] = ()) -> None:
+                store.save_turn(raw, "Understood.")
+                cursor, recent, batch = store.pending_profile_batch()
+                proposal = output("Mira", "person", prose, batch[-1].id, raw)
+                proposal["supersedes"] = list(supersedes)
+                existing = store.profile_memories()
+                with patch.object(
+                    Ollama,
+                    "chat",
+                    return_value=Reply(json.dumps({"changes": [proposal]}), None),
+                ):
+                    review = consolidate_profile(
+                        ollama, existing, recent, batch, store.memory_subjects()
+                    )
+                self.assertTrue(
+                    store.finish_profile_batch(
+                        cursor,
+                        batch[-1],
+                        existing,
+                        review.changes,
+                        review.events,
+                        consumed_turn_ids=review.consumed_turn_ids,
+                    )
+                )
+
+            first = "Bath is where Mira lives."
+            learn("Mira lives in Bath.", first)
+            (record,) = store.memory_records()
+            learn("Mira lives in Bath.", first)
+            self.assertEqual(store.memory_records(), [record])
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT count(*) FROM profile_evidence"
+                    ).fetchone(),
+                    (2,),
+                )
+
+            learn("Mira works as a baker.", "Mira is a baker.")
+            (extended,) = store.memory_records()
+            self.assertEqual(extended["id"], record["id"])
+            self.assertEqual(extended["text"], f"{first}\nMira is a baker.")
+
+            learn(
+                "Correction: Mira moved to York from Bath.",
+                "Mira now lives in York.",
+                (first,),
+            )
+            (corrected,) = [
+                row for row in store.memory_records() if row["kind"] == "fact"
+            ]
+            self.assertEqual(corrected["id"], record["id"])
+            self.assertEqual(
+                corrected["text"], "Mira is a baker.\nMira now lives in York."
+            )
+
+            learn("Mira likes chess.", "Mira likes chess.")
+            self.assertEqual(store.profile_memories()[0].text, corrected["text"])
+            self.assertEqual(store.recent_sources()[0].text, "Mira likes chess.")
 
     def test_regression_score_distinguishes_omission_from_contamination(self) -> None:
         self.assertEqual(

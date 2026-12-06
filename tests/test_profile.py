@@ -26,6 +26,9 @@ class ProfileMemoryTest(unittest.TestCase):
         description = "Mistral is an archivist."
         device_description = "Sparrow has a bronze case."
         occurrence = "Mistral unlocked the reading room yesterday."
+        person_summary = "An archivist is Mistral."
+        device_summary = "Sparrow's case is bronze."
+        episode_summary = "Yesterday, Mistral unlocked the reading room."
         changes = {
             "changes": [
                 {
@@ -33,7 +36,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     "subject_kind": "person",
                     "action": "set",
                     "kind": "fact",
-                    "text": "Mistral is an archivist.",
+                    "text": person_summary,
                     "turn_ids": [1],
                 },
                 {
@@ -41,7 +44,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     "subject_kind": "device",
                     "action": "set",
                     "kind": "fact",
-                    "text": "Sparrow has a bronze case.",
+                    "text": device_summary,
                     "turn_ids": [2],
                 },
             ],
@@ -68,7 +71,9 @@ class ProfileMemoryTest(unittest.TestCase):
                 patch.object(Ollama, "embed", return_value=(1.0,)),
             ):
                 classifier = Mock(
-                    return_value=EpisodeDecision("add", turn_id=1, excerpt=occurrence)
+                    return_value=EpisodeDecision(
+                        "add", turn_id=1, excerpt=occurrence, summary=episode_summary
+                    )
                 )
                 worker = MemoryWorker(
                     store,
@@ -91,14 +96,14 @@ class ProfileMemoryTest(unittest.TestCase):
                     )
                     self.assertEqual(
                         [episode.text for episode in store.subject_episodes(person.id)],
-                        [occurrence],
+                        [episode_summary],
                     )
                     self.assertEqual(
                         {
                             (memory.kind, memory.text)
                             for memory in store.profile_memories()
                         },
-                        {("fact", description), ("fact", device_description)},
+                        {("fact", person_summary), ("fact", device_summary)},
                     )
                 finally:
                     worker.close()
@@ -194,7 +199,7 @@ class ProfileMemoryTest(unittest.TestCase):
                             "action": "set",
                             "subject_kind": "person",
                             "kind": "fact",
-                            "text": turn.text,
+                            "text": "Mapleford is where Aster lives.",
                             "subject_name": "Aster",
                         }
                     ]
@@ -219,7 +224,7 @@ class ProfileMemoryTest(unittest.TestCase):
                     record["kind"],
                     record["text"],
                 ),
-                ("Aster", "fact", turn.text),
+                ("Aster", "fact", "Mapleford is where Aster lives."),
             )
             self.assertEqual(chat.call_count, 1)
             messages = chat.call_args.args[0]
@@ -611,15 +616,21 @@ class ProfileMemoryTest(unittest.TestCase):
             ]
         }
         correction_text = (
-            "My name is Noma, but call me No. Forget my riverside walks. "
-            "My friend lives in Giheung now."
+            "My name changed to Noma, but call me No. Forget my riverside walks. "
+            "My friend moved to Giheung."
         )
         correction = {
             "changes": [
-                change(
-                    "fact",
-                    "The user's name is Noma. Their friend lives in Giheung. The user is an archivist.",
-                ),
+                {
+                    **change(
+                        "fact",
+                        "The user's name is Noma. Their friend lives in Giheung. The user is an archivist.",
+                    ),
+                    "supersedes": [
+                        "The user's name is Noname.",
+                        "Their friend lives in Suwon.",
+                    ],
+                },
                 change("preference", "The user prefers to be called No."),
                 change("impression", "", "remove"),
             ]

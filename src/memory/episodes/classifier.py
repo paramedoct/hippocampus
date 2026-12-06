@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol, cast
@@ -30,8 +31,13 @@ Ignore greetings, questions, acknowledgments,
 one-off feelings, and sensitive disclosures. Skip requests that only ask for
 an answer, a recommendation, or an action now. If a request also states a durable
 preference or fact, extract that statement alone. For add or update, use the turn ID
-and an exact excerpt from that turn.
-Use 0 for unused IDs and an empty excerpt for skip."""
+and an exact excerpt from that turn. For add, also write summary as a
+self-contained factual memory in your own words. Match the language and
+script of the excerpt. Use the turn language and keep names in their original spelling.
+Keep the exact names, dates, quantities, and other meaningful details.
+Do not quote the excerpt or mention any conversation date, source metadata,
+or date calculations in the summary. Use 0 for unused IDs and empty
+excerpt and summary fields for skip."""
 EPISODE_FORMAT: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -39,8 +45,9 @@ EPISODE_FORMAT: dict[str, object] = {
         "turn_id": {"type": "integer"},
         "episode_id": {"type": "integer"},
         "excerpt": {"type": "string"},
+        "summary": {"type": "string"},
     },
-    "required": ["action", "turn_id", "episode_id", "excerpt"],
+    "required": ["action", "turn_id", "episode_id", "excerpt", "summary"],
     "additionalProperties": False,
 }
 
@@ -53,6 +60,7 @@ class EpisodeDecision:
     turn_id: int | None = None
     episode_id: int | None = None
     excerpt: str | None = None
+    summary: str | None = None
 
 
 class EpisodeClassifier(Protocol):
@@ -77,6 +85,9 @@ def classify_episode(
                 {
                     "turn_id": key,
                     "text": turn.text,
+                    "language": "Korean"
+                    if re.search(r"[가-힣]", turn.text)
+                    else "match the excerpt",
                     "spoken_at": turn.spoken_at,
                     "event_date": event_time_from_excerpt(
                         turn.text, turn.spoken_at, zone
@@ -125,9 +136,11 @@ def classify_episode(
     turn_id = proposal.get("turn_id")
     episode_id = proposal.get("episode_id")
     excerpt = proposal.get("excerpt")
+    summary = proposal.get("summary")
     return EpisodeDecision(
         cast(EpisodeAction, action),
         turn_id if type(turn_id) is int else None,
         episode_id if type(episode_id) is int else None,
         excerpt if isinstance(excerpt, str) else None,
+        summary if isinstance(summary, str) else None,
     )

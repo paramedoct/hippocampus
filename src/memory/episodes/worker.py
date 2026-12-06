@@ -87,6 +87,8 @@ class MemoryWorker:
                     action = (
                         "skipped"
                         if source is None
+                        else "reinforced"
+                        if proposal.reason == "already_known"
                         else "updated"
                         if previous
                         else "saved"
@@ -138,8 +140,14 @@ class MemoryWorker:
             consumed_turn_ids=review.consumed_turn_ids,
         )
         self.wake.set()
-        if finished and review.changes:
-            self.ollama.debug("profile.consolidated", changes=len(review.changes))
+        changes = sum(
+            change.action == "remove"
+            or change.new_subject is not None
+            or change.memory not in existing
+            for change in review.changes
+        )
+        if finished and changes:
+            self.ollama.debug("profile.consolidated", changes=changes)
         return True
 
     def _consolidate(self, anchor: Memory) -> None:

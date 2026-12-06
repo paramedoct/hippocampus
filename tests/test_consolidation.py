@@ -187,7 +187,9 @@ class ConsolidationTest(unittest.TestCase):
                 [],
             )
 
-    def test_duplicate_rewrite_takes_priority_over_existing_text(self) -> None:
+    def test_duplicate_keeps_existing_text_when_it_already_covers_both_notes(
+        self,
+    ) -> None:
         first = Memory(1, "user", "2026-12-01", "My Northwind interview is online.")
         second = Memory(2, "user", "2026-12-02", "The Northwind interview is remote.")
         summary = "My interview with Northwind will take place online."
@@ -203,16 +205,27 @@ class ConsolidationTest(unittest.TestCase):
         )
         verified = Reply('{"same_identity": true, "preserves_facts": true}', None)
         ollama = Ollama("http://localhost", "chat", "embed", 1)
-        for generated, expected in ((summary, summary), ("", first.text)):
+        for preserves_existing in (True, False):
+            verification_reply = (
+                verified
+                if preserves_existing
+                else Reply('{"same_identity": true, "preserves_facts": false}', None)
+            )
+            followup = (
+                []
+                if preserves_existing
+                else [Reply(json.dumps({"summary": summary}), None), verified]
+            )
+            expected = first.text if preserves_existing else summary
             with (
-                self.subTest(generated=generated),
+                self.subTest(preserves_existing=preserves_existing),
                 patch.object(
                     Ollama,
                     "chat",
                     side_effect=[
                         proposal,
-                        Reply(json.dumps({"summary": generated}), None),
-                        verified,
+                        verification_reply,
+                        *followup,
                     ],
                 ) as chat,
             ):

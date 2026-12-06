@@ -206,6 +206,60 @@ def _verify_summary(
     ) is True
 
 
+def paraphrase_episode(ollama: Ollama, excerpt: str) -> str | None:
+    korean = bool(re.search(r"[가-힣]", excerpt))
+    language = "Korean" if korean else "the input language"
+    response_format = None
+    if korean and not re.search(r"[A-Za-z]", excerpt):
+        characters = "[가-힣0-9 ,·~%/-]"
+        pattern = f"^{characters}+[.]$"
+        companion = re.search(r"(?<![가-힣])([가-힣]{2,8}?)(?:이랑|랑|하고)\s", excerpt)
+        has_named_actor = re.search(r"[가-힣]{2,}(?:이|가|은|는)\s", excerpt)
+        if companion and not has_named_actor:
+            name = companion[1]
+            particle = "과" if (ord(name[-1]) - ord("가")) % 28 else "와"
+            pattern = f"^사용자는 {name}{particle} 함께 {characters}+[.]$"
+        response_format = {
+            **MERGE_FORMAT,
+            "properties": {"summary": {"type": "string", "pattern": pattern}},
+        }
+    reply = ollama.chat(
+        [
+            {
+                "role": "system",
+                "content": (
+                    f"Rewrite the input as one factual memory sentence in {language}. "
+                    "Output only the rewritten sentence. Reorder the details and make "
+                    "the actor explicit as the user when the speaker did the action. "
+                    "Changing only the formality of the ending is insufficient. "
+                    "Preserve the same speaker, "
+                    "companions, names, times, places and actions. Do not translate "
+                    "names, add facts, explain your answer or copy the sentence."
+                ),
+            },
+            {"role": "user", "content": excerpt},
+        ],
+        temperature=0,
+        max_tokens=128,
+        response_format=response_format,
+    )
+    try:
+        parsed = json.loads(reply.text)
+    except ValueError:
+        return valid_summary(reply.text)
+    return valid_summary(parsed.get("summary")) if isinstance(parsed, dict) else None
+
+
+def verify_episode_merge(
+    ollama: Ollama, earlier: Memory, later: Memory, summary: str
+) -> bool:
+    return all(
+        _verify_summary(
+            ollama, {"first": asdict(earlier), "second": asdict(later)}, summary
+        )
+    )
+
+
 def _corrected_schedule(
     earlier: Memory, later: Memory, summary: str, zone: ZoneInfo
 ) -> EventTime | None:
@@ -297,6 +351,14 @@ def review_pair(
             or quote not in note.text
         ):
             return EpisodeReview(peer, "uncertain")
+    if (
+        relationship == "duplicate"
+        and first.schedule == second.schedule
+        and 0 < len(first.text.encode()) <= MAX_MEMORY_BYTES
+    ):
+        same_identity, preserves_facts = _verify_summary(ollama, notes, first.text)
+        if same_identity and preserves_facts:
+            return EpisodeReview(peer, "duplicate", first.text)
     combined = _review_response(ollama, notes, SUMMARY_INSTRUCTIONS, MERGE_FORMAT, 384)
     summary = valid_summary(combined.get("summary"))
     if summary is not None and summary not in (first.text, second.text):
@@ -309,14 +371,6 @@ def review_pair(
             if same_identity and preserves_facts:
                 return EpisodeReview(peer, relationship, summary)
 
-    if (
-        relationship == "duplicate"
-        and first.schedule == second.schedule
-        and 0 < len(first.text.encode()) <= MAX_MEMORY_BYTES
-    ):
-        same_identity, preserves_facts = _verify_summary(ollama, notes, first.text)
-        if same_identity and preserves_facts:
-            return EpisodeReview(peer, "duplicate", first.text)
     return EpisodeReview(peer, "uncertain")
 
 

@@ -183,6 +183,8 @@ class WebSessionTest(unittest.TestCase):
             }
         }
 
+        summary = "The rehearsal is scheduled to take place at Cedar Studio."
+
         def respond(
             client: Ollama, path: str, payload: dict[str, object]
         ) -> dict[str, object]:
@@ -208,12 +210,17 @@ class WebSessionTest(unittest.TestCase):
                         ],
                     }
                 else:
-                    proposal = {"action": "add", "turn_id": 1, "excerpt": fact}
+                    proposal = {
+                        "action": "add",
+                        "turn_id": 1,
+                        "excerpt": fact,
+                        "summary": summary,
+                    }
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
             if messages[-1]["role"] == "tool":
                 excerpt = json.loads(messages[-1]["content"])["past_excerpt"]
-                assert excerpt["text"] == fact
+                assert excerpt["text"] == summary
                 return {"message": {"content": "Cedar Studio."}}
             if messages[-1]["content"] == question:
                 assert fact not in str(messages)
@@ -241,7 +248,7 @@ class WebSessionTest(unittest.TestCase):
                     if record["kind"] == "episode"
                 )
                 self.assertIsNone(episode["subject_id"])
-                self.assertEqual(episode["text"], fact)
+                self.assertEqual(episode["text"], summary)
             finally:
                 first.close()
 

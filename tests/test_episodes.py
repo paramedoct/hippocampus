@@ -28,14 +28,83 @@ class EpisodeTest(unittest.TestCase):
 
     def test_request_with_durable_preference_can_keep_preference(self) -> None:
         text = "I prefer films with open endings."
+        summary = "The user favors movies with open endings."
         turn = SourceTurn(1, f"{text} Recommend a movie.", "2026-12-01")
-        decision = {"action": "add", "turn_id": 1, "excerpt": text}
+        decision = {"action": "add", "turn_id": 1, "excerpt": text, "summary": summary}
         with patch.object(
             Ollama, "chat", return_value=Reply(json.dumps(decision), None)
         ):
             self.assertEqual(
-                choose_episode(self.ollama, [turn], []), MemoryProposal(turn, text)
+                choose_episode(self.ollama, [turn], []),
+                MemoryProposal(turn, text, summary=summary),
             )
+
+    def test_paraphrase_retry_keeps_the_speaker_and_companion_roles(self) -> None:
+        turn = SourceTurn(
+            1, "어제 민수랑 바닷가에서 자전거를 탔어.", "2026-12-06T12:00:00Z"
+        )
+        rewritten = "사용자는 어제 바닷가에서 민수와 함께 자전거를 탔다."
+        proposal = {
+            "action": "add",
+            "turn_id": 1,
+            "excerpt": turn.text,
+            "summary": "어제 민수가 바닷가에서 자전거를 탔다.",
+        }
+        with patch.object(
+            Ollama,
+            "chat",
+            side_effect=[
+                Reply(json.dumps(proposal), None),
+                Reply(rewritten, None),
+            ],
+        ):
+            result = choose_episode(self.ollama, [turn])
+        self.assertEqual((result.excerpt, result.summary), (turn.text, rewritten))
+
+    def test_repeated_episode_records_new_evidence_without_rewriting(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(database)
+            original = SourceTurn(
+                1, "My interview is on 2026-12-06.", "2026-12-01T12:00:00Z"
+            )
+            repeat = SourceTurn(2, original.text, "2026-12-02T12:00:00Z")
+            summary = "The interview is scheduled for 2026-12-06."
+            with patch.object(Ollama, "embed", return_value=(1.0,)) as embed:
+                self.assertTrue(
+                    store.finish_episode_batch(
+                        self.ollama,
+                        0,
+                        original.id,
+                        original,
+                        original.text,
+                        None,
+                        summary=summary,
+                    )
+                )
+                (saved,) = store.recent_episodes()
+                self.assertTrue(
+                    store.finish_episode_batch(
+                        self.ollama,
+                        1,
+                        repeat.id,
+                        repeat,
+                        repeat.text,
+                        saved,
+                        summary=saved.text,
+                        schedule=saved.schedule,
+                    )
+                )
+            embed.assert_called_once()
+            self.assertEqual(store.recent_episodes(), [saved])
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT spoken_at FROM episode_mentions WHERE memory_id = ?",
+                        (saved.id,),
+                    ).fetchall(),
+                    [(repeat.spoken_at,)],
+                )
 
     def test_rejects_excerpts_missing_from_source(self) -> None:
         turn = SourceTurn(1, "I have an interview on Thursday.", "2026-12-01")
@@ -99,7 +168,12 @@ class EpisodeTest(unittest.TestCase):
                         self.ollama,
                         [turn],
                         classifier=lambda sources, episodes, zone, selected_excerpt=excerpt: (
-                            EpisodeDecision("add", turn_id=1, excerpt=selected_excerpt)
+                            EpisodeDecision(
+                                "add",
+                                turn_id=1,
+                                excerpt=selected_excerpt,
+                                summary="Jasmine tea is preferred over coffee.",
+                            )
                         ),
                     )
                     self.assertEqual(
@@ -107,16 +181,22 @@ class EpisodeTest(unittest.TestCase):
                     )
             chat.assert_not_called()
 
-    def test_add_keeps_the_exact_excerpt_for_later_consolidation(self) -> None:
+    def test_add_keeps_the_excerpt_as_evidence_and_proposes_a_paraphrase(self) -> None:
         previous = Memory(1, "user", "2026-11-29", "I enrolled in pottery at Foxglove.")
         turn = SourceTurn(7, "My Foxglove pottery class starts at six.", "2026-12-01")
-        proposed = {"action": "add", "turn_id": 1, "excerpt": turn.text}
+        summary = "The pottery class at Foxglove begins at six."
+        proposed = {
+            "action": "add",
+            "turn_id": 1,
+            "excerpt": turn.text,
+            "summary": summary,
+        }
         with patch.object(
             Ollama, "chat", return_value=Reply(json.dumps(proposed), None)
         ) as chat:
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [previous]),
-                MemoryProposal(turn, turn.text),
+                MemoryProposal(turn, turn.text, summary=summary),
             )
         chat.assert_called_once()
 
@@ -125,22 +205,24 @@ class EpisodeTest(unittest.TestCase):
             1, "user", "2026-11-29", "My pottery class is on 2026-12-05.", "2026-12-05"
         )
         turn = SourceTurn(7, "My pottery class is on 2026-12-12.", "2026-12-01")
+        summary = "Pottery class is scheduled for 2026-12-12."
         decision = {
             "action": "update",
             "turn_id": 1,
             "episode_id": 1,
             "excerpt": turn.text,
+            "summary": summary,
         }
         with patch.object(
             Ollama, "chat", return_value=Reply(json.dumps(decision), None)
         ) as chat:
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [previous]),
-                MemoryProposal(turn, turn.text),
+                MemoryProposal(turn, turn.text, summary=summary),
             )
         chat.assert_called_once()
 
-    def test_unconfirmed_update_preserves_the_new_excerpt_separately(self) -> None:
+    def test_unconfirmed_update_leaves_the_source_unconsolidated(self) -> None:
         previous = Memory(1, "user", "2026-11-29", "My pottery class is at Foxglove.")
         turn = SourceTurn(7, "My pottery class starts at six.", "2026-12-01")
         decision = {
@@ -159,7 +241,7 @@ class EpisodeTest(unittest.TestCase):
         ):
             self.assertEqual(
                 choose_episode(self.ollama, [turn], [previous]),
-                MemoryProposal(turn, turn.text),
+                MemoryProposal(reason="unverified_update"),
             )
 
     def test_batch_survives_reopen_and_only_selected_event_is_indexed(self) -> None:
@@ -167,6 +249,7 @@ class EpisodeTest(unittest.TestCase):
             db = Path(directory) / "memory.sqlite3"
             store = MemoryStore(db)
             text = "My Northwind job interview is on Thursday."
+            summary = "The job interview with Northwind is scheduled for Thursday."
             for message in (text, "Thanks!", "Good night.", "Hello.", "Okay.", "Bye."):
                 store.save_turn(message, "Okay.")
             store = MemoryStore(db)
@@ -174,7 +257,12 @@ class EpisodeTest(unittest.TestCase):
             self.assertEqual(
                 [turn.text for turn in batch], [text, "Thanks!", "Good night."]
             )
-            decision = {"action": "add", "turn_id": 1, "excerpt": text}
+            decision = {
+                "action": "add",
+                "turn_id": 1,
+                "excerpt": text,
+                "summary": summary,
+            }
             with patch.object(
                 Ollama, "chat", return_value=Reply(json.dumps(decision), None)
             ):
@@ -188,10 +276,13 @@ class EpisodeTest(unittest.TestCase):
                         proposal.source,
                         proposal.excerpt,
                         proposal.previous,
+                        summary=proposal.summary,
                     )
                 )
-                embed.assert_called_once_with(f"document: {text}")
-            self.assertEqual([event.text for event in store.recent_episodes()], [text])
+                embed.assert_called_once_with(f"document: {summary}")
+            self.assertEqual(
+                [event.text for event in store.recent_episodes()], [summary]
+            )
             self.assertEqual(len(store.pending_episode_batch(3)[1]), 3)
             self.assertEqual(len(store.load_recent_messages(100)), 12)
 
@@ -227,6 +318,9 @@ class EpisodeTest(unittest.TestCase):
                     side_effect=[
                         Reply(json.dumps(decision), None),
                         Reply(json.dumps({"summary": decision["summary"]}), None),
+                        Reply(
+                            '{ "same_identity": true, "preserves_facts": true }', None
+                        ),
                         Reply('{"same_identity": true, "preserves_facts": true}', None),
                     ],
                 ):
@@ -260,9 +354,15 @@ class EpisodeTest(unittest.TestCase):
             db = Path(directory) / "memory.sqlite3"
             store = MemoryStore(db)
             text = "I prefer jasmine tea to coffee."
+            summary = "Jasmine tea is preferred over coffee."
             store.save_turn(text, "Okay.")
             cursor, batch = store.pending_episode_batch(1)
-            decision = {"action": "add", "turn_id": 1, "excerpt": text}
+            decision = {
+                "action": "add",
+                "turn_id": 1,
+                "excerpt": text,
+                "summary": summary,
+            }
             with (
                 patch.object(
                     Ollama, "chat", return_value=Reply(json.dumps(decision), None)
@@ -278,10 +378,13 @@ class EpisodeTest(unittest.TestCase):
                         proposal.source,
                         proposal.excerpt,
                         proposal.previous,
+                        summary=proposal.summary,
                     )
                 )
-                embed.assert_called_once_with(f"document: {text}")
+                embed.assert_called_once_with(f"document: {summary}")
             reopened = MemoryStore(db)
-            self.assertEqual([item.text for item in reopened.recent_episodes()], [text])
+            self.assertEqual(
+                [item.text for item in reopened.recent_episodes()], [summary]
+            )
             self.assertIn(text, str(reopened.load_recent_messages(3)))
             self.assertEqual(reopened.pending_episode_batch(1), (batch[0].id, []))

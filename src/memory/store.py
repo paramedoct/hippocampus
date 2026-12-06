@@ -469,25 +469,21 @@ class MemoryStore:
                         (subject_id, memory.kind),
                     )
                     continue
-                result = connection.execute(
-                    """
-                    UPDATE memories SET text = ?, spoken_at = ?
-                    WHERE profile_subject_id = ? AND kind = ?
-                    RETURNING id
-                    """,
-                    (
-                        memory.text,
-                        last_turn.spoken_at,
-                        subject_id,
-                        memory.kind,
-                    ),
-                )
-                updated = result.fetchone()
-                if updated is not None:
-                    memory_id = int(updated[0])
-                    connection.execute(
-                        "DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,)
-                    )
+                existing_row = connection.execute(
+                    "SELECT id, text FROM memories WHERE profile_subject_id = ? AND kind = ?",
+                    (subject_id, memory.kind),
+                ).fetchone()
+                if existing_row is not None:
+                    memory_id = int(existing_row[0])
+                    if existing_row[1] != memory.text:
+                        connection.execute(
+                            "UPDATE memories SET text = ?, spoken_at = ? WHERE id = ?",
+                            (memory.text, last_turn.spoken_at, memory_id),
+                        )
+                        connection.execute(
+                            "DELETE FROM memory_vectors WHERE memory_id = ?",
+                            (memory_id,),
+                        )
                 else:
                     memory_id = self._next_memory_id(connection)
                     connection.execute(
@@ -739,6 +735,19 @@ class MemoryStore:
                 """)
             ]
 
+    def _consume_full_episode_source(
+        self, connection: sqlite3.Connection, source: SourceTurn, excerpt: str
+    ) -> None:
+        original = connection.execute(
+            "SELECT user_text FROM conversation_turns WHERE id = ?", (source.id,)
+        ).fetchone()
+        if (
+            original is not None
+            and original[0].strip() == excerpt.strip()
+            and len(source_clauses(original[0])) == 1
+        ):
+            self._consume_sources(connection, {source.id})
+
     def finish_episode_batch(
         self,
         ollama: Ollama,
@@ -751,17 +760,24 @@ class MemoryStore:
         summary: str | None = None,
         schedule: EventTime | None = None,
     ) -> bool:
-        text = summary if previous else excerpt
+        text = summary if summary is not None or previous is not None else excerpt
         encoded = None
         timing = EventTime()
         prior_timing = previous.schedule if previous else EventTime()
+        reinforced = False
         if source is not None:
             if not text or not text.strip() or len(text.encode()) > MAX_MEMORY_BYTES:
                 raise ValueError("Invalid episode text")
-            encoded = self._encode_document(ollama, text)
             timing = schedule or event_time_from_excerpt(
                 excerpt, source.spoken_at, self.zone, prior_timing
             )
+            reinforced = (
+                previous is not None
+                and text == previous.text
+                and timing == previous.schedule
+            )
+            if not reinforced:
+                encoded = self._encode_document(ollama, text)
         with closing(sqlite3.connect(self.database)) as connection, connection:
             result = connection.execute(
                 """
@@ -777,6 +793,24 @@ class MemoryStore:
             if source is None:
                 return True
             memory_id = previous.id if previous else self._next_memory_id(connection)
+            if reinforced and previous is not None:
+                current = connection.execute(
+                    """
+                    SELECT id, speaker, spoken_at, text, event_date, event_time, event_timezone
+                    FROM memories WHERE id = ? AND kind = 'episode'
+                    """,
+                    (previous.id,),
+                ).fetchone()
+                if current is None or Memory(*current) != previous:
+                    connection.rollback()
+                    return False
+                if source.spoken_at != previous.spoken_at:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO episode_mentions VALUES (?, ?)",
+                        (previous.id, source.spoken_at),
+                    )
+                self._consume_full_episode_source(connection, source, excerpt)
+                return True
             if previous is not None:
                 updated = connection.execute(
                     """
@@ -837,15 +871,7 @@ class MemoryStore:
                     ),
                 )
             self._link_subjects(connection, memory_id, excerpt)
-            original = connection.execute(
-                "SELECT user_text FROM conversation_turns WHERE id = ?", (source.id,)
-            ).fetchone()
-            if (
-                original is not None
-                and original[0].strip() == excerpt.strip()
-                and len(source_clauses(original[0])) == 1
-            ):
-                self._consume_sources(connection, {source.id})
+            self._consume_full_episode_source(connection, source, excerpt)
         return True
 
     def pending_consolidation(self) -> Memory | None:
