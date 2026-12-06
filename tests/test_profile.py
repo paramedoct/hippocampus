@@ -22,7 +22,7 @@ from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
-    def test_first_location_creates_subject_even_with_an_unknown_model_id(self) -> None:
+    def test_first_location_creates_subject_by_name(self) -> None:
         turn = SourceTurn(1, "Aster lives in Mapleford.", "2025-04-09T12:00:00Z")
         reply = Reply(
             json.dumps(
@@ -32,9 +32,8 @@ class ProfileMemoryTest(unittest.TestCase):
                             "action": "set",
                             "key": "location",
                             "kind": "fact",
-                            "text": "Aster lives in Mapleford.",
-                            "subject_id": 20,
-                            "related_subject_id": 21,
+                            "text": "Mapleford",
+                            "subject_name": "Aster",
                         }
                     ]
                 }
@@ -62,6 +61,12 @@ class ProfileMemoryTest(unittest.TestCase):
                 ("Aster", "location", "Mapleford", None),
             )
             self.assertEqual(chat.call_count, 1)
+            messages = chat.call_args.args[0]
+            data = json.loads(messages[1]["content"])
+            self.assertEqual(data["subjects"], [{"name": "user", "kind": "person"}])
+            self.assertNotIn(
+                "subject_id", json.dumps(chat.call_args.kwargs["response_format"])
+            )
 
     def test_conflicting_subject_fields_cannot_overwrite_or_remove_a_memory(
         self,
@@ -89,26 +94,30 @@ class ProfileMemoryTest(unittest.TestCase):
                             **location,
                             "action": "remove",
                             "text": "",
-                            "subject_id": 1,
-                            "related_subject_id": 2,
+                            "subject_name": "user",
+                            "related_subject_name": "Morgan",
                         },
-                        {**location, "subject_id": 1, "related_subject_id": 2},
+                        {
+                            **location,
+                            "subject_name": "user",
+                            "related_subject_name": "Morgan",
+                        },
                         {
                             **location,
                             "key": "friend_of",
                             "text": "Morgan is my friend.",
-                            "subject_id": 1,
-                            "related_subject_id": 3,
+                            "subject_name": "user",
+                            "related_subject_name": "Sidney",
                         },
                         {
                             **location,
                             "action": "remove",
                             "key": "sibling_of",
                             "text": "",
-                            "subject_id": 2,
-                            "related_subject_id": 1,
+                            "subject_name": "Morgan",
+                            "related_subject_name": "user",
                         },
-                        {**location, "subject_id": 2},
+                        {**location, "subject_name": "Morgan"},
                     ]
                 }
             ),
@@ -116,7 +125,7 @@ class ProfileMemoryTest(unittest.TestCase):
         )
         turn = SourceTurn(1, "Morgan lives in Pinecrest.", "2025-04-09T12:00:00Z")
         ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with patch.object(Ollama, "chat", side_effect=[invalid, invalid]):
+        with patch.object(Ollama, "chat", return_value=invalid):
             changes = consolidate_profile(
                 ollama, existing, [], [turn], [user, neighbor, sibling]
             )
@@ -151,30 +160,30 @@ class ProfileMemoryTest(unittest.TestCase):
     def test_invalid_profile_response_does_not_block_later_batches(self) -> None:
         rejected = {
             "action": "set",
-            "subject_id": 1,
-            "related_subject_id": 1,
+            "subject_name": "user",
+            "related_subject_name": "user",
             "key": "friend_of",
             "kind": "fact",
             "text": "A relationship with the same subject at both ends.",
         }
         valid = {
             "action": "set",
-            "subject_id": 1,
+            "subject_name": "user",
             "key": "hobby",
             "kind": "preference",
             "text": "Woodworking",
         }
         later = {**valid, "key": "drink", "text": "Mint tea"}
         mixed = Reply(json.dumps({"changes": [rejected, valid]}), None)
-        exhausted = Event()
+        rejected_logged = Event()
         finished = Event()
 
         def trace(record: dict[str, object]) -> None:
-            if record["event"] == "profile.validation_exhausted":
-                exhausted.set()
+            if record["event"] == "profile.changes_rejected":
+                rejected_logged.set()
             if (
                 record["event"] == "profile.consolidated"
-                and exhausted.is_set()
+                and rejected_logged.is_set()
                 and {memory.key for memory in store.profile_memories()}
                 == {"hobby", "drink"}
             ):
@@ -198,7 +207,6 @@ class ProfileMemoryTest(unittest.TestCase):
                 "chat",
                 side_effect=[
                     mixed,
-                    mixed,
                     Reply(json.dumps({"changes": [later]}), None),
                 ],
             ) as chat:
@@ -208,20 +216,20 @@ class ProfileMemoryTest(unittest.TestCase):
                 try:
                     worker.resume()
                     self.assertTrue(finished.wait(6))
-                    self.assertEqual(chat.call_count, 3)
+                    self.assertEqual(chat.call_count, 2)
                     self.assertEqual(store.pending_profile_batch(), (5, [], []))
                 finally:
                     worker.close()
 
-    def test_self_relationship_is_retried_before_applying_profile_changes(self) -> None:
+    def test_self_relationship_is_skipped_without_a_second_request(self) -> None:
         turn = SourceTurn(1, "My friend Rowan lives in Dublin.", "2026-12-06T09:44:04Z")
         relationship = {
             "action": "set",
             "key": "friend_of",
             "kind": "fact",
             "text": "Rowan is my friend.",
-            "subject_id": 1,
-            "related_subject_id": 1,
+            "subject_name": "user",
+            "related_subject_name": "user",
         }
         invalid = Reply(
             json.dumps(
@@ -229,11 +237,12 @@ class ProfileMemoryTest(unittest.TestCase):
             ),
             None,
         )
-        rowan = {"subject_id": None, "subject_name": "Rowan", "subject_kind": "person"}
+        rowan = {"subject_name": "Rowan", "subject_kind": "person"}
         corrected = Reply(
             json.dumps(
                 {
                     "changes": [
+                        relationship,
                         {**relationship, **rowan},
                         {
                             **rowan,
@@ -248,16 +257,16 @@ class ProfileMemoryTest(unittest.TestCase):
             None,
         )
         ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with patch.object(Ollama, "chat", side_effect=[invalid, invalid]):
+        with patch.object(Ollama, "chat", return_value=invalid):
             self.assertEqual(consolidate_profile(ollama, [], [], [turn]), [])
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(Ollama, "chat", side_effect=[invalid, corrected]) as chat,
+            patch.object(Ollama, "chat", return_value=corrected) as chat,
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
             parsed = consolidate_profile(ollama, [], [], [turn])
             assert parsed is not None
-            self.assertEqual(chat.call_count, 2)
+            chat.assert_called_once()
             self.assertTrue(store.finish_profile_batch(0, turn, [], parsed))
             self.assertEqual(
                 {
@@ -267,44 +276,28 @@ class ProfileMemoryTest(unittest.TestCase):
                 {("Rowan", "friend_of", "user"), ("Rowan", "location", None)},
             )
 
-    def test_misfiled_location_is_reassigned_when_the_source_names_its_owner(
-        self,
-    ) -> None:
+    def test_new_subject_name_must_appear_in_the_new_turns(self) -> None:
         turn = SourceTurn(1, "Hazel lives in Fairhaven.", "2025-04-09T12:00:00Z")
-        misfiled = Reply(
+        reply = Reply(
             json.dumps(
                 {
                     "changes": [
                         {
                             "action": "set",
-                            "subject_id": 1,
-                            "key": "friend_hazel_location",
+                            "subject_name": "Hazle",
+                            "key": "location",
                             "kind": "fact",
-                            "text": "Hazle lives in Fairhaven",
+                            "text": "Fairhaven",
                         }
                     ]
                 }
             ),
             None,
         )
-        with (
-            tempfile.TemporaryDirectory() as directory,
-            patch.object(
-                Ollama,
-                "chat",
-                return_value=misfiled,
-            ),
-        ):
-            store = MemoryStore(Path(directory) / "memory.sqlite3")
-            ollama = Ollama("http://localhost", "chat", "embed", 1)
-            parsed = consolidate_profile(ollama, [], [], [turn])
-            assert parsed is not None
-            self.assertTrue(store.finish_profile_batch(0, turn, [], parsed))
-            (record,) = store.memory_records()
-            self.assertEqual(
-                (record["subject"], record["key"], record["text"]),
-                ("Hazel", "location", "Fairhaven"),
-            )
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with patch.object(Ollama, "chat", return_value=reply) as chat:
+            self.assertEqual(consolidate_profile(ollama, [], [], [turn]), [])
+            chat.assert_called_once()
 
     def test_existing_profile_keys_are_migrated_to_the_user(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -352,7 +345,6 @@ class ProfileMemoryTest(unittest.TestCase):
                     "kind": "fact",
                     "text": location,
                     "subject_name": name,
-                    "subject_id": None,
                     "subject_kind": kind,
                 }
                 for name, kind, location in (
@@ -469,28 +461,28 @@ class ProfileMemoryTest(unittest.TestCase):
             "changes": [
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "user_name",
                     "kind": "fact",
                     "text": "Noname",
                 },
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "preferred_address",
                     "kind": "preference",
                     "text": "",
                 },
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "riverside_walks",
                     "kind": "impression",
                     "text": "They often take riverside walks after work.",
                 },
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "friend_location",
                     "kind": "impression",
                     "text": "Suwon",
@@ -505,42 +497,42 @@ class ProfileMemoryTest(unittest.TestCase):
             "changes": [
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "user_name",
                     "kind": "fact",
                     "text": "No",
                 },
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "user_name",
                     "kind": "fact",
                     "text": "Noma",
                 },
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "preferred_address",
                     "kind": "preference",
                     "text": "No",
                 },
                 {
                     "action": "remove",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "riverside_walks",
                     "kind": "impression",
                     "text": "",
                 },
                 {
                     "action": "remove",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "friend_location",
                     "kind": "impression",
                     "text": "",
                 },
                 {
                     "action": "set",
-                    "subject_id": 1,
+                    "subject_name": "user",
                     "key": "friend_location",
                     "kind": "impression",
                     "text": "Giheung",

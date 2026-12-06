@@ -26,21 +26,15 @@ one-off requests, and sensitive disclosures.
 
 Use short English snake_case keys for properties, such as location or model.
 Every change must explicitly identify who or what the property describes.
-Use subject_id 1 only for a property of the user. A fact mentioned by the user
-can describe someone or something else. Keep names out of property keys.
-For another person, device, place, or topic, reuse its subject_id from subjects
-only when its identity is clear. For a new subject, use subject_id null and
-supply subject_name quoted from a new turn and subject_kind. Skip ambiguous
-references and generic names like "a friend".
+Use subject_name "user" only for a property of the speaker. Otherwise use the
+saved subject name or an exact name from a new turn. Supply subject_kind when
+known. Skip ambiguous references and generic names. Keep names out of property keys.
 Reuse the same property key to revise or expand a memory on that subject.
-Use related_subject_id only for a relationship between two distinct subjects.
-For friend_of or owned_by, the subject is the friend or owned thing and the
-related subject is the friend or owner on the other end. If the subject is new,
-declare it by name as above. Save independent properties such as location as
-separate changes on the subject they describe, without related_subject_id.
-For the user's friendships, put the other person in subject_id and the user in
-related_subject_id. A removal must match the stored subject, key, kind, and
-related_subject_id. Omit related_subject_id when removing a standalone property.
+Use related_subject_name only for a relationship to a distinct saved subject.
+For the user's friendships, the subject is the other person and the related
+subject is "user". Record independent properties as separate changes.
+For a removal, use the same subject, key, kind, and related subject as the saved
+memory. Omit the related subject for a standalone property.
 Use user_name only for a stated name, and preferred_address only for a requested
 form of address. The text of either slot must be exactly the name or nickname
 given by the user. Omit either slot if the user did not supply it. A new name
@@ -66,18 +60,11 @@ _FORMAT: dict[str, object] = {
                     "key": {"type": "string"},
                     "kind": {"type": "string", "enum": list(PROFILE_KINDS)},
                     "text": {"type": "string"},
-                    "subject_id": {
-                        "type": ["integer", "null"],
-                        "description": "ID of the actual owner of the property, or null for a newly named subject. The speaker's ID is only for the speaker's own properties.",
-                    },
-                    "subject_name": {
-                        "type": "string",
-                        "description": "Name quoted from a new turn when the property belongs to a subject without an ID.",
-                    },
+                    "subject_name": {"type": "string"},
                     "subject_kind": {"type": "string", "enum": list(SUBJECT_KINDS)},
-                    "related_subject_id": {"type": "integer"},
+                    "related_subject_name": {"type": "string"},
                 },
-                "required": ["action", "key", "kind", "text", "subject_id"],
+                "required": ["action", "key", "kind", "text", "subject_name"],
                 "additionalProperties": False,
             },
         }
@@ -147,14 +134,31 @@ def consolidate_profile(
     batch: Sequence[SourceTurn],
     subjects: Sequence[MemorySubject] = (USER_SUBJECT,),
 ) -> list[ProfileChange]:
+    names = {subject.id: subject.name for subject in subjects}
+    kinds = {subject.id: subject.kind for subject in subjects}
     messages: list[Message] = [
         {"role": "system", "content": _INSTRUCTIONS},
         {
             "role": "user",
             "content": json.dumps(
                 {
-                    "memories": [asdict(memory) for memory in existing],
-                    "subjects": [asdict(subject) for subject in subjects],
+                    "memories": [
+                        {
+                            "subject_name": names.get(memory.subject_id),
+                            "subject_kind": kinds.get(memory.subject_id),
+                            "key": memory.key,
+                            "kind": memory.kind,
+                            "text": memory.text,
+                            "related_subject_name": names.get(
+                                memory.related_subject_id or 0
+                            ),
+                        }
+                        for memory in existing
+                    ],
+                    "subjects": [
+                        {"name": subject.name, "kind": subject.kind}
+                        for subject in subjects
+                    ],
                     "earlier_turns": [asdict(turn) for turn in recent],
                     "new_turns": [asdict(turn) for turn in batch],
                 },
@@ -162,39 +166,17 @@ def consolidate_profile(
             ),
         },
     ]
-    fallback: list[ProfileChange] = []
-    for attempt in range(2):
-        reply = ollama.chat(
-            messages, temperature=0, max_tokens=1024, response_format=_FORMAT
-        )
-        parsed, rejected = _parse_profile_changes(reply.text, existing, batch, subjects)
-        if not rejected:
-            return parsed
-        if parsed:
-            fallback = parsed
-        if attempt == 1:
-            break
-        messages = [
-            *messages,
-            {"role": "assistant", "content": reply.text},
-            {
-                "role": "user",
-                "content": (
-                    "The previous response failed validation. Reprocess the original new_turns "
-                    "and return the complete changes object. A relationship must connect two "
-                    "different subjects. Use the ID of the subject the property describes, "
-                    "or use null with a grounded subject_name and subject_kind for a new subject. "
-                    "If you put a subject name in a property key, move that name to subject_name "
-                    "and use only the property as the key. Put independent properties in their own changes."
-                ),
-            },
-        ]
-    ollama.debug(
-        "profile.validation_exhausted",
-        batch_turn_ids=[turn.id for turn in batch],
-        accepted_changes=len(fallback),
+    reply = ollama.chat(
+        messages, temperature=0, max_tokens=1024, response_format=_FORMAT
     )
-    return fallback
+    parsed, rejected = _parse_profile_changes(reply.text, existing, batch, subjects)
+    if rejected:
+        ollama.debug(
+            "profile.changes_rejected",
+            batch_turn_ids=[turn.id for turn in batch],
+            accepted_changes=len(parsed),
+        )
+    return parsed
 
 
 def _parse_profile_changes(
@@ -213,15 +195,26 @@ def _parse_profile_changes(
     if not isinstance(changes, list) or len(changes) > 12:
         return [], True
     existing_by_key = {(memory.subject_id, memory.key): memory for memory in existing}
-    subject_ids = {subject.id for subject in subjects}
-    named_subjects = {
-        (subject.name.casefold(), subject.kind): subject for subject in subjects
-    }
+    named_subjects: dict[str, list[MemorySubject]] = {}
+    for subject in subjects:
+        named_subjects.setdefault(subject.name.casefold(), []).append(subject)
+    proposed_kinds: dict[str, set[str]] = {}
+    for change in changes:
+        if isinstance(change, dict):
+            name = change.get("subject_name")
+            kind = change.get("subject_kind")
+            if (
+                isinstance(name, str)
+                and isinstance(kind, str)
+                and kind in SUBJECT_KINDS
+            ):
+                proposed_kinds.setdefault(name.strip().casefold(), set()).add(kind)
     new_texts = [turn.text.casefold() for turn in batch]
     parsed: dict[tuple[int | tuple[str, str], str], ProfileChange] = {}
     rejected = False
     for change in changes:
         if not isinstance(change, dict):
+            rejected = True
             continue
         action = change.get("action")
         key = change.get("key")
@@ -234,102 +227,55 @@ def _parse_profile_changes(
             or not isinstance(kind, str)
             or kind not in PROFILE_KINDS
             or not isinstance(content, str)
-            or "subject_id" not in change
-        ):
-            continue
-        content = content.strip()
-        subject_id = change.get("subject_id")
-        subject_name = change.get("subject_name")
-        subject_kind = change.get("subject_kind")
-        new_subject = None
-        related_id = change.get("related_subject_id")
-        if action == "set" and (
-            subject_id == USER_SUBJECT.id
-            or related_id is not None
-            or (type(subject_id) is int and subject_id not in subject_ids)
-            or (subject_id is None and subject_name is None)
-        ):
-            location_key = re.fullmatch(r"(?:location_(.+)|(.+)_location)", key)
-            if location_key or key == "location":
-                # A misfiled location can be reassigned only when the source explicitly
-                # states both the named person and their residence.
-                residence = re.fullmatch(
-                    r"(?P<name>[\w-]+)(?:\s+\([^()]+\))?\s+(?:lives|is living|resides)\s+in\s+(?P<place>[^.!?]+)[.!?]?",
-                    content,
-                    re.IGNORECASE,
-                )
-                if residence:
-                    names_in_change = (
-                        (location_key[1] or location_key[2]).split("_")
-                        if location_key
-                        else [residence["name"].casefold()]
-                    )
-                    place = residence["place"].strip()
-                    source = re.compile(
-                        r"(?<!\w)(?P<name>[\w-]+)"
-                        + r"\s+(?:lives|is living|resides)\s+in\s+"
-                        + re.escape(place)
-                        + r"(?=\s*(?:[.!?]|$))",
-                        re.IGNORECASE,
-                    )
-                    korean_source = re.compile(
-                        r"(?<!\w)(?P<name>[\w-]+?)(?:은|는|이|가)?\s+"
-                        + re.escape(place)
-                        + r"\s*에(?:서)?\s*(?:살아(?:요)?|살고\s*있(?:어(?:요)?|다|습니다)|삽니다|산다|거주(?:해(?:요)?|한다|합니다))(?=\s*(?:[.!?]|$))",
-                        re.IGNORECASE,
-                    )
-                    names = {
-                        match["name"].casefold(): match["name"]
-                        for turn in batch
-                        for pattern in (source, korean_source)
-                        for match in pattern.finditer(turn.text)
-                        if match["name"].casefold() in names_in_change
-                        and match["name"].casefold()
-                        not in {"i", "you", "he", "she", "we", "they", "it"}
-                    }
-                    if len(names) != 1:
-                        rejected = True
-                        continue
-                    normalized, name = next(iter(names.items()))
-                    known = named_subjects.get((normalized, "person"))
-                    subject_id = known.id if known else None
-                    new_subject = None if known else MemorySubject(0, name, "person")
-                    key, content = "location", place
-                    related_id = None
-                    subject_name = None
-        if subject_name is not None:
-            if (
-                subject_id is not None
-                or not isinstance(subject_name, str)
-                or not isinstance(subject_kind, str)
-                or subject_kind not in SUBJECT_KINDS
-            ):
-                continue
-            subject_name = subject_name.strip()
-            normalized = subject_name.casefold()
-            if not normalized or len(subject_name.encode()) > 120:
-                continue
-            known = named_subjects.get((normalized, subject_kind))
-            if known is not None:
-                subject_id = known.id
-            elif any(mentions_subject(turn, subject_name) for turn in new_texts):
-                new_subject = MemorySubject(0, subject_name, subject_kind)
-            else:
-                continue
-        if new_subject is not None:
-            subject_id = new_subject.id
-        elif type(subject_id) is not int or subject_id not in subject_ids:
-            continue
-        if subject_id != USER_SUBJECT.id and key in ("user_name", "preferred_address"):
-            continue
-        if related_id is not None and (
-            type(related_id) is not int
-            or related_id not in subject_ids
-            or related_id == subject_id
-            or key in ("user_name", "preferred_address", "location")
         ):
             rejected = True
             continue
+        content = content.strip()
+        subject_name = change.get("subject_name")
+        subject_kind = change.get("subject_kind")
+        if not isinstance(subject_name, str):
+            rejected = True
+            continue
+        subject_name = subject_name.strip()
+        if not subject_name or len(subject_name.encode()) > 120:
+            rejected = True
+            continue
+        matches = named_subjects.get(subject_name.casefold(), [])
+        if len(matches) > 1:
+            matches = [subject for subject in matches if subject.kind == subject_kind]
+            if len(matches) != 1:
+                rejected = True
+                continue
+        new_subject = None
+        if matches:
+            subject_id = matches[0].id
+        elif action == "set" and any(
+            mentions_subject(turn, subject_name) for turn in new_texts
+        ):
+            kinds = proposed_kinds.get(subject_name.casefold(), set())
+            kind_for_subject = next(iter(kinds)) if len(kinds) == 1 else "other"
+            new_subject = MemorySubject(0, subject_name, kind_for_subject)
+            subject_id = new_subject.id
+        else:
+            rejected = True
+            continue
+        if subject_id != USER_SUBJECT.id and key in ("user_name", "preferred_address"):
+            continue
+        related_name = change.get("related_subject_name")
+        related_id = None
+        if related_name is not None:
+            if not isinstance(related_name, str):
+                rejected = True
+                continue
+            related = named_subjects.get(related_name.strip().casefold(), [])
+            if (
+                len(related) != 1
+                or related[0].id == subject_id
+                or key in ("user_name", "preferred_address", "location")
+            ):
+                rejected = True
+                continue
+            related_id = related[0].id
         if key == "friend_of" and (subject_id == USER_SUBJECT.id or related_id is None):
             rejected = True
             continue
