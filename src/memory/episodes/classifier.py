@@ -21,8 +21,10 @@ worth keeping and skip repeats. Occurrences of the same event on different
 dates are distinct unless the user explicitly reschedules the same occurrence.
 The same wording alone is insufficient to identify a repeated occurrence.
 Use each record's spoken_at to interpret relative dates.
-Leave durable facts about who the user is, standing preferences, and general
-patterns to the user profile. If a turn only supplies that information, skip it.
+Leave enduring attributes of the speaker and other named people to their
+profiles. This includes occupations, residences, relationships, and standing
+preferences. Naming a person while stating an attribute does not identify an
+event. If the turn also describes a distinct occurrence, keep only that occurrence.
 Keep specific experiences and plans worth recalling as individual events.
 Ignore greetings, questions, acknowledgments,
 one-off feelings, and sensitive disclosures. Skip requests that only ask for

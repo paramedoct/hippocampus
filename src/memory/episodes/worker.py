@@ -43,17 +43,17 @@ class MemoryWorker:
             if self.closed.wait(0.25) or not self.idle.is_set():
                 continue
             try:
+                background_task = "profile"
+                if self._consolidate_profile():
+                    continue
                 background_task = "episode"
-                cursor, batch = self.store.pending_episode_batch(1)
+                cursor, batch = self.store.pending_episode_batch(1, routed_only=True)
                 if not self.idle.is_set():
                     continue
                 if not batch:
                     anchor = self.store.pending_consolidation()
                     if anchor is not None:
                         self._consolidate(anchor)
-                    else:
-                        background_task = "profile"
-                        self._consolidate_profile()
                     continue
                 started = perf_counter()
                 self.ollama.debug(
@@ -112,20 +112,25 @@ class MemoryWorker:
                     return
                 self.wake.set()
 
-    def _consolidate_profile(self) -> None:
+    def _consolidate_profile(self) -> bool:
         cursor, recent, batch = self.store.pending_profile_batch()
-        if not batch or not self._wait_for_idle():
-            return
+        if not batch:
+            return False
+        if not self._wait_for_idle():
+            return True
         existing = self.store.profile_memories()
-        changes = consolidate_profile(
+        review = consolidate_profile(
             self.ollama, existing, recent, batch, self.store.memory_subjects()
         )
         if not self._wait_for_idle():
-            return
-        finished = self.store.finish_profile_batch(cursor, batch[-1], existing, changes)
+            return True
+        finished = self.store.finish_profile_batch(
+            cursor, batch[-1], existing, review.changes, review.events
+        )
         self.wake.set()
-        if finished and changes:
-            self.ollama.debug("profile.consolidated", changes=len(changes))
+        if finished and review.changes:
+            self.ollama.debug("profile.consolidated", changes=len(review.changes))
+        return True
 
     def _consolidate(self, anchor: Memory) -> None:
         if not self._wait_for_idle():

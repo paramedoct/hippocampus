@@ -232,6 +232,12 @@ class MemoryStore:
             INSERT OR IGNORE INTO profile_progress (id, last_turn)
             SELECT 1, COALESCE(MAX(id), 0) FROM conversation_turns
             """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS episode_candidates (
+                turn_id INTEGER PRIMARY KEY,
+                excerpt TEXT NOT NULL
+            )
+            """)
 
     @staticmethod
     def _profile_memories(connection: sqlite3.Connection) -> list[ProfileMemory]:
@@ -323,6 +329,7 @@ class MemoryStore:
         last_turn: SourceTurn,
         existing: list[ProfileMemory],
         changes: list[ProfileChange],
+        events: Sequence[SourceTurn] = (),
     ) -> bool:
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -334,6 +341,13 @@ class MemoryStore:
             )
             if result.rowcount == 0:
                 return False
+            connection.executemany(
+                """
+                INSERT OR IGNORE INTO episode_candidates (turn_id, excerpt)
+                SELECT ?, ? WHERE ? > (SELECT last_turn FROM episode_progress WHERE id = 1)
+                """,
+                ((event.id, event.text, event.id) for event in events),
+            )
             for change in changes:
                 memory = change.memory
                 subject_id = memory.subject_id
@@ -599,7 +613,9 @@ class MemoryStore:
             )
             self._link_subjects(connection, memory_id, user_text)
 
-    def pending_episode_batch(self, batch_size: int) -> tuple[int, list[SourceTurn]]:
+    def pending_episode_batch(
+        self, batch_size: int, *, routed_only: bool = False
+    ) -> tuple[int, list[SourceTurn]]:
         with closing(sqlite3.connect(self.database)) as connection:
             cursor = int(
                 connection.execute(
@@ -608,11 +624,13 @@ class MemoryStore:
             )
             rows = connection.execute(
                 """
-                SELECT id, user_text, spoken_at FROM conversation_turns
-                WHERE id > ?
-                ORDER BY id LIMIT ?
+                SELECT turn.id, COALESCE(candidate.excerpt, turn.user_text), turn.spoken_at
+                FROM conversation_turns AS turn
+                LEFT JOIN episode_candidates AS candidate ON candidate.turn_id = turn.id
+                WHERE turn.id > ? AND (NOT ? OR candidate.turn_id IS NOT NULL)
+                ORDER BY turn.id LIMIT ?
                 """,
-                (cursor, batch_size),
+                (cursor, routed_only, batch_size),
             ).fetchall()
         return cursor, [SourceTurn(*row) for row in rows]
 
@@ -660,6 +678,9 @@ class MemoryStore:
             )
             if result.rowcount == 0:
                 return False
+            connection.execute(
+                "DELETE FROM episode_candidates WHERE turn_id <= ?", (last_turn,)
+            )
             if source is None:
                 return True
             memory_id = previous.id if previous else self._next_memory_id(connection)

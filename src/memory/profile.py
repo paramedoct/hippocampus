@@ -32,11 +32,26 @@ the speaker's friendships, use the other person's name as subject_name and
 Use user_name and preferred_address for the speaker's stated name and requested
 form of address, respectively. Keep the value exactly as stated.
 Use action remove only for explicit invalidations or requests to forget.
-Return an empty list if there is no lasting information to extract."""
+Return a distinct past or planned occurrence separately in events. Use its
+new_turns ID and an exact excerpt that describes the occurrence. An attribute
+or standing preference by itself is not an event. Omit events when there is no
+occurrence, and use an empty changes list when there are no attributes to save."""
 
 _FORMAT: dict[str, object] = {
     "type": "object",
     "properties": {
+        "events": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "turn_id": {"type": "integer"},
+                    "excerpt": {"type": "string"},
+                },
+                "required": ["turn_id", "excerpt"],
+                "additionalProperties": False,
+            },
+        },
         "changes": {
             "type": "array",
             "items": {
@@ -53,7 +68,7 @@ _FORMAT: dict[str, object] = {
                 "required": ["key", "text", "subject_name"],
                 "additionalProperties": False,
             },
-        }
+        },
     },
     "required": ["changes"],
     "additionalProperties": False,
@@ -96,6 +111,12 @@ class ProfileChange:
     new_subject: MemorySubject | None = None
 
 
+@dataclass(frozen=True)
+class SourceReview:
+    changes: list[ProfileChange]
+    events: list[SourceTurn]
+
+
 def _supports_identity(key: str, kind: str, content: str, turns: list[str]) -> bool:
     expected_kind = "fact" if key == "user_name" else "preference"
     if kind != expected_kind:
@@ -119,7 +140,7 @@ def consolidate_profile(
     recent: Sequence[SourceTurn],
     batch: Sequence[SourceTurn],
     subjects: Sequence[MemorySubject] = (USER_SUBJECT,),
-) -> list[ProfileChange]:
+) -> SourceReview:
     messages: list[Message] = [
         {"role": "system", "content": _INSTRUCTIONS},
         {
@@ -140,26 +161,41 @@ def consolidate_profile(
     reply = ollama.chat(
         messages, temperature=0, max_tokens=1024, response_format=_FORMAT
     )
-    parsed, rejected = _parse_profile_changes(reply.text, existing, batch, subjects)
+    try:
+        response = json.loads(reply.text)
+    except ValueError:
+        response = None
+    events: dict[int, SourceTurn] = {}
+    turns = {turn.id: turn for turn in batch}
+    if isinstance(response, dict) and isinstance(response.get("events"), list):
+        for event in response["events"]:
+            if not isinstance(event, dict) or type(event.get("turn_id")) is not int:
+                continue
+            turn = turns.get(event["turn_id"])
+            excerpt = event.get("excerpt")
+            if (
+                turn
+                and isinstance(excerpt, str)
+                and excerpt.strip()
+                and excerpt in turn.text
+            ):
+                events.setdefault(turn.id, SourceTurn(turn.id, excerpt, turn.spoken_at))
+    parsed, rejected = _parse_profile_changes(response, existing, batch, subjects)
     if rejected:
         ollama.debug(
             "profile.changes_rejected",
             batch_turn_ids=[turn.id for turn in batch],
             accepted_changes=len(parsed),
         )
-    return parsed
+    return SourceReview(parsed, list(events.values()))
 
 
 def _parse_profile_changes(
-    response: str,
+    result: object,
     existing: Sequence[ProfileMemory],
     batch: Sequence[SourceTurn],
     subjects: Sequence[MemorySubject],
 ) -> tuple[list[ProfileChange], bool]:
-    try:
-        result = json.loads(response)
-    except ValueError:
-        return [], True
     if not isinstance(result, dict):
         return [], True
     changes = result.get("changes")

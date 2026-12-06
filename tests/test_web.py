@@ -196,7 +196,19 @@ class WebSessionTest(unittest.TestCase):
                 options = payload["options"]
                 assert isinstance(options, dict)
                 self.assertEqual(options["num_predict"], -1)
-                proposal = {"action": "add", "turn_id": 1, "excerpt": fact}
+                source = json.loads(messages[-1]["content"])
+                proposal: dict[str, object]
+                if "new_turns" in source:
+                    proposal = {
+                        "changes": [],
+                        "events": [
+                            {"turn_id": turn["id"], "excerpt": fact}
+                            for turn in source["new_turns"]
+                            if turn["text"] == fact
+                        ],
+                    }
+                else:
+                    proposal = {"action": "add", "turn_id": 1, "excerpt": fact}
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
             if messages[-1]["role"] == "tool":

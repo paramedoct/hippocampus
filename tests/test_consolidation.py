@@ -41,6 +41,8 @@ class ConsolidationTest(unittest.TestCase):
             messages: list[Message], *, response_format: dict[str, object], **_: object
         ) -> Reply:
             pair = json.loads(messages[-1]["content"])
+            if "new_turns" in pair:
+                return Reply('{"changes":[]}', None)
             first, second = pair["first"]["id"], pair["second"]["id"]
             if "summary" in pair:
                 self.assertEqual((first, second, pair["summary"]), (1, 4, summary))

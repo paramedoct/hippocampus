@@ -5,7 +5,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from events import Trace
 from memory import MemoryStore, SourceTurn
@@ -22,6 +22,83 @@ from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 class ProfileMemoryTest(unittest.TestCase):
+    def test_only_explicit_event_candidates_enter_episode_processing(self) -> None:
+        description = "Mistral is an archivist."
+        device_description = "Sparrow has a bronze case."
+        occurrence = "Mistral unlocked the reading room yesterday."
+        changes = {
+            "changes": [
+                {
+                    "subject_name": "Mistral",
+                    "subject_kind": "person",
+                    "key": "occupation",
+                    "text": "archivist",
+                },
+                {
+                    "subject_name": "Sparrow",
+                    "subject_kind": "device",
+                    "key": "case_material",
+                    "text": "bronze",
+                },
+            ],
+            "events": [{"turn_id": 3, "excerpt": occurrence}],
+        }
+        finished = Event()
+
+        def trace(record: dict[str, object]) -> None:
+            if record["event"] == "episode.finished" and record["action"] == "saved":
+                finished.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            store.save_turn(description, "Okay.")
+            store.save_turn(device_description, "Okay.")
+            store.save_turn(occurrence, "Okay.")
+            ollama = Ollama(
+                "http://localhost", "chat", "embed", 1, trace=Trace(listener=trace)
+            )
+            with (
+                patch.object(
+                    Ollama, "chat", return_value=Reply(json.dumps(changes), None)
+                ),
+                patch.object(Ollama, "embed", return_value=(1.0,)),
+            ):
+                classifier = Mock(
+                    return_value=EpisodeDecision("add", turn_id=1, excerpt=occurrence)
+                )
+                worker = MemoryWorker(
+                    store,
+                    ollama,
+                    classifier=classifier,
+                )
+                try:
+                    worker.resume()
+                    self.assertTrue(finished.wait(6))
+                    classifier.assert_called_once()
+                    self.assertEqual(classifier.call_args.args[0][1].text, occurrence)
+                    (person,) = [
+                        subject
+                        for subject in store.memory_subjects()
+                        if subject.name == "Mistral"
+                    ]
+                    self.assertEqual(
+                        [source.text for source in store.subject_sources(person.id)],
+                        [occurrence, description],
+                    )
+                    self.assertEqual(
+                        [episode.text for episode in store.subject_episodes(person.id)],
+                        [occurrence],
+                    )
+                    self.assertEqual(
+                        {
+                            (memory.key, memory.text)
+                            for memory in store.profile_memories()
+                        },
+                        {("occupation", "archivist"), ("case_material", "bronze")},
+                    )
+                finally:
+                    worker.close()
+
     def test_source_is_linked_to_an_existing_subject_without_a_model(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "memory.sqlite3"
@@ -70,7 +147,7 @@ class ProfileMemoryTest(unittest.TestCase):
             with patch.object(
                 Ollama, "chat", return_value=Reply('{"changes": []}', None)
             ):
-                changes = consolidate_profile(ollama, [], recent, turns)
+                changes = consolidate_profile(ollama, [], recent, turns).changes
             self.assertTrue(store.finish_profile_batch(cursor, turns[-1], [], changes))
             store.start_conversation()
             reopened = MemoryStore(database)
@@ -129,7 +206,7 @@ class ProfileMemoryTest(unittest.TestCase):
             ollama = Ollama("http://localhost", "chat", "embed", 1)
             changes = consolidate_profile(
                 ollama, [], [], [turn], store.memory_subjects()
-            )
+            ).changes
             self.assertTrue(store.finish_profile_batch(0, turn, [], changes))
             (record,) = store.memory_records()
             self.assertEqual(
@@ -209,7 +286,7 @@ class ProfileMemoryTest(unittest.TestCase):
         with patch.object(Ollama, "chat", return_value=invalid):
             changes = consolidate_profile(
                 ollama, existing, [], [turn], [user, neighbor, sibling]
-            )
+            ).changes
         self.assertEqual(
             changes,
             [ProfileChange("set", ProfileMemory("location", "fact", "Pinecrest", 2))],
@@ -339,13 +416,13 @@ class ProfileMemoryTest(unittest.TestCase):
         )
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         with patch.object(Ollama, "chat", return_value=invalid):
-            self.assertEqual(consolidate_profile(ollama, [], [], [turn]), [])
+            self.assertEqual(consolidate_profile(ollama, [], [], [turn]).changes, [])
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(Ollama, "chat", return_value=corrected) as chat,
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
-            parsed = consolidate_profile(ollama, [], [], [turn])
+            parsed = consolidate_profile(ollama, [], [], [turn]).changes
             assert parsed is not None
             chat.assert_called_once()
             self.assertTrue(store.finish_profile_batch(0, turn, [], parsed))
@@ -377,7 +454,7 @@ class ProfileMemoryTest(unittest.TestCase):
         )
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         with patch.object(Ollama, "chat", return_value=reply) as chat:
-            self.assertEqual(consolidate_profile(ollama, [], [], [turn]), [])
+            self.assertEqual(consolidate_profile(ollama, [], [], [turn]).changes, [])
             chat.assert_called_once()
 
     def test_existing_profile_keys_are_migrated_to_the_user(self) -> None:
@@ -438,7 +515,7 @@ class ProfileMemoryTest(unittest.TestCase):
                 "chat",
                 return_value=Reply(json.dumps({"changes": changes}), None),
             ):
-                parsed = consolidate_profile(ollama, [], [], [turn])
+                parsed = consolidate_profile(ollama, [], [], [turn]).changes
             assert parsed is not None
             self.assertTrue(store.finish_profile_batch(0, turn, [], parsed))
 
