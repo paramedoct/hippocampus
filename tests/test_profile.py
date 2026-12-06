@@ -41,9 +41,18 @@ class ProfileMemoryTest(unittest.TestCase):
                     "kind": "impression",
                     "text": "They often take riverside walks after work.",
                 },
+                {
+                    "action": "set",
+                    "key": "friend_location",
+                    "kind": "impression",
+                    "text": "Suwon",
+                },
             ]
         }
-        correction_text = "My name is Noma, but call me No. The detour was temporary."
+        correction_text = (
+            "My name is Noma, but call me No. The detour was temporary. "
+            "My friend lives in Giheung now."
+        )
         correction = {
             "changes": [
                 {
@@ -69,6 +78,18 @@ class ProfileMemoryTest(unittest.TestCase):
                     "key": "riverside_walks",
                     "kind": "impression",
                     "text": "",
+                },
+                {
+                    "action": "remove",
+                    "key": "friend_location",
+                    "kind": "impression",
+                    "text": "",
+                },
+                {
+                    "action": "set",
+                    "key": "friend_location",
+                    "kind": "impression",
+                    "text": "Giheung",
                 },
             ]
         }
@@ -98,7 +119,10 @@ class ProfileMemoryTest(unittest.TestCase):
             ollama = Ollama(
                 "http://localhost", "chat", "embed", 1, trace=Trace(listener=trace)
             )
-            store.save_turn("My name is Noname. I walked by the river today.", "Hi!")
+            store.save_turn(
+                "My name is Noname. I walked by the river today. My friend lives in Suwon.",
+                "Hi!",
+            )
             store.save_turn("I took the same walk after work again.", "Nice.")
             with patch.object(Ollama, "chat", side_effect=chat):
                 worker = MemoryWorker(
@@ -142,8 +166,13 @@ class ProfileMemoryTest(unittest.TestCase):
                         record["key"]: record["text"]
                         for record in reopened.memory_records()
                     },
-                    {"user_name": "Noma", "preferred_address": "No"},
+                    {
+                        "user_name": "Noma",
+                        "preferred_address": "No",
+                        "friend_location": "Giheung",
+                    },
                 )
                 self.assertEqual(
-                    reopened.memory_inventory(), {"fact": 1, "preference": 1}
+                    reopened.memory_inventory(),
+                    {"fact": 1, "preference": 1, "impression": 1},
                 )

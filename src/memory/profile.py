@@ -41,9 +41,10 @@ Next, if Casey says "Call me C. I only sketched on vacation and stopped", output
 "My name is Cameron" changes only user_name.
 
 Review every new turn, then include all independent changes in the same list.
-Finding a name or nickname does not finish the review. Use set for useful new
-information or a correction with a replacement. Use remove for an existing memory the user invalidates or asks
-to forget. Keep impressions tentative and use the user's language. Use an empty
+Finding a name or nickname does not finish the review. Output at most one change
+per key. Use set for useful new information or a correction with a replacement.
+Use remove for an existing memory the user invalidates or asks to forget without
+a replacement. Keep impressions tentative and use the user's language. Use an empty
 changes list if nothing changes."""
 
 _FORMAT: dict[str, object] = {
@@ -135,8 +136,7 @@ def consolidate_profile(
         return None
     existing_by_key = {memory.key: memory for memory in existing}
     new_texts = [turn.text.casefold() for turn in batch]
-    seen = set()
-    parsed = []
+    parsed: dict[str, ProfileChange] = {}
     for change in changes:
         if not isinstance(change, dict):
             continue
@@ -148,7 +148,6 @@ def consolidate_profile(
             action not in ("set", "remove")
             or not isinstance(key, str)
             or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) is None
-            or key in seen
             or not isinstance(kind, str)
             or kind not in PROFILE_KINDS
             or not isinstance(content, str)
@@ -168,11 +167,12 @@ def consolidate_profile(
             )
         ):
             continue
-        seen.add(key)
         if action == "remove":
-            parsed.append(ProfileChange("remove", ProfileMemory(key, kind, "")))
+            parsed[key] = ProfileChange("remove", ProfileMemory(key, kind, ""))
         else:
-            memory = ProfileMemory(key, kind, content)
-            if memory != previous:
-                parsed.append(ProfileChange("set", memory))
-    return parsed
+            parsed[key] = ProfileChange("set", ProfileMemory(key, kind, content))
+    return [
+        change
+        for key, change in parsed.items()
+        if change.action == "remove" or change.memory != existing_by_key.get(key)
+    ]
