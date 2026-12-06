@@ -76,32 +76,30 @@ def recall_messages(
 ) -> list[Message]:
     messages = build_messages(history, current)
     memory_guidance = (
-        "사용자가 자신이 정하거나 고르거나 겪은 일의 구체적인 내용을 묻고 "
-        "현재 대화에 답이 없으면 첫 응답으로 search_memories 도구를 호출해. "
-        "예를 들어 '내가 정한 만남 장소가 어디야?'에는 만남 장소를 검색해. "
-        "답을 추측하거나 되묻기 전에 도구를 사용해. "
-        "개인 기억과 상관없는 일반 지식 질문에는 도구 없이 바로 답해. "
-        "현재 대화에 답이 있으면 바로 답해."
+        "사용자가 이전에 정하거나 말하거나 경험한 구체적인 사실을 직접 묻고 "
+        "현재 대화에 답이 없을 때만 search_memories 도구를 호출해. "
+        "인사, 잡담, 새로 공유한 정보, 일반 지식 질문에는 대화의 내용에 바로 답해. "
+        "현재 대화에 답이 있으면 그 내용을 사용해. 일상 대화에서 기억을 화제로 꺼내거나 "
+        "이전에 한 말을 알려 달라고 요청하지 마."
         if HANGUL.search(current)
-        else "If the user asks about something they decided, chose, or experienced "
-        "and the answer is missing from this conversation, call search_memories "
-        "as your first response. For example, for 'Where did I decide to meet?', "
-        "search for the meeting location. Use the tool before guessing or asking "
-        "the user to repeat the information. Answer general knowledge questions "
-        "directly without a tool call. Answer directly when the "
-        "current conversation is sufficient."
+        else "Call search_memories only when the user directly asks for a specific "
+        "fact they previously shared, decided, or experienced and the answer is "
+        "missing from this conversation. Respond directly to greetings, casual "
+        "conversation, newly shared information, and general questions. Use the "
+        "current conversation first. In casual conversation, avoid bringing up "
+        "memory or asking the user to supply earlier conversation details."
     )
     temporal_guidance = (
         f"오늘은 {today.isoformat()} ({zone.key})이야. 날짜가 지정된 기억 검색은 "
         "when을 써. 사건 날짜가 기본이고, 말한 날짜는 date_basis를 spoken으로 써. "
         "저장된 기억은 현재 값만 제공해. 바뀌기 전 값은 대화에서 확인하고, "
-        "대화에 값이 없으면 확인할 수 없다고 답해. "
+        "대화에 값이 없으면 필요한 이전 값만 짧게 물어봐. "
         "검색 결과에 확정된 event_date 또는 event_time이 있으면 그 값을 사용해."
         if HANGUL.search(current)
         else f"Today is {today.isoformat()} ({zone.key}). For a dated recall, "
         "use when for the event date. For when it was mentioned, also set "
         "date_basis=spoken. Saved memories contain the current value. Answer questions "
-        "about a superseded value from the conversation or say it is unavailable. "
+        "about a superseded value from the conversation or ask for that detail. "
         "Use the event_date and event_time "
         "from the tool result when available."
     )

@@ -92,14 +92,14 @@ class TemporalMemoryTest(unittest.TestCase):
                 "chat",
                 side_effect=[
                     Reply("", None, tool_call=call),
-                    Reply("Unavailable.", None),
+                    Reply("바뀌기 전 수업 시간이 몇 시였는지 알려줄래?", None),
                 ],
             ) as chat:
                 respond_with_memory(ollama, store, [], question, 0.55, 0.04)
             _, tool_result = chat.call_args.kwargs["tool_result"]
             payload = json.loads(tool_result)
             self.assertIsNone(payload["past_excerpt"])
-            self.assertIn("current value only", payload["error"])
+            self.assertEqual(payload["status"], "only_current_value_available")
 
             question = "2026-12-06 수업은 몇 시야?"
             call = ToolCall(

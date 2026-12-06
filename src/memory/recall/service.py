@@ -124,7 +124,7 @@ def respond_with_memory(
         unavailable = json.dumps(
             {
                 "past_excerpt": None,
-                "error": "Saved memories contain the current value only. Answer from the conversation if it has the earlier value.",
+                "status": "only_current_value_available",
             }
         )
         return continue_with_memory(
@@ -265,14 +265,15 @@ def continue_with_memory(
 ) -> Reply:
     ollama.debug("tool.followup", tool=call.name, memory_included=found)
     guidance = (
-        "기억 검색은 내부 단계야. 일반 지식 질문에는 검색 여부나 결과를 언급하지 말고 "
-        "질문에 대한 설명부터 바로 시작해. 사용자가 자신의 경험이나 선택을 묻고 "
-        "답에 필요한 정보가 없을 때만 어떤 정보를 확인할 수 없는지 짧게 말해."
+        "현재 대화와 관련 있는 검색 결과를 바탕으로 질문에 바로 답해. "
+        "검색 결과가 비어 있어도 대화에 답이 있으면 그 내용을 사용하고, 잡담이나 일반 질문에는 평소처럼 답해. "
+        "사용자가 과거의 구체적인 사실을 직접 묻고 답에 필요한 정보가 없을 때는 그 항목만 짧게 물어봐. "
+        "기억이 없다는 문구나 검색 상태를 답변에 넣지 마."
         if HANGUL.search(messages[-1]["content"])
-        else "Memory search is internal. For general knowledge, start with the "
-        "answer and omit any mention of the search or its result. Mention missing "
-        "information only if the user asks about their own experience or decision "
-        "and you need that information to answer."
+        else "Answer directly using the conversation and any relevant result. An empty "
+        "result leaves ordinary conversation and general questions unchanged. "
+        "If the user directly asks for a past fact and a detail is still needed, "
+        "ask briefly for that detail. Avoid any stock memory disclaimer or search status."
     )
     system = messages[0]["content"]
     return ollama.chat(
