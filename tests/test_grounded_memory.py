@@ -408,6 +408,55 @@ class GroundedMemoryTest(unittest.TestCase):
         )
         self.assertEqual(self.store.profile_memories()[0].text, f"{old} {new}")
 
+    def test_correction_before_question_is_saved_in_korean(self) -> None:
+        original = "The user is a software engineer and uses TypeScript."
+        self.learn(
+            "I am a software engineer and use TypeScript.",
+            [output("user", "person", original)],
+        )
+        raw = "TypeScript를 프론트엔드에 쓴다고. 백엔드라는 얘기는 어디서 나온 거야?"
+        addition = "TypeScript를 프론트엔드에 쓴다고."
+        draft = f"{original}\n{addition}"
+        korean = (
+            "사용자는 소프트웨어 엔지니어로, 프론트엔드 개발에 TypeScript를 사용한다."
+        )
+        self.learn(raw, [output("user", "person", raw)], polish=([draft], [korean]))
+        self.assertEqual(self.store.profile_memories()[0].text, korean)
+
+    def test_forgetting_a_topic_does_not_send_it_back_to_the_rewriter(self) -> None:
+        occupation = "The user is a software engineer."
+        language = "The user uses TypeScript for front-end development."
+        self.learn(
+            "I am a software engineer and use TypeScript for frontend work.",
+            [output("user", "person", f"{occupation} {language}")],
+        )
+        self.learn(
+            "Forget my TypeScript usage.",
+            [{"action": "remove", "text": "", "target": language}],
+        )
+        self.assertEqual(self.store.profile_memories()[0].text, occupation)
+
+    def test_rewrite_cannot_replace_korean_with_english(self) -> None:
+        original = "사용자는 위성 임무 설계 소프트웨어를 개발한다."
+        self.learn(
+            "나는 위성 임무설계 소프트웨어를 만들고 있어.",
+            [output("user", "person", original)],
+        )
+        raw = "TypeScript를 프론트엔드에 쓴다고. 어디서 백엔드라고 들었어?"
+        addition = "TypeScript는 프론트엔드 개발에 사용한다."
+        self.learn(
+            raw,
+            [output("user", "person", addition)],
+            polish=(
+                [f"{original}\n{addition}"],
+                [
+                    "The user develops satellite software and uses TypeScript for front ends."
+                ],
+            ),
+        )
+        self.assertEqual(self.store.profile_memories()[0].text, original)
+        self.assertEqual([record.text for record in self.store.recent_sources()], [raw])
+
     def test_copying_again_leaves_the_previous_profile_intact(self) -> None:
         original = "The user builds software for satellite mission design."
         self.learn(

@@ -13,16 +13,21 @@ PROFILE_KIND = "profile"
 PROFILE_BATCH_SIZE = 4
 SUBJECT_KINDS = ("person", "device", "place", "topic", "other")
 
-_INSTRUCTIONS = """Save lasting information from new user messages in one
-profile per subject. Save the speaker's work, projects, preferences, and other
-lasting details together. A first profile does not need an existing summary.
+_INSTRUCTIONS = """Save new facts and corrections stated in new_turns.
+A message can state a fact or correction and then ask a question. Save the
+statement and ignore the question itself. Include what a tool is used for.
+Use previous notes to resolve context and avoid repeating saved information.
+Save the speaker's work, projects, preferences, and other lasting details in
+one profile per subject, including when no previous summary exists.
 
 Write each new detail as standalone prose in the user's language, without
-turn numbers. Omit subject_name for the speaker. Add new information. For a
-correction or deletion, use replace or remove and target the saved words.
+turn numbers. Omit subject_name for the speaker. For another named person,
+use that person's name as subject_name, even if they are the speaker's friend.
+Add new information. For an explicit correction use replace. For a request to
+forget a topic, use remove for each relevant saved phrase or sentence.
 Only for a specific occurrence or plan, use episode and include its position
 in new_turns as turn_index, starting at 1.
-Skip greetings and questions."""
+Skip greetings and messages that only ask a question."""
 
 _FORMAT: dict[str, object] = {
     "type": "object",
@@ -162,14 +167,19 @@ def is_raw_profile(text: str, excerpts: set[tuple[str, ...]]) -> bool:
     )
 
 
-def polish_profiles(ollama: Ollama, drafts: Sequence[str]) -> list[str | None]:
+def polish_profiles(
+    ollama: Ollama, drafts: Sequence[str], *, korean: bool = False
+) -> list[str | None]:
     if not drafts:
         return []
     single = len(drafts) == 1
     instructions = (
         "Rewrite the profile in the same language, in your own words. Keep every "
-        "distinct detail, use third person, and merge repetitions."
+        "distinct detail, use third person, and merge repetitions. Do not change "
+        "who a detail describes, add facts, or reintroduce removed information."
     )
+    if korean:
+        instructions += " Write the entire profile in Korean and keep the spelling of product names."
     if single:
         instructions += " Return the complete profile as one string."
     else:
@@ -218,6 +228,7 @@ def polish_profiles(ollama: Ollama, drafts: Sequence[str]) -> list[str | None]:
         if isinstance(profile, str)
         and profile.strip()
         and not _TURN_LABEL.search(profile)
+        and (not korean or re.search(r"[가-힣]", profile))
         else None
         for profile in profiles
     ]
@@ -270,6 +281,7 @@ def consolidate_profile(
     known = {(subject.name.casefold(), subject.kind): subject for subject in subjects}
     saved = {memory.subject_id: memory.text for memory in existing}
     edits: dict[tuple[str, str], ProfileChange] = {}
+    rewrites: set[tuple[str, str]] = set()
     incomplete = False
     applied = False
     items = data.get("changes")
@@ -311,9 +323,13 @@ def consolidate_profile(
             if subject_kind not in SUBJECT_KINDS:
                 incomplete = True
                 continue
-            # Skip display metadata in content, including malformed older model replies.
+            # A model can echo the question that followed a saved statement.
             parts = note_parts(text)
-            prose = [part for part in parts if not _TURN_LABEL.search(part)]
+            prose = [
+                part
+                for part in parts
+                if not _TURN_LABEL.search(part) and not part.endswith(("?", "？"))
+            ]
             if len(prose) != len(parts):
                 incomplete = True
             if action != "remove" and not prose:
@@ -332,6 +348,8 @@ def consolidate_profile(
                 incomplete = True
                 continue
             applied = True
+            if action != "remove" and updated != current:
+                rewrites.add(key)
             if updated == original:
                 edits.pop(key, None)
                 continue
@@ -348,6 +366,7 @@ def consolidate_profile(
         key
         for key, change in edits.items()
         if change.action == "set"
+        and key in rewrites
         and (
             change.memory.subject_id in saved
             or is_raw_profile(change.memory.text, excerpts)
@@ -355,7 +374,10 @@ def consolidate_profile(
     ]
     if to_polish:
         polished = polish_profiles(
-            ollama, [edits[key].memory.text for key in to_polish]
+            ollama,
+            [edits[key].memory.text for key in to_polish],
+            korean=bool(batch)
+            and all(re.search(r"[가-힣]", turn.text) for turn in batch),
         )
         for key, text in zip(to_polish, polished, strict=True):
             if text is None or is_raw_profile(text, excerpts):
