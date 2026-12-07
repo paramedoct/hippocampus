@@ -104,7 +104,12 @@ class GroundedMemoryTest(unittest.TestCase):
         }
         replies = [Reply(json.dumps(response), None)]
         if polish:
-            replies.append(Reply(json.dumps({"profiles": polish[1]}), None))
+            refined = (
+                {"profile": polish[1][0]}
+                if len(polish[0]) == 1
+                else {"profiles": polish[1]}
+            )
+            replies.append(Reply(json.dumps(refined), None))
         with patch.object(Ollama, "chat", side_effect=replies) as model:
             review = consolidate_profile(
                 self.ollama, previous, recent, batch, self.store.memory_subjects()
@@ -112,7 +117,10 @@ class GroundedMemoryTest(unittest.TestCase):
         self.assertEqual(model.call_count, len(replies))
         if polish:
             request = json.loads(model.call_args_list[1].args[0][-1]["content"])
-            self.assertEqual(request["drafts"], polish[0])
+            if len(polish[0]) == 1:
+                self.assertEqual(request, {"draft": polish[0][0]})
+            else:
+                self.assertEqual(request, {"drafts": polish[0]})
         request = json.loads(model.call_args_list[0].args[0][-1]["content"])
         for memory in previous:
             self.assertIn(memory.text, request["existing_summaries"])
@@ -365,6 +373,40 @@ class GroundedMemoryTest(unittest.TestCase):
             polish=([f"{original}\n{raw}"], [final]),
         )
         self.assertEqual(self.store.profile_memories()[0].text, final)
+
+    def test_single_profile_accepts_split_model_response_without_a_retry(self) -> None:
+        self.learn(
+            "I develop satellite mission-design software.",
+            [
+                output(
+                    "user",
+                    "person",
+                    "The user develops satellite mission-design software.",
+                )
+            ],
+        )
+        source = "I use TypeScript to build the front end."
+        self.store.save_turn(source, "Understood.")
+        cursor, recent, batch = self.store.pending_profile_batch()
+        existing = self.store.profile_memories()
+        old = existing[0].text
+        new = "The user builds front ends in TypeScript."
+        reply = [
+            Reply(json.dumps({"changes": [{"text": new}]}), None),
+            Reply(json.dumps({"profiles": [old, old, new]}), None),
+        ]
+        with patch.object(Ollama, "chat", side_effect=reply) as model:
+            review = consolidate_profile(self.ollama, existing, recent, batch)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(
+            model.call_args.kwargs["response_format"]["required"], ["profile"]
+        )
+        (change,) = review.changes
+        self.assertEqual(change.memory.text, f"{old} {new}")
+        self.assertTrue(
+            self.store.finish_profile_batch(cursor, batch[-1], existing, review.changes)
+        )
+        self.assertEqual(self.store.profile_memories()[0].text, f"{old} {new}")
 
     def test_copying_again_leaves_the_previous_profile_intact(self) -> None:
         original = "The user builds software for satellite mission design."

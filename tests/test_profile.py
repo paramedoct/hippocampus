@@ -339,9 +339,9 @@ class ProfileMemoryTest(unittest.TestCase):
 
             def respond(messages: list[Message], **_: object) -> Reply:
                 data = json.loads(messages[-1]["content"])
-                if "drafts" in data:
-                    self.assertEqual(data["drafts"], [summary])
-                    return Reply(json.dumps({"profiles": [summary]}), None)
+                if "draft" in data:
+                    self.assertEqual(data["draft"], summary)
+                    return Reply(json.dumps({"profile": summary}), None)
                 turns = data["new_turns"]
                 if len(turns) == 4:
                     return mixed
@@ -689,11 +689,11 @@ class ProfileMemoryTest(unittest.TestCase):
             if options.get("response_format"):
                 data = json.loads(messages[-1]["content"])
                 self.assertNotIn("memories", data)
-                if "drafts" in data:
-                    (draft,) = data["drafts"]
+                if "draft" in data:
+                    draft = data["draft"]
                     self.assertIn("archivist", draft)
                     self.assertIn("Giheung", draft)
-                    return Reply(json.dumps({"profiles": [draft]}), None)
+                    return Reply(json.dumps({"profile": draft}), None)
                 if data["new_turns"][0] == correction_text:
                     self.assertIn("Noname", data["existing_summaries"])
                     self.assertIn("archivist", data["existing_summaries"])

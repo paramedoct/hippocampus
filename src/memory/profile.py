@@ -140,6 +140,13 @@ def apply_profile_edit(
 _FIRST_PERSON = re.compile(
     r"^(?:I(?:\b|['’])|my\b|나는\s|내가\s|저는\s|제가\s)", re.IGNORECASE
 )
+_SINGLE_PROFILE_FORMAT: dict[str, object] = {
+    "type": "object",
+    "properties": {"profile": {"type": "string"}},
+    "required": ["profile"],
+    "additionalProperties": False,
+}
+
 _POLISH_FORMAT: dict[str, object] = {
     "type": "object",
     "properties": {"profiles": {"type": "array", "items": {"type": "string"}}},
@@ -156,32 +163,54 @@ def is_raw_profile(text: str, excerpts: set[tuple[str, ...]]) -> bool:
 
 
 def polish_profiles(ollama: Ollama, drafts: Sequence[str]) -> list[str | None]:
+    if not drafts:
+        return []
+    single = len(drafts) == 1
+    instructions = (
+        "Rewrite the profile in the same language, in your own words. Keep every "
+        "distinct detail, use third person, and merge repetitions."
+    )
+    if single:
+        instructions += " Return the complete profile as one string."
+    else:
+        instructions += " Return one complete profile per draft, in the same order."
     reply = ollama.chat(
         [
-            {
-                "role": "system",
-                "content": (
-                    "Tidy each entire profile as a coherent summary written in your own "
-                    "words, in the same language. Merge repetitions and keep every distinct "
-                    "detail, proper name, and value. Refer to the speaker in the third person. "
-                    "Do not quote their phrasing or add facts. Return one complete profile "
-                    "for each input draft in the same order."
-                ),
-            },
+            {"role": "system", "content": instructions},
             {
                 "role": "user",
-                "content": json.dumps({"drafts": drafts}, ensure_ascii=False),
+                "content": json.dumps(
+                    {"draft": drafts[0]} if single else {"drafts": drafts},
+                    ensure_ascii=False,
+                ),
             },
         ],
         temperature=0,
         max_tokens=1536,
-        response_format=_POLISH_FORMAT,
+        response_format=_SINGLE_PROFILE_FORMAT if single else _POLISH_FORMAT,
     )
     try:
         data = json.loads(reply.text)
     except ValueError:
         data = None
-    profiles = data.get("profiles") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return [None] * len(drafts)
+    profiles = data.get("profiles")
+    if single and isinstance(data.get("profile"), str):
+        profiles = [data["profile"]]
+    elif (
+        single
+        and isinstance(profiles, list)
+        and all(
+            isinstance(part, str) and not _TURN_LABEL.search(part) for part in profiles
+        )
+    ):
+        # Some models split one profile into fragments despite the response schema.
+        sentences: dict[tuple[str, ...], str] = {}
+        for fragment in profiles:
+            for sentence in note_parts(fragment):
+                sentences.setdefault(note_key(sentence), sentence)
+        profiles = [" ".join(sentences.values())]
     if not isinstance(profiles, list) or len(profiles) != len(drafts):
         return [None] * len(drafts)
     return [
