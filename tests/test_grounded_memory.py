@@ -118,9 +118,15 @@ class GroundedMemoryTest(unittest.TestCase):
         if polish:
             request = json.loads(model.call_args_list[1].args[0][-1]["content"])
             if len(polish[0]) == 1:
-                self.assertEqual(request, {"draft": polish[0][0]})
+                self.assertEqual(request["draft"], polish[0][0])
+                self.assertIn(
+                    request["subject"], [item.get("subject_name") for item in changes]
+                )
             else:
-                self.assertEqual(request, {"drafts": polish[0]})
+                self.assertEqual(request["drafts"], polish[0])
+                self.assertEqual(
+                    request["subjects"], [item.get("subject_name") for item in changes]
+                )
         request = json.loads(model.call_args_list[0].args[0][-1]["content"])
         for memory in previous:
             self.assertIn(memory.text, request["existing_summaries"])
@@ -226,10 +232,37 @@ class GroundedMemoryTest(unittest.TestCase):
             answer_nora.text, "I do not have matching saved information about Nora."
         )
 
+    def test_new_people_get_their_own_cards_and_unaddressed_changes_are_ignored(
+        self,
+    ) -> None:
+        expected = {
+            "user": "The user's main programming language is Python.",
+            "John": "John serves as an officer in the military.",
+            "CKC": "CKC works in mechanical engineering.",
+        }
+        self.learn(
+            "I mainly use Python. John is a military officer. My friend CKC is a mechanical engineer.",
+            [
+                {"text": "John is an officer and works in Python with CKC."},
+                *[output(name, "person", text) for name, text in expected.items()],
+            ],
+        )
+        names = {subject.id: subject.name for subject in self.store.memory_subjects()}
+        self.assertEqual(
+            {
+                names[memory.subject_id]: memory.text
+                for memory in self.store.profile_memories()
+            },
+            expected,
+        )
+
     def test_job_statement_creates_one_profile_without_a_category(self) -> None:
         self.learn(
             "나는 소프트웨어 엔지니어야",
-            [{"text": "사용자는 소프트웨어 엔지니어로 일한다."}, {"text": "id: 121"}],
+            [
+                output("user", "person", "사용자는 소프트웨어 엔지니어로 일한다."),
+                output("user", "person", "id: 121"),
+            ],
         )
         (memory,) = self.store.profile_memories()
         self.assertEqual(
@@ -392,7 +425,7 @@ class GroundedMemoryTest(unittest.TestCase):
         old = existing[0].text
         new = "The user builds front ends in TypeScript."
         reply = [
-            Reply(json.dumps({"changes": [{"text": new}]}), None),
+            Reply(json.dumps({"changes": [output("user", "person", new)]}), None),
             Reply(json.dumps({"profiles": [old, old, new]}), None),
         ]
         with patch.object(Ollama, "chat", side_effect=reply) as model:
@@ -432,7 +465,14 @@ class GroundedMemoryTest(unittest.TestCase):
         )
         self.learn(
             "Forget my TypeScript usage.",
-            [{"action": "remove", "text": "", "target": language}],
+            [
+                {
+                    "action": "remove",
+                    "subject_name": "user",
+                    "text": "",
+                    "target": language,
+                }
+            ],
         )
         self.assertEqual(self.store.profile_memories()[0].text, occupation)
 

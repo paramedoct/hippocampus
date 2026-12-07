@@ -20,9 +20,14 @@ Use previous notes to resolve context and avoid repeating saved information.
 Save the speaker's work, projects, preferences, and other lasting details in
 one profile per subject, including when no previous summary exists.
 
+Set subject_name on every change. Use "user" for facts about the speaker.
+Use the actual name for facts about another person or a named device, even
+when that name has no saved profile yet. One change describes one subject.
+For example, "I use Python. John is an officer. My friend CKC is a mechanical
+engineer." gives three changes: user uses Python, John is an officer, and
+CKC is a mechanical engineer. Keep each person's occupation in their own card.
 Write each new detail as standalone prose in the user's language, without
-turn numbers. Omit subject_name for the speaker. For another named person,
-use that person's name as subject_name, even if they are the speaker's friend.
+turn numbers.
 Add new information. For an explicit correction use replace. For a request to
 forget a topic, use remove for each relevant saved phrase or sentence.
 Only for a specific occurrence or plan, use episode and include its position
@@ -47,7 +52,7 @@ _FORMAT: dict[str, object] = {
                     "target": {"type": "string"},
                     "turn_index": {"type": "integer"},
                 },
-                "required": ["text"],
+                "required": ["text", "subject_name"],
                 "additionalProperties": False,
             },
         },
@@ -168,7 +173,11 @@ def is_raw_profile(text: str, excerpts: set[tuple[str, ...]]) -> bool:
 
 
 def polish_profiles(
-    ollama: Ollama, drafts: Sequence[str], *, korean: bool = False
+    ollama: Ollama,
+    drafts: Sequence[str],
+    subjects: Sequence[str],
+    *,
+    korean: bool = False,
 ) -> list[str | None]:
     if not drafts:
         return []
@@ -176,7 +185,8 @@ def polish_profiles(
     instructions = (
         "Rewrite the profile in the same language, in your own words. Keep every "
         "distinct detail, use third person, and merge repetitions. Do not change "
-        "who a detail describes, add facts, or reintroduce removed information."
+        "who a detail describes, add facts, or reintroduce removed information. "
+        "Each draft belongs to its named subject. Keep drafts separate."
     )
     if korean:
         instructions += " Write the entire profile in Korean and keep the spelling of product names."
@@ -190,7 +200,9 @@ def polish_profiles(
             {
                 "role": "user",
                 "content": json.dumps(
-                    {"draft": drafts[0]} if single else {"drafts": drafts},
+                    {"subject": subjects[0], "draft": drafts[0]}
+                    if single
+                    else {"subjects": subjects, "drafts": drafts},
                     ensure_ascii=False,
                 ),
             },
@@ -304,7 +316,7 @@ def consolidate_profile(
                     if type(turn_id) is int and turn_id in by_id:
                         events[turn_id] = by_id[turn_id]
                 continue
-            name, text = item.get("subject_name", USER_SUBJECT.name), item.get("text")
+            name, text = item.get("subject_name"), item.get("text")
             if (
                 action not in ("add", "set", "replace", "remove")
                 or not isinstance(name, str)
@@ -376,6 +388,13 @@ def consolidate_profile(
         polished = polish_profiles(
             ollama,
             [edits[key].memory.text for key in to_polish],
+            [
+                (
+                    edits[key].new_subject
+                    or subjects_by_id[edits[key].memory.subject_id]
+                ).name
+                for key in to_polish
+            ],
             korean=bool(batch)
             and all(re.search(r"[가-힣]", turn.text) for turn in batch),
         )
