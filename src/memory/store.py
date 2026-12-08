@@ -10,9 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from conversation.context import RECENT_TURNS
-from memory.migration import migrate_memories
+from memory.migration import consolidate_entity_records, migrate_memories
 from memory.temporal import (
+    DATE_PATTERN,
     DateFilter,
+    date_from_match,
     event_time_from_excerpt,
     memory_timezone,
     mentioned_weekdays,
@@ -71,6 +73,7 @@ class MemoryStore:
             ):
                 connection.execute(statement)
             migrate_memories(connection, RECENT_TURNS)
+            consolidate_entity_records(connection)
             self._prune_history(connection)
 
     @contextmanager
@@ -179,25 +182,18 @@ class MemoryStore:
         ]
 
     @staticmethod
-    def _link(
-        connection: sqlite3.Connection, note_id: int, names: Sequence[str]
-    ) -> None:
-        normalized = {
-            entity_key(name): " ".join(name.split())
-            for name in names
-            if entity_key(name)
-        }
-        for key, name in (normalized or {entity_key(USER_ENTITY): USER_ENTITY}).items():
-            connection.execute(
-                "INSERT OR IGNORE INTO entities VALUES (?, ?)",
-                (
-                    key,
-                    USER_ENTITY if key == entity_key(USER_ENTITY) else name,
-                ),
-            )
-            connection.execute(
-                "INSERT OR IGNORE INTO entity_notes VALUES (?, ?)", (key, note_id)
-            )
+    def _link(connection: sqlite3.Connection, note_id: int, name: str) -> None:
+        key = entity_key(name)
+        connection.execute(
+            "INSERT OR IGNORE INTO entities VALUES (?, ?)",
+            (
+                key,
+                USER_ENTITY
+                if key == entity_key(USER_ENTITY)
+                else " ".join(name.split()),
+            ),
+        )
+        connection.execute("INSERT INTO entity_notes VALUES (?, ?)", (key, note_id))
 
     def finish_turns(
         self,
@@ -237,6 +233,15 @@ class MemoryStore:
                 "DELETE FROM memory_notes WHERE id = ?", (edit.memory_id,)
             )
             return
+        (entity,) = edit.entities
+        prior = edit.memory_id if edit.action == "replace" else None
+        if prior is None:
+            link = connection.execute(
+                "SELECT note_id FROM entity_notes WHERE entity_key = ?",
+                (entity_key(entity),),
+            ).fetchone()
+            if link is not None:
+                raise ValueError("An existing entity must be updated in place")
         fields = (
             turn.spoken_at,
             edit.text,
@@ -244,45 +249,31 @@ class MemoryStore:
             edit.schedule.event_time,
             edit.schedule.event_timezone,
         )
-        if edit.action == "replace":
-            previous = snapshots[edit.memory_id]
+        if prior is not None:
+            previous = snapshots[prior]
+            if entity_key(entity) != entity_key(previous.entities[0]):
+                raise ValueError("An entity record cannot be reassigned")
             connection.execute(
                 """UPDATE memory_notes SET spoken_at = ?, text = ?, event_date = ?,
                     event_time = ?, event_timezone = ? WHERE id = ?""",
-                (*fields, edit.memory_id),
+                (*fields, prior),
             )
             if previous.text != edit.text:
                 connection.execute(
-                    "DELETE FROM note_vectors WHERE note_id = ?", (edit.memory_id,)
+                    "DELETE FROM note_vectors WHERE note_id = ?", (prior,)
                 )
             connection.execute(
                 "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
-                (edit.memory_id, previous.spoken_at),
-            )
-            connection.execute(
-                "DELETE FROM entity_notes WHERE note_id = ?", (edit.memory_id,)
-            )
-            self._link(connection, edit.memory_id, edit.entities)
-            return
-        duplicate = connection.execute(
-            """SELECT id FROM memory_notes WHERE text = ? COLLATE NOCASE
-            AND event_date IS ? AND event_time IS ? AND event_timezone IS ?""",
-            fields[1:],
-        ).fetchone()
-        if duplicate:
-            self._link(connection, duplicate[0], edit.entities)
-            connection.execute(
-                "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
-                (duplicate[0], turn.spoken_at),
+                (prior, previous.spoken_at),
             )
             return
-        result = connection.execute(
+        inserted = connection.execute(
             """INSERT INTO memory_notes (speaker, spoken_at, text, event_date, event_time, event_timezone)
             VALUES ('user', ?, ?, ?, ?, ?)""",
             fields,
         )
-        assert result.lastrowid is not None
-        self._link(connection, result.lastrowid, edit.entities)
+        assert inserted.lastrowid is not None
+        self._link(connection, inserted.lastrowid, entity)
 
     def memory_inventory(self) -> dict[str, int]:
         with self._connection() as connection:
@@ -324,30 +315,46 @@ class MemoryStore:
     ) -> Memory:
         if not text.strip() or len(text.encode()) > MAX_MEMORY_BYTES:
             raise ValueError("Invalid memory text")
-        embedding = self._encode_document(ollama, text)
-        timing = event_time_from_excerpt(text, spoken_at, self.zone)
+        names = {entity_key(name): name for name in entities if entity_key(name)} or {
+            "user": USER_ENTITY
+        }
         with self._connection(write=True) as connection:
-            result = connection.execute(
-                """INSERT INTO memory_notes (speaker, spoken_at, text, event_date, event_time, event_timezone)
-                VALUES (?, ?, ?, ?, ?, ?)""",
-                (
-                    speaker,
-                    spoken_at,
-                    text,
-                    timing.event_date,
-                    timing.event_time,
-                    timing.event_timezone,
-                ),
-            )
-            assert result.lastrowid is not None
-            self._link(connection, result.lastrowid, entities or (USER_ENTITY,))
-            connection.execute(
-                "INSERT INTO note_vectors VALUES (?, ?, ?)",
-                (result.lastrowid, ollama.embedding_model, json.dumps(embedding)),
-            )
-            return next(
-                note for note in self._notes(connection) if note.id == result.lastrowid
-            )
+            output = []
+            turn = SourceTurn(0, text, spoken_at)
+            for entity in names.values():
+                notes = self._notes(connection, entity)
+                previous = notes[0] if notes else None
+                combined = "\n".join(
+                    dict.fromkeys(
+                        [*(previous.text.splitlines() if previous else []), text]
+                    )
+                )
+                timing = event_time_from_excerpt(combined, spoken_at, self.zone)
+                edit = MemoryEdit(
+                    "replace" if previous else "add",
+                    0,
+                    previous.id if previous else 0,
+                    combined,
+                    (entity,),
+                    timing,
+                )
+                self._apply_edit(
+                    connection, turn, edit, {previous.id: previous} if previous else {}
+                )
+                note = self._notes(connection, entity)[0]
+                if not previous and speaker != "user":
+                    connection.execute(
+                        "UPDATE memory_notes SET speaker = ? WHERE id = ?",
+                        (speaker, note.id),
+                    )
+                    note = self._notes(connection, entity)[0]
+                embedding = self._encode_document(ollama, note.text)
+                connection.execute(
+                    "INSERT OR REPLACE INTO note_vectors VALUES (?, ?, ?)",
+                    (note.id, ollama.embedding_model, json.dumps(embedding)),
+                )
+                output.append(note)
+            return output[0]
 
     def search(
         self,
@@ -362,7 +369,15 @@ class MemoryStore:
         if date_filter is not None:
             key = date_filter.day.isoformat()
             if date_filter.basis == "event":
-                notes = [note for note in notes if note.event_date == key]
+                notes = [
+                    note
+                    for note in notes
+                    if note.event_date == key
+                    or any(
+                        date_from_match(match, None) == date_filter.day
+                        for match in DATE_PATTERN.finditer(note.text)
+                    )
+                ]
             else:
                 with self._connection() as connection:
                     start, end = date_filter.utc_bounds()

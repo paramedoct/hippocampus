@@ -367,36 +367,23 @@ function renderTurn(events) {
 
 function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
-  const groups = new Map();
-  for (const record of memory.records) {
-    for (const entity of record.entities) {
-      if (![entity, record.text, record.id, record.spoken_at, record.event_date, record.event_time]
-        .join(" ").toLowerCase().includes(search)) continue;
-      if (!groups.has(entity)) groups.set(entity, []);
-      groups.get(entity).push(record);
-    }
-  }
-  const nodes = [];
-  for (const [entity, records] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-    const section = make("section", "memory-subject");
-    section.append(make("h3", "memory-subject-title", entity));
-    const members = make("div", "memory-records");
-    for (const record of records) {
-      const card = make("article", "memory-record");
-      const heading = make("div", "memory-head");
-      const label = `${entity} #${record.id}`;
-      const remove = make("button", "pill follow memory-delete", "Delete");
-      remove.type = "button";
-      remove.disabled = deletingMemories.has(record.id);
-      remove.setAttribute("aria-label", `Delete memory ${label}`);
-      remove.addEventListener("click", () => deleteMemory(record.id, label, remove));
-      heading.append(make("p", "memory-summary", record.text), remove);
-      card.append(heading);
-      members.append(card);
-    }
-    section.append(members);
-    nodes.push(section);
-  }
+  const records = memory.records
+    .filter((record) => [record.entities[0], record.text, record.id, record.spoken_at, record.event_date, record.event_time]
+      .join(" ").toLowerCase().includes(search))
+    .sort((a, b) => a.entities[0].localeCompare(b.entities[0]));
+  const nodes = records.map((record) => {
+    const entity = record.entities[0];
+    const card = make("article", "memory-record");
+    const heading = make("div", "memory-head");
+    const remove = make("button", "pill follow memory-delete", "Delete");
+    remove.type = "button";
+    remove.disabled = deletingMemories.has(record.id);
+    remove.setAttribute("aria-label", `Delete memory for ${entity}`);
+    remove.addEventListener("click", () => deleteMemory(record.id, entity, remove));
+    heading.append(make("h3", "memory-subject-title", entity), remove);
+    card.append(heading, make("p", "memory-summary", record.text));
+    return card;
+  });
   if (!nodes.length) {
     nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
   }

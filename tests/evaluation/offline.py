@@ -106,8 +106,14 @@ def evaluate_case(
 ) -> None:
     store = MemoryStore(directory / "memory.sqlite3")
     memories = [
-        store.remember(ollama, note["speaker"], note["spoken_at"], note["text"])
-        for note in case["memories"]
+        store.remember(
+            ollama,
+            note["speaker"],
+            note["spoken_at"],
+            note["text"],
+            entities=(f"Candidate {index + 1}",),
+        )
+        for index, note in enumerate(case["memories"])
     ]
     expected = case["expected_memory"]
     gold = memories[expected] if expected is not None else None

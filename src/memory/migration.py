@@ -232,3 +232,82 @@ def _queue_pending(
                 "INSERT INTO sqlite_sequence VALUES ('memory_queue', ?)", (last_id,)
             )
     connection.execute("DELETE FROM conversation_turns WHERE id <= ?", (boundary,))
+
+
+def consolidate_entity_records(connection: sqlite3.Connection) -> None:
+    """Rebuild the old many-to-many links once, preserving each entity's text."""
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'one_record_per_entity'"
+    ).fetchone():
+        return
+
+    rows = connection.execute(
+        """SELECT link.entity_key, note.id, note.speaker, note.spoken_at, note.text,
+                  note.event_date, note.event_time, note.event_timezone
+        FROM entity_notes AS link JOIN memory_notes AS note ON note.id = link.note_id
+        ORDER BY link.entity_key, note.id"""
+    ).fetchall()
+    by_entity: dict[str, list[int]] = {}
+    text_by_id: dict[int, str] = {}
+    for key, note_id, _, _, text, *_ in rows:
+        by_entity.setdefault(key, []).append(note_id)
+        text_by_id[note_id] = text
+    details = {row[1]: row[2:] for row in rows}
+    mentions: dict[int, list[str]] = {}
+    for note_id, spoken_at in connection.execute(
+        "SELECT note_id, spoken_at FROM note_mentions"
+    ):
+        mentions.setdefault(note_id, []).append(spoken_at)
+
+    connection.execute("DELETE FROM entity_notes")
+    used: set[int] = set()
+    for key, ids in by_entity.items():
+        primary = next((note_id for note_id in ids if note_id not in used), None)
+        latest = max(ids, key=lambda note_id: (details[note_id][1], note_id))
+        speaker, spoken_at, _, day, time, zone = details[latest]
+        parts = []
+        for note_id in ids:
+            text = text_by_id[note_id]
+            event_day, event_time = details[note_id][3:5]
+            if len(ids) > 1 and event_day and event_day not in text:
+                text += f" ({event_day}{' ' + event_time if event_time else ''})"
+            parts.append(text)
+        combined = "\n".join(dict.fromkeys(parts))
+        if primary is None:
+            inserted = connection.execute(
+                """INSERT INTO memory_notes (speaker, spoken_at, text, event_date, event_time, event_timezone)
+                VALUES (?, ?, ?, ?, ?, ?)""",
+                (speaker, spoken_at, combined, day, time, zone),
+            )
+            assert inserted.lastrowid is not None
+            primary = inserted.lastrowid
+        else:
+            connection.execute(
+                """UPDATE memory_notes SET speaker = ?, spoken_at = ?, text = ?,
+                    event_date = ?, event_time = ?, event_timezone = ? WHERE id = ?""",
+                (speaker, spoken_at, combined, day, time, zone, primary),
+            )
+            if combined != text_by_id[primary]:
+                connection.execute(
+                    "DELETE FROM note_vectors WHERE note_id = ?", (primary,)
+                )
+        used.add(primary)
+        connection.execute("INSERT INTO entity_notes VALUES (?, ?)", (key, primary))
+        connection.executemany(
+            "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
+            (
+                (primary, stamp)
+                for note_id in ids
+                for stamp in [details[note_id][1], *mentions.get(note_id, ())]
+            ),
+        )
+
+    connection.execute(
+        "DELETE FROM memory_notes WHERE id NOT IN (SELECT note_id FROM entity_notes)"
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX one_record_per_entity ON entity_notes(entity_key)"
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX one_entity_per_record ON entity_notes(note_id)"
+    )

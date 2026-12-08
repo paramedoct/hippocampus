@@ -177,6 +177,7 @@ class WebSessionTest(unittest.TestCase):
                 "name": "search_memories",
                 "arguments": {
                     "query": "pottery class",
+                    "entity": "User",
                     "evidence": question,
                 },
             }
@@ -199,13 +200,14 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(options["num_predict"], -1)
                 source = json.loads(messages[-1]["content"])
                 proposal = {
-                    "edits": [
+                    "updates": [
                         {
-                            "action": "add",
-                            "memory_id": 0,
-                            "entities": ["User", "Cedar Studio"],
-                            "text": summary,
+                            "entity": entity,
+                            "changes": [
+                                {"action": "add", "target": "", "text": summary}
+                            ],
                         }
+                        for entity in ("User", "Cedar Studio")
                     ]
                     if source["new_turn"]["text"] == fact
                     else [],
@@ -235,11 +237,16 @@ class WebSessionTest(unittest.TestCase):
                 self.assertTrue(first.submit(fact))
                 self.assertEqual(
                     self.wait_for_event(first, "memory.extraction_finished")["changes"],
-                    1,
+                    2,
                 )
-                (note,) = first.store.memory_records()
-                self.assertEqual(note["entities"], ("Cedar Studio", "User"))
-                self.assertEqual(note["text"], summary)
+                self.assertEqual(
+                    first.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
+                )
+                self.assertTrue(
+                    all(
+                        note["text"] == summary for note in first.store.memory_records()
+                    )
+                )
             finally:
                 first.close()
 

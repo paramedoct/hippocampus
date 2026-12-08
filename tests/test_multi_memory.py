@@ -31,7 +31,7 @@ class EntityMemoryTest(unittest.TestCase):
         assert turn is not None
         existing = self.store.notes()
         with patch.object(
-            Ollama, "chat", return_value=Reply(json.dumps({"edits": proposals}), None)
+            Ollama, "chat", return_value=Reply(json.dumps({"updates": proposals}), None)
         ):
             edits = extract_memories(
                 self.ollama, turn, earlier, existing, self.store.zone
@@ -40,13 +40,18 @@ class EntityMemoryTest(unittest.TestCase):
         return self.store.notes()
 
     @staticmethod
-    def proposal(text: str, *entities: str) -> dict[str, object]:
-        return {"action": "add", "memory_id": 0, "text": text, "entities": entities}
+    def update(entity: str, *texts: str) -> dict[str, object]:
+        return {
+            "entity": entity,
+            "changes": [
+                {"action": "add", "target": "", "text": text} for text in texts
+            ],
+        }
 
-    def test_saves_and_recalls_ten_independent_details_from_one_turn(self) -> None:
+    def test_ten_details_update_only_one_record_per_entity(self) -> None:
         residence = "The user lives in Suwon."
         visit = "John plans to visit the user's home."
-        detail_names = [
+        hobbies = [
             "weaving",
             "cycling",
             "chess",
@@ -56,59 +61,58 @@ class EntityMemoryTest(unittest.TestCase):
             "reading",
             "cooking",
         ]
-        details = [residence, visit, *[f"John enjoys {name}." for name in detail_names]]
+        details = [f"John enjoys {name}." for name in hobbies]
+        (prior,) = self.extract_and_save(
+            "John enjoys chess.", [self.update("John", details[2], "John")]
+        )
         rows = self.extract_and_save(
-            "I live in Suwon. John will visit me. He enjoys " + ", ".join(detail_names),
-            [self.proposal(residence, "User"), self.proposal(visit, "John", "User")]
-            + [self.proposal(text, "john") for text in details[2:]],
+            "I live in Suwon. John will visit me. He enjoys " + ", ".join(hobbies),
+            [
+                self.update("User", residence, visit),
+                self.update("John", visit, *details[:4]),
+                self.update("john", *details[4:]),
+            ],
         )
-        self.assertEqual(len(rows), 10)
-        self.assertEqual(self.store.memory_inventory(), {"John": 9, "User": 2})
-        self.assertEqual(len(self.store.notes("jOhN")), 9)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(self.store.memory_inventory(), {"John": 1, "User": 1})
+        (john,) = self.store.notes("jOhN")
+        self.assertEqual(john.id, prior.id)
+        self.assertEqual(set(john.text.splitlines()), {visit, *details})
+        self.assertEqual(john.text.count(details[2]), 1)
         self.assertEqual(self.store.pending_turn(), ([], None))
-        self.assertTrue(
-            all("kind" not in record for record in self.store.memory_records())
-        )
 
-        vectors = {
-            text: tuple(float(i == j) for j in range(len(details)))
-            for i, text in enumerate(details)
-        }
         route = Reply(
             "",
             None,
-            ToolCall("search_memories", {"query": residence, "entity": "User"}),
-            additional_tool_calls=(
-                ToolCall(
-                    "search_memories",
-                    {
-                        "lookups": [
-                            {"query": text, "entity": "John"} for text in details[1:]
-                        ]
-                    },
-                ),
+            ToolCall(
+                "search_memories",
+                {
+                    "lookups": [
+                        {"query": residence, "entity": "User"},
+                        {"query": visit, "entity": "John"},
+                    ]
+                },
             ),
         )
         with (
-            patch.object(Ollama, "embed", side_effect=vectors.__getitem__),
+            patch.object(Ollama, "embed", return_value=(1.0,)),
             patch.object(
                 Ollama, "chat", side_effect=[route, Reply("Answer", None)]
             ) as chat,
         ):
-            reply, recalled = respond_with_memory(
+            _, recalled = respond_with_memory(
                 self.ollama,
                 self.store,
                 [],
-                "Where do I live and what do I know about John?",
+                "Where do I live and who is visiting?",
                 0.5,
                 0.05,
             )
         self.assertTrue(recalled)
-        self.assertEqual(reply.text, "Answer")
         evidence = json.loads(chat.call_args.kwargs["tool_result"][1])["lookups"]
-        self.assertEqual(
-            [result["past_excerpt"]["text"] for result in evidence], details
-        )
+        self.assertIn(residence, evidence[0]["past_excerpt"]["text"])
+        self.assertEqual(evidence[1]["past_excerpt"]["id"], prior.id)
+        self.assertIn(visit, evidence[1]["past_excerpt"]["text"])
 
     def test_queue_survives_restart_and_is_consumed_even_when_nothing_learned(
         self,
@@ -137,59 +141,57 @@ class EntityMemoryTest(unittest.TestCase):
             ["Hello.", "Hi."],
         )
 
-    def test_updates_and_forgets_an_exact_note_without_erasing_other_entity_details(
-        self,
-    ) -> None:
+    def test_correction_and_forget_preserve_unaffected_entity_details(self) -> None:
         first = "Raspberry Pi runs a VPN server."
         other = "Raspberry Pi sits beside the router."
-        rows = self.extract_and_save(
+        (original,) = self.extract_and_save(
             "My Raspberry Pi runs the VPN server and is beside the router.",
-            [
-                self.proposal(first, "Raspberry Pi", "VPN Server"),
-                self.proposal(other, "Raspberry Pi"),
-            ],
+            [self.update("Raspberry Pi", first, other)],
         )
-        target = next(note for note in rows if note.text == first)
-        revised = "The VPN Server runs on a mini PC."
-        rows = self.extract_and_save(
-            "I moved the VPN Server to a mini PC.",
+        revised = "Raspberry Pi runs the backup server."
+        (current,) = self.extract_and_save(
+            "Raspberry Pi now runs the backup server.",
             [
                 {
-                    "action": "replace",
-                    "memory_id": target.id,
-                    "text": revised,
-                    "entities": ["VPN Server", "Mini PC"],
+                    "entity": "Raspberry Pi",
+                    "changes": [
+                        {"action": "replace", "target": first, "text": revised}
+                    ],
                 }
             ],
         )
-        self.assertEqual(self.store.notes("vpn server")[0].id, target.id)
-        self.assertEqual(
-            [note.text for note in self.store.notes("Raspberry Pi")], [other]
+        self.assertEqual(current.id, original.id)
+        self.assertEqual(current.text, f"{revised}\n{other}")
+        (current,) = self.extract_and_save(
+            "Forget what server Raspberry Pi runs.",
+            [
+                {
+                    "entity": "Raspberry Pi",
+                    "changes": [{"action": "remove", "target": revised, "text": ""}],
+                }
+            ],
         )
-        self.assertEqual(len(rows), 2)
-        rows = self.extract_and_save(
-            "Forget where the VPN server runs.",
-            [{"action": "remove", "memory_id": target.id, "text": "", "entities": []}],
-        )
-        self.assertEqual([note.text for note in rows], [other])
+        self.assertEqual(current.id, original.id)
+        self.assertEqual(current.text, other)
 
     def test_mixed_residence_and_visit_rejects_an_unsupported_entity(self) -> None:
         self.extract_and_save("I was just talking to my friend John.", [])
         notes = self.extract_and_save(
             "Yes. So he'll visit to my house, in suwon.",
             [
-                self.proposal("The user lives in Bristol.", "User", "Bristol"),
-                self.proposal("He will visit my house in Suwon.", "he", "Suwon"),
+                self.update("Bristol", "The user lives in Bristol."),
+                self.update("he", "He will visit my house in Suwon."),
             ],
         )
+        self.assertEqual(len(notes), 2)
         self.assertEqual(
-            {note.text for note in notes},
+            set(self.store.notes("User")[0].text.splitlines()),
             {
                 "The user lives in Suwon.",
                 "John plans to visit the user's house in Suwon.",
             },
         )
-        self.assertEqual(self.store.memory_inventory(), {"John": 1, "User": 2})
+        self.assertEqual(self.store.memory_inventory(), {"John": 1, "User": 1})
 
     def test_entity_overview_only_includes_notes_linked_to_that_entity(self) -> None:
         facts = {
@@ -202,7 +204,7 @@ class EntityMemoryTest(unittest.TestCase):
         }
         self.extract_and_save(
             " ".join(facts.values()),
-            [self.proposal(text, entity) for entity, text in facts.items()],
+            [self.update(entity, text) for entity, text in facts.items()],
         )
         for entity, text in facts.items():
             with (
@@ -247,7 +249,7 @@ class EntityMemoryTest(unittest.TestCase):
                 Ollama,
                 "chat",
                 return_value=Reply(
-                    '{"edits":[{"action":"remove","memory_id":99}]}', None
+                    '{"updates":[{"entity":"User","changes":null}]}', None
                 ),
             ),
             self.assertRaises(OllamaError),
@@ -260,6 +262,40 @@ class EntityMemoryTest(unittest.TestCase):
         self.assertTrue(self.store.finish_turns([turn], [], [proposal]))
         self.assertFalse(self.store.finish_turns([turn], [], [proposal]))
         self.assertEqual(len(self.store.notes()), 1)
+
+    def test_migrates_accumulated_notes_to_one_record_per_entity(self) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executescript("""
+                DROP INDEX one_record_per_entity;
+                DROP INDEX one_entity_per_record;
+                INSERT INTO entities VALUES ('john', 'John'), ('user', 'User');
+                INSERT INTO memory_notes (id, speaker, spoken_at, text) VALUES
+                    (1, 'user', '2026-12-01', 'John enjoys chess.'),
+                    (2, 'user', '2026-12-02', 'John plans to visit the user.'),
+                    (3, 'user', '2026-12-03', 'The user lives in Suwon.');
+                INSERT INTO entity_notes VALUES ('john', 1), ('john', 2), ('user', 2), ('user', 3);
+            """)
+        reopened = MemoryStore(self.path)
+        (john,) = reopened.notes("John")
+        (user,) = reopened.notes("User")
+        self.assertEqual(john.id, 1)
+        self.assertEqual(
+            set(john.text.splitlines()),
+            {"John enjoys chess.", "John plans to visit the user."},
+        )
+        self.assertEqual(
+            set(user.text.splitlines()),
+            {"John plans to visit the user.", "The user lives in Suwon."},
+        )
+        self.assertEqual(reopened.notes(), MemoryStore(self.path).notes())
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "INSERT INTO memory_notes (id, speaker, spoken_at, text) VALUES (99, 'user', '2026-12-04', 'Extra')"
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO entity_notes VALUES ('john', 99)")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO entity_notes VALUES ('extra', ?)", (john.id,))
 
     def test_migrates_prior_types_and_queues_only_unprocessed_turns(self) -> None:
         legacy = self.path.with_name("legacy.sqlite3")
@@ -299,9 +335,9 @@ class EntityMemoryTest(unittest.TestCase):
                 [(i, f"Turn {i}", stamp) for i in range(1, 5)],
             )
         store = MemoryStore(legacy)
-        self.assertEqual(store.memory_inventory(), {"John": 2, "User": 2})
+        self.assertEqual(store.memory_inventory(), {"John": 1, "User": 1})
         self.assertEqual(store.notes("John")[0].event_date, "2026-12-10")
-        self.assertEqual({note.id for note in store.notes()}, {1, 2, 3})
+        self.assertEqual({note.id for note in store.notes()}, {1, 2})
         with closing(sqlite3.connect(legacy)) as db:
             self.assertEqual(
                 db.execute("SELECT id FROM memory_queue ORDER BY id").fetchall(),
@@ -312,4 +348,4 @@ class EntityMemoryTest(unittest.TestCase):
                     "SELECT 1 FROM sqlite_master WHERE name = 'memories'"
                 ).fetchone()
             )
-        self.assertEqual(len(MemoryStore(legacy).notes()), 3)
+        self.assertEqual(len(MemoryStore(legacy).notes()), 2)
