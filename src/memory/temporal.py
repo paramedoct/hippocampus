@@ -113,34 +113,6 @@ class EventTime:
     event_timezone: str | None = None
 
 
-def combine_event_times(first: EventTime, second: EventTime) -> EventTime | None:
-    values = (
-        (first.event_date, second.event_date),
-        (first.event_time, second.event_time),
-        (first.event_timezone, second.event_timezone),
-    )
-    if any(left and right and left != right for left, right in values):
-        return None
-    return EventTime(*(left or right for left, right in values))
-
-
-def later_mention(first: str, second: str) -> str | None:
-    try:
-        left, right = (
-            datetime.fromisoformat(value.replace("Z", "+00:00"))
-            for value in (first, second)
-        )
-    except ValueError:
-        return None
-    if left.tzinfo is None:
-        left = left.replace(tzinfo=timezone.utc)
-    if right.tzinfo is None:
-        right = right.replace(tzinfo=timezone.utc)
-    if left == right:
-        return None
-    return second if right > left else first
-
-
 def event_time_from_excerpt(
     excerpt: str, spoken_at: str, zone: ZoneInfo, previous: EventTime = EventTime()
 ) -> EventTime:

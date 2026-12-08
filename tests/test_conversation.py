@@ -237,8 +237,12 @@ class ConversationTest(unittest.TestCase):
                     old, "user", "2026-01-01", "I have an interview."
                 )
             with patch.object(Ollama, "embed", return_value=(1.0, 0.0, 0.0)) as embed:
-                self.assertEqual(store.search(new, "interview"), [Match(memory, 1.0)])
-                self.assertEqual(store.search(new, "interview"), [Match(memory, 1.0)])
+                self.assertEqual(
+                    store.search(new, "interview"), [Match(memory, 1.0, "User")]
+                )
+                self.assertEqual(
+                    store.search(new, "interview"), [Match(memory, 1.0, "User")]
+                )
                 self.assertEqual(
                     [call.args[0] for call in embed.call_args_list],
                     [

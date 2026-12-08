@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 
 from memory import MemoryStore, SourceTurn
 from memory.recall.service import respond_with_memory
-from memory.temporal import DateFilter
+from memory.temporal import DateFilter, EventTime, event_time_from_excerpt
+from memory.types import MemoryEdit
 from ollama_client import Ollama, Reply, ToolCall
 
 
@@ -36,33 +37,59 @@ class TemporalMemoryTest(unittest.TestCase):
             )
             with closing(sqlite3.connect(database)) as db, db:
                 db.executemany(
-                    "INSERT INTO conversation_turns (id, user_text, assistant_text, spoken_at) "
-                    "VALUES (?, ?, '', ?)",
+                    "INSERT INTO memory_queue (id, text, spoken_at, context) VALUES (?, ?, ?, '[]')",
                     [
                         (turn.id, turn.text, turn.spoken_at)
                         for turn in (original, correction)
                     ],
                 )
-            self.assertTrue(
-                store.finish_episode_batch(ollama, 0, 1, original, original.text, None)
+            first_schedule = event_time_from_excerpt(
+                original.text, original.spoken_at, zone
             )
-            before = store.recent_episodes()[0]
+            self.assertTrue(
+                store.finish_turns(
+                    [original],
+                    [],
+                    [
+                        MemoryEdit(
+                            "add",
+                            original.id,
+                            text=original.text,
+                            entities=("User",),
+                            schedule=first_schedule,
+                        )
+                    ],
+                )
+            )
+            before = store.notes()[0]
             self.assertEqual(
                 (before.event_date, before.event_time), ("2026-12-06", "19:20")
             )
+            summary = "수업은 오후 8시에 시작한다."
+            revised_schedule = event_time_from_excerpt(
+                summary,
+                correction.spoken_at,
+                zone,
+                EventTime(before.event_date, before.event_time, before.event_timezone),
+            )
             self.assertTrue(
-                store.finish_episode_batch(
-                    ollama,
-                    1,
-                    2,
-                    correction,
-                    correction.text,
-                    before,
-                    summary="수업은 오후 8시에 시작한다.",
+                store.finish_turns(
+                    [correction],
+                    [before],
+                    [
+                        MemoryEdit(
+                            "replace",
+                            correction.id,
+                            before.id,
+                            summary,
+                            ("User",),
+                            revised_schedule,
+                        )
+                    ],
                 )
             )
             store = MemoryStore(database)
-            current = store.recent_episodes()[0]
+            current = store.notes()[0]
             self.assertEqual(
                 (current.event_date, current.event_time), ("2026-12-06", "20:00")
             )

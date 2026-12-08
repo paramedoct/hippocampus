@@ -178,7 +178,6 @@ class WebSessionTest(unittest.TestCase):
                 "arguments": {
                     "query": "pottery class",
                     "evidence": question,
-                    "when": "today",
                 },
             }
         }
@@ -199,22 +198,18 @@ class WebSessionTest(unittest.TestCase):
                 assert isinstance(options, dict)
                 self.assertEqual(options["num_predict"], -1)
                 source = json.loads(messages[-1]["content"])
-                proposal: dict[str, object]
-                if "new_turns" in source:
-                    proposal = {
-                        "changes": [
-                            {"action": "episode", "turn_index": index, "text": turn}
-                            for index, turn in enumerate(source["new_turns"], start=1)
-                            if turn == fact
-                        ],
-                    }
-                else:
-                    proposal = {
-                        "action": "add",
-                        "turn_id": 1,
-                        "excerpt": fact,
-                        "summary": summary,
-                    }
+                proposal = {
+                    "edits": [
+                        {
+                            "action": "add",
+                            "memory_id": 0,
+                            "entities": ["User", "Cedar Studio"],
+                            "text": summary,
+                        }
+                    ]
+                    if source["new_turn"]["text"] == fact
+                    else [],
+                }
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
             if messages[-1]["role"] == "tool":
@@ -239,15 +234,12 @@ class WebSessionTest(unittest.TestCase):
                 first.save_settings((0.50, 0.06))
                 self.assertTrue(first.submit(fact))
                 self.assertEqual(
-                    self.wait_for_event(first, "episode.finished")["action"], "saved"
+                    self.wait_for_event(first, "memory.extraction_finished")["changes"],
+                    1,
                 )
-                episode = next(
-                    record
-                    for record in first.store.memory_records()
-                    if record["kind"] == "episode"
-                )
-                self.assertIsNone(episode["subject_id"])
-                self.assertEqual(episode["text"], summary)
+                (note,) = first.store.memory_records()
+                self.assertEqual(note["entities"], ("Cedar Studio", "User"))
+                self.assertEqual(note["text"], summary)
             finally:
                 first.close()
 

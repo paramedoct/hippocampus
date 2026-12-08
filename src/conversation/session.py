@@ -8,11 +8,10 @@ from time import perf_counter
 
 from conversation.context import RECENT_TURNS, recent_history, trim_session_history
 from memory import MemoryStore
-from memory.episodes.classifier import EpisodeClassifier
-from memory.episodes.worker import MemoryWorker
 from memory.recall.routing import RecallRouter
 from memory.recall.selection import RecallSelector
 from memory.recall.service import respond_with_memory
+from memory.worker import MemoryWorker
 from ollama_client import Ollama
 
 
@@ -41,7 +40,6 @@ def run_conversation(
     *,
     recall_router: RecallRouter | None = None,
     recall_selector: RecallSelector | None = None,
-    episode_classifier: EpisodeClassifier | None = None,
 ) -> None:
     ollama.debug(
         "session.start",
@@ -63,7 +61,6 @@ def run_conversation(
             think=memory_think,
             timeout=max(ollama.timeout, 600.0) if memory_think else ollama.timeout,
         ),
-        classifier=episode_classifier,
     )
     try:
         history = recent_history(store.load_recent_messages(RECENT_TURNS))

@@ -32,34 +32,45 @@ def allows_recall(current: str) -> bool:
 
 
 def memory_tools() -> list[dict[str, object]]:
+    lookup_properties = {
+        "query": {
+            "type": "string",
+            "description": "Specific person, event, or topic to look up.",
+        },
+        "entity": {
+            "type": "string",
+            "description": "Exact entity name when known, or User for the speaker.",
+        },
+        "when": {
+            "type": "string",
+            "description": "Optional date mentioned in the question. Use YYYY-MM-DD or the user's expression for today, tomorrow, or yesterday.",
+        },
+        "date_basis": {
+            "type": "string",
+            "enum": ["event", "spoken"],
+            "description": "Defaults to event. Set spoken if the user is asking when they mentioned something.",
+        },
+    }
     return [
         {
             "type": "function",
             "function": {
                 "name": "search_memories",
-                "description": "Search the user's saved memories for a personal fact, preference, plan, or event missing from the current conversation.",
+                "description": "Search saved memories for each independently requested fact, preference, plan, or event.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Specific person, event, or topic to look up.",
-                        },
-                        "subject": {
-                            "type": "string",
-                            "description": "Exact name from the user question, even if it has no saved summary, or 'user' for the speaker, when asked for that subject's saved profile or a lasting detail about them. Omit for a specific event or a dated lookup.",
-                        },
-                        "when": {
-                            "type": "string",
-                            "description": "Optional date mentioned in the question. Use YYYY-MM-DD or the user's expression for today, tomorrow, or yesterday.",
-                        },
-                        "date_basis": {
-                            "type": "string",
-                            "enum": ["event", "spoken"],
-                            "description": "Defaults to event. Set spoken if the user is asking when they mentioned something.",
+                        "lookups": {
+                            "type": "array",
+                            "description": "For multiple requested details, supply one lookup per detail.",
+                            "items": {
+                                "type": "object",
+                                "properties": lookup_properties,
+                                "required": ["query"],
+                            },
                         },
                     },
-                    "required": ["query"],
+                    "required": ["lookups"],
                 },
             },
         }
@@ -71,6 +82,7 @@ class RecallLookup:
     query: str
     when: str | None = None
     date_basis: Literal["event", "spoken"] | None = None
+    entity: str | None = None
 
     def tool_call(self) -> ToolCall:
         return ToolCall(
@@ -82,7 +94,7 @@ class RecallLookup:
 class RecallRouter(Protocol):
     def __call__(
         self, history: Sequence[Message], current: str, /
-    ) -> RecallLookup | None: ...
+    ) -> RecallLookup | Sequence[RecallLookup] | None: ...
 
 
 def recall_messages(
@@ -95,8 +107,11 @@ def recall_messages(
         "conversation, newly shared information, and general questions. Use the "
         "current conversation first. In casual conversation, avoid bringing up "
         "memory or asking the user to supply earlier conversation details. "
-        "For saved profile information about a subject, set subject to its exact name "
-        "or 'user' for the speaker. For an event, use a specific search query."
+        "Make one tool call with a lookups array containing one specific query "
+        "per missing detail. Include an entity name when identified. Use User "
+        "for the speaker. For example, to recall where I live and who is visiting, "
+        'use {"lookups":[{"query":"where the user lives","entity":"User"},'
+        '{"query":"planned visit to the user at home","entity":"User"}]}.'
     )
     temporal_guidance = (
         f"Today is {today.isoformat()} ({zone.key}). For a dated recall, "

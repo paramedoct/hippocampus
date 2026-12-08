@@ -33,6 +33,7 @@ class Reply:
     prompt_tokens: int | None
     tool_call: ToolCall | None = None
     done_reason: str | None = None
+    additional_tool_calls: tuple[ToolCall, ...] = ()
 
 
 class OllamaError(RuntimeError):
@@ -286,13 +287,14 @@ class Ollama:
             raise OllamaError("Ollama did not return an assistant message")
         tokens = data.get("prompt_eval_count")
         calls = message.get("tool_calls")
-        requested_call: ToolCall | None = None
-        if tools and isinstance(calls, list) and calls and isinstance(calls[0], dict):
-            function = calls[0].get("function")
-            if isinstance(function, dict):
-                name, arguments = function.get("name"), function.get("arguments")
-                if isinstance(name, str) and isinstance(arguments, dict):
-                    requested_call = ToolCall(name, arguments)
+        requested_calls = []
+        if tools and isinstance(calls, list):
+            for call in calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict):
+                    name, arguments = function.get("name"), function.get("arguments")
+                    if isinstance(name, str) and isinstance(arguments, dict):
+                        requested_calls.append(ToolCall(name, arguments))
         done_reason = data.get("done_reason")
         if self.think and response_format is not None and done_reason == "length":
             return replace(self, think=False).chat(
@@ -307,6 +309,7 @@ class Ollama:
         return Reply(
             message["content"],
             tokens if isinstance(tokens, int) else None,
-            requested_call,
+            requested_calls[0] if requested_calls else None,
             done_reason if isinstance(done_reason, str) else None,
+            tuple(requested_calls[1:]),
         )

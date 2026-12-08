@@ -155,11 +155,7 @@ function addConsolidationEntry(entry) {
 function consumeConsolidation(event) {
   if (event.event === "ollama.request" && event.endpoint === "/api/chat") {
     const request = event.context?.request;
-    const fields = request?.format?.required || [];
-    const label = fields.includes("relationship") ? "Compare episodes"
-      : fields.includes("same_identity") ? "Verify summary"
-      : fields.includes("summary") ? "Write consolidated memory"
-      : "Classify message";
+    const label = "Extract entity memories";
     const article = make("article", "event");
     const status = make("p", "event-summary", request?.think ? "Reasoning" : "Waiting for model");
     const input = request?.messages?.at(-1)?.content;
@@ -184,12 +180,7 @@ function consumeConsolidation(event) {
       : `${event.stop_reason === "length" ? "Output limit reached" : "Completed"} · ${duration(event.elapsed_ms)}`;
     memoryRequest.result.textContent = event.context?.message?.content || "";
     memoryRequest = null;
-  } else if (event.event === "episode.consolidated") {
-    const entry = card(event);
-    const comparisons = event.reviews.map((review) => `#${review.memory_id} · ${review.relationship}`);
-    entry.append(make("p", "event-summary", comparisons.join(" · ")));
-    addConsolidationEntry(entry);
-  } else if (["episode.started", "episode.finished", "episode.postponed"].includes(event.event)) {
+  } else if (event.event.startsWith("memory.extraction_")) {
     addConsolidationEntry(card(event));
   }
 }
@@ -241,13 +232,9 @@ function eventSummary(event) {
     }
     case "memory.skipped": return event.reason.replaceAll("_", " ");
     case "memory.disabled": return "Memory disabled";
-    case "episode.started": return `Reviewing turns ${event.batch_turn_ids.join(", ")}`;
-    case "episode.finished": return `Turn #${event.source_turn ?? "?"} · ${event.reason === "one_off_request" ? "One-off request" : event.action} · ${duration(event.elapsed_ms)}`;
-    case "episode.consolidated": return event.absorbed_id == null
-      ? `Memory #${event.anchor_id} · ${event.reviews.length} compared`
-      : `Memory #${event.absorbed_id} merged into #${event.retained_id}`;
-    case "episode.proposal": return event.action;
-    case "episode.postponed": return event.error_type;
+    case "memory.extraction_started": return `Reviewing turn #${event.turn_id}`;
+    case "memory.extraction_finished": return `Turn #${event.turn_id} · ${event.changes} changes`;
+    case "memory.extraction_postponed": return event.error_type;
     case "turn.finished": return `${duration(event.elapsed_ms)} total · ${event.eligible_for_next_context ? "in next context" : "excluded from next context"}${event.output_limit_reached ? " · output limit reached" : ""}`;
     default: return event.elapsed_ms == null ? "" : duration(event.elapsed_ms);
   }
@@ -289,12 +276,12 @@ function renderTurn(events) {
   const nodes = [];
   const find = (name) => events.find((event) => event.event === name);
   const tool = find("tool.requested");
-  const search = find("memory.search");
+  const searches = events.filter((event) => event.event === "memory.search");
+  const search = searches[0];
   const followup = find("tool.followup");
   const rejected = find("tool.rejected");
   const finished = find("turn.finished");
-  const jobs = background.filter((event) => event.event.startsWith("episode."));
-  const job = jobs.filter((event) => event.event !== "episode.proposal").at(-1);
+  const job = background.filter((event) => event.event.startsWith("memory.extraction_")).at(-1);
 
   const recallStatus = byId("status-recall");
   recallStatus.textContent = "-";
@@ -304,11 +291,14 @@ function renderTurn(events) {
 
   if (events.length) {
     const disabled = find("memory.disabled");
-    const selected = search?.selected != null;
+    const hits = searches.filter((event) => event.selected != null).length;
+    const selected = hits > 0 || followup?.memory_included;
     const candidates = search?.candidates || [];
     const selectedReference = search?.context?.selected_excerpt?.reference
       ?? candidates.find(({ id }) => id === search?.selected)?.reference;
-    const status = selected ? `Recalled ${selectedReference ?? `#${search.selected}`}`
+    const status = searches.length > 1 ? `${hits} of ${searches.length} lookups matched`
+      : search?.selected != null ? `Recalled ${selectedReference ?? `#${search.selected}`}`
+      : selected ? "Recalled"
       : search?.status === "error" ? "Search failed"
       : search?.decision === "below_min_score" ? "Low score"
       : search?.decision === "ambiguous_scores" ? "Close scores"
@@ -316,23 +306,27 @@ function renderTurn(events) {
       : disabled ? "Recall off"
       : finished || rejected ? "No recall"
       : tool ? "Searching…" : "Recall pending";
-    recallStatus.textContent = Number.isFinite(search?.elapsed_ms)
-      ? `${status} · ${duration(search.elapsed_ms)}` : status;
+    const searchTime = searches.reduce((sum, event) => sum + (event.elapsed_ms ?? 0), 0);
+    recallStatus.textContent = searches.length ? `${status} · ${duration(searchTime)}` : status;
     recallStatus.dataset.state = selected ? "hit"
       : search?.status === "error" ? "error"
       : !search && !disabled && !finished && !rejected ? "busy" : "";
     const recall = make("div", "recall-details");
-    const excerpt = search?.context?.selected_excerpt?.text;
-    if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
     if (followup) recall.append(make("p", "memory-meta", followup.memory_included ? "Sent to model" : "No memory sent"));
-    if (candidates.length) {
-      recall.append(make("h4", "score-label", "Cosine similarity · −1 to 1"));
-      if (Number.isFinite(search.min_score) && Number.isFinite(search.min_gap)) {
-        recall.append(make("p", "memory-meta", `Minimum score ${search.min_score} · minimum gap ${search.min_gap}`));
+    for (const lookup of searches) {
+      if (searches.length > 1) {
+        recall.append(make("h4", "score-label", lookup.context?.query ?? eventSummary(lookup)));
       }
-      for (const { id, reference, score } of candidates) {
+      const excerpt = lookup.context?.selected_excerpt?.text;
+      if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
+      if (!lookup.candidates?.length) continue;
+      if (searches.length === 1) recall.append(make("h4", "score-label", "Cosine similarity · −1 to 1"));
+      if (Number.isFinite(lookup.min_score) && Number.isFinite(lookup.min_gap)) {
+        recall.append(make("p", "memory-meta", `Minimum score ${lookup.min_score} · minimum gap ${lookup.min_gap}`));
+      }
+      for (const { id, reference, score } of lookup.candidates) {
         const row = make("div", "score-row");
-        row.dataset.selected = String(id === search.selected);
+        row.dataset.selected = String(id === lookup.selected);
         const label = reference ?? `#${id}`;
         const bar = make("meter");
         bar.min = -1;
@@ -350,14 +344,12 @@ function renderTurn(events) {
     toolValue.title = tool?.tool ?? "";
   }
 
-  const backgroundStatus = job?.event === "episode.started" ? "Reviewing turns"
-    : job?.event === "episode.postponed" ? "Postponed"
-    : job?.reason === "one_off_request" ? "Skipped · one-off request"
-    : job?.event === "episode.consolidated" ? (job.absorbed_id == null ? "Episodes reviewed" : "Episodes merged")
-    : job?.event === "episode.finished" ? job.action.replaceAll("_", " ") : "Idle";
+  const backgroundStatus = job?.event === "memory.extraction_started" ? "Reviewing turn"
+    : job?.event === "memory.extraction_postponed" ? "Postponed"
+    : job?.event === "memory.extraction_finished" ? "Saved" : "Idle";
   const backgroundValue = byId("status-background");
   backgroundValue.textContent = backgroundStatus;
-  backgroundValue.dataset.state = job?.event === "episode.started" ? "busy" : "";
+  backgroundValue.dataset.state = job?.event === "memory.extraction_started" ? "busy" : "";
 
   if (events.length) {
     const log = make("div", "event-log");
@@ -375,78 +367,40 @@ function renderTurn(events) {
 
 function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
-  const fits = (...values) => values.join(" ").toLowerCase().includes(search);
-  const labelFor = (record) => record.reference ?? `#${record.id}`;
-  const records = memory.records.filter((item) => fits(
-    labelFor(item), item.text, item.kind, item.speaker, item.id, item.spoken_at,
-    item.event_date, item.event_time, item.event_timezone, item.subject_kind, item.subject,
-  ));
-  const activeKinds = ["manual", "episode", "profile"];
-  const active = records.filter((item) => activeKinds.includes(item.kind));
-  const sources = records.filter((item) => item.kind === "source");
-  const archived = records.filter((item) => item.kind !== "source" && !activeKinds.includes(item.kind));
-  function memoryCard(record) {
-    const item = make("article", "memory-record");
-    const heading = make("div", "memory-head");
-    const identity = make("div", "memory-identity");
-    const tags = make("div", "memory-tags");
-    const label = labelFor(record);
-    if (record.subject_id == null) {
-      tags.append(make("h3", "memory-title", label));
-      if (record.kind) tags.append(make("span", "memory-kind", record.kind));
-    } else {
-      tags.append(make("h4", "memory-title", record.subject));
+  const groups = new Map();
+  for (const record of memory.records) {
+    for (const entity of record.entities) {
+      if (![entity, record.text, record.id, record.spoken_at, record.event_date, record.event_time]
+        .join(" ").toLowerCase().includes(search)) continue;
+      if (!groups.has(entity)) groups.set(entity, []);
+      groups.get(entity).push(record);
     }
-    identity.append(tags);
-    const remove = make("button", "pill follow memory-delete", "Delete");
-    remove.type = "button";
-    remove.disabled = deletingMemories.has(record.id);
-    remove.setAttribute("aria-label", `Delete memory ${label}`);
-    remove.addEventListener("click", () => deleteMemory(record.id, label, remove));
-    heading.append(identity, remove);
-    item.append(heading, make("p", "memory-summary", record.text));
-    return item;
-  }
-  const subjectKinds = new Map();
-  const standalone = [];
-  for (const record of active) {
-    if (record.subject_id == null) {
-      standalone.push(record);
-      continue;
-    }
-    if (!subjectKinds.has(record.subject_kind)) subjectKinds.set(record.subject_kind, []);
-    subjectKinds.get(record.subject_kind).push(record);
   }
   const nodes = [];
-  for (const [kind, subjects] of subjectKinds) {
+  for (const [entity, records] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     const section = make("section", "memory-subject");
-    section.append(make("h3", "memory-subject-title", kind));
+    section.append(make("h3", "memory-subject-title", entity));
     const members = make("div", "memory-records");
-    members.append(...subjects.map(memoryCard));
+    for (const record of records) {
+      const card = make("article", "memory-record");
+      const heading = make("div", "memory-head");
+      const label = `${entity} #${record.id}`;
+      const remove = make("button", "pill follow memory-delete", "Delete");
+      remove.type = "button";
+      remove.disabled = deletingMemories.has(record.id);
+      remove.setAttribute("aria-label", `Delete memory ${label}`);
+      remove.addEventListener("click", () => deleteMemory(record.id, label, remove));
+      heading.append(make("p", "memory-summary", record.text), remove);
+      card.append(heading);
+      members.append(card);
+    }
     section.append(members);
     nodes.push(section);
   }
-  nodes.push(...standalone.map(memoryCard));
-  if (!records.length) {
+  if (!nodes.length) {
     nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
   }
-  const panel = byId("memory-list");
-  for (const [kind, title, description, group] of [
-    ["source", "Source messages", "Used when organized memories have no match", sources],
-    ["archive", "Archive", "Excluded from recall", archived],
-  ]) {
-    if (!group.length) continue;
-    const list = make("div", "memory-records");
-    list.append(...group.map(memoryCard));
-    const archive = make("details", "memory-archive");
-    archive.dataset.kind = kind;
-    const summary = make("summary", "", title);
-    summary.append(make("span", "memory-meta", description), make("span", "memory-count", String(group.length)));
-    archive.append(summary, list);
-    archive.open = Boolean(search) || Boolean(panel.querySelector(`details[data-kind="${kind}"]`)?.open);
-    nodes.push(archive);
-  }
-  panel.replaceChildren(...nodes);
+  byId("memory-list").replaceChildren(...nodes);
 }
 
 async function refreshMemory() {
@@ -562,8 +516,7 @@ async function poll() {
     if (state.events.length) {
       renderSelection();
       if (view === "memory" && state.events.some((event) =>
-        ["episode.finished", "profile.consolidated", "turn.finished"].includes(event.event)
-        || (event.event === "episode.consolidated" && event.absorbed_id != null))) {
+        event.event === "memory.extraction_finished")) {
         refreshMemory().catch(() => {});
       }
     } else {
