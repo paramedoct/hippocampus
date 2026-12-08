@@ -1,9 +1,12 @@
 import json
 import tempfile
 import unittest
+from contextlib import closing
+from http.client import HTTPConnection
 from io import BytesIO
+from ipaddress import IPv4Address
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from time import monotonic, sleep
 from unittest.mock import patch
 
@@ -12,6 +15,7 @@ from events import Trace
 from memory import Match, Memory, MemoryStore
 from memory.recall.service import respond_with_memory
 from ollama_client import Ollama
+from web.server import WebServer
 from web.session import WebSession
 
 
@@ -28,6 +32,53 @@ class WebSessionTest(unittest.TestCase):
             self.assertFalse(store.delete_memory(memory.id))
             self.assertEqual(store.memory_records(), [])
             self.assertEqual(store.search(ollama, "tea"), [])
+
+    def test_edits_memory_over_http_and_refreshes_its_search_vector(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            session = WebSession(Path(directory) / "memory.sqlite3", ollama)
+            original = "John lives in Suwon."
+            updated = "John lives in Seoul."
+            with patch.object(Ollama, "embed", return_value=(0.0, 1.0)):
+                note = session.store.remember(
+                    ollama, "user", "2026-12-01", original, entities=("John",)
+                )
+            with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    with closing(
+                        HTTPConnection("127.0.0.1", server.server_port)
+                    ) as client:
+                        path = f"/api/memories/{note.id}"
+                        for text, expected in (
+                            (" ", 400),
+                            (updated, 200),
+                            ("Stale edit", 409),
+                        ):
+                            client.request(
+                                "PATCH",
+                                path,
+                                json.dumps({"text": text, "original": original}),
+                                {"Content-Type": "application/json"},
+                            )
+                            response = client.getresponse()
+                            payload = json.loads(response.read())
+                            self.assertEqual(response.status, expected)
+                            if expected == 200:
+                                self.assertEqual(payload["record"]["id"], note.id)
+                                self.assertEqual(
+                                    payload["record"]["entities"], ["John"]
+                                )
+                                self.assertEqual(payload["record"]["text"], updated)
+                finally:
+                    server.shutdown()
+                    thread.join()
+            with patch.object(Ollama, "embed", return_value=(1.0, 0.0)) as embed:
+                (match,) = session.store.search(ollama, "Seoul", entity="John")
+            self.assertEqual(embed.call_count, 2)
+            self.assertEqual(match.memory.text, updated)
+            self.assertEqual(match.score, 1.0)
 
     def test_background_reasoning_stream_keeps_the_structured_reply(self) -> None:
         events: list[dict[str, object]] = []

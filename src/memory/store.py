@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from conversation.context import RECENT_TURNS
 from memory.migration import consolidate_entity_records, migrate_memories
@@ -286,6 +287,40 @@ class MemoryStore:
 
     def memory_records(self) -> list[dict[str, object]]:
         return [asdict(note) for note in self.notes()]
+
+    def edit_memory(
+        self, memory_id: int, text: str, original: str
+    ) -> Memory | Literal["missing", "conflict"]:
+        text = text.strip()
+        if not text:
+            raise ValueError("Memory text cannot be empty.")
+        with self._connection(write=True) as connection:
+            row = connection.execute(
+                "SELECT text, spoken_at FROM memory_notes WHERE id = ?", (memory_id,)
+            ).fetchone()
+            if row is None:
+                return "missing"
+            if row[0] != original:
+                return "conflict"
+            if row[0] != text:
+                timing = event_time_from_excerpt(text, row[1], self.zone)
+                connection.execute(
+                    """UPDATE memory_notes SET text = ?, event_date = ?, event_time = ?,
+                        event_timezone = ? WHERE id = ?""",
+                    (
+                        text,
+                        timing.event_date,
+                        timing.event_time,
+                        timing.event_timezone,
+                        memory_id,
+                    ),
+                )
+                connection.execute(
+                    "DELETE FROM note_vectors WHERE note_id = ?", (memory_id,)
+                )
+            return next(
+                note for note in self._notes(connection) if note.id == memory_id
+            )
 
     def delete_memory(self, memory_id: int) -> bool:
         with self._connection(write=True) as connection:

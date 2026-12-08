@@ -7,6 +7,8 @@ const emptyChat = byId("empty-chat").cloneNode(true);
 const background = [];
 let memory = { records: [] };
 const deletingMemories = new Set();
+const memoryEditor = byId("memory-editor");
+let editedMemory = null;
 let memoryRefresh = 0;
 let cursor = 0;
 let session = null;
@@ -380,7 +382,14 @@ function renderMemory() {
     remove.disabled = deletingMemories.has(record.id);
     remove.setAttribute("aria-label", `Delete memory for ${entity}`);
     remove.addEventListener("click", () => deleteMemory(record.id, entity, remove));
-    heading.append(make("h3", "memory-subject-title", entity), remove);
+    const edit = make("button", "pill follow memory-edit", "Edit");
+    edit.type = "button";
+    edit.disabled = remove.disabled;
+    edit.setAttribute("aria-label", `Edit memory for ${entity}`);
+    edit.addEventListener("click", () => openMemoryEditor(record));
+    const actions = make("div", "memory-actions");
+    actions.append(edit, remove);
+    heading.append(make("h3", "memory-subject-title", entity), actions);
     card.append(heading, make("p", "memory-summary", record.text));
     return card;
   });
@@ -389,6 +398,62 @@ function renderMemory() {
   }
   byId("memory-list").replaceChildren(...nodes);
 }
+
+function openMemoryEditor(record) {
+  editedMemory = record;
+  byId("memory-editor-title").textContent = `Edit memory for ${record.entities[0]}`;
+  byId("memory-edit-text").value = record.text;
+  byId("memory-edit-status").hidden = true;
+  memoryEditor.showModal();
+  byId("memory-edit-text").focus();
+}
+
+byId("memory-edit-cancel").addEventListener("click", () => memoryEditor.close());
+memoryEditor.addEventListener("cancel", (event) => {
+  if (byId("memory-edit-save").disabled) event.preventDefault();
+});
+byId("memory-edit-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const record = editedMemory;
+  const save = byId("memory-edit-save");
+  if (!record || save.disabled) return;
+  const input = byId("memory-edit-text");
+  const cancel = byId("memory-edit-cancel");
+  const feedback = byId("memory-edit-status");
+  const text = input.value.trim();
+  feedback.hidden = true;
+  if (!text) {
+    feedback.textContent = "Memory text cannot be empty.";
+    feedback.hidden = false;
+    input.focus();
+    return;
+  }
+  save.disabled = cancel.disabled = input.disabled = true;
+  try {
+    const response = await fetch(`/api/memories/${record.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, original: record.text }),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      if (response.status === 409 || response.status === 404) refreshMemory().catch(() => {});
+      throw new Error(payload.error);
+    }
+    memoryRefresh += 1;
+    memory.records = memory.records.map((item) => item.id === record.id ? payload.record : item);
+    memoryEditor.close();
+    const status = byId("memory-action-status");
+    status.textContent = `Saved memory for ${record.entities[0]}.`;
+    status.hidden = false;
+    renderMemory();
+  } catch (error) {
+    feedback.textContent = error.message || "Unable to save the memory.";
+    feedback.hidden = false;
+  } finally {
+    save.disabled = cancel.disabled = input.disabled = false;
+  }
+});
 
 async function refreshMemory() {
   const request = ++memoryRefresh;

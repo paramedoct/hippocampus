@@ -102,5 +102,17 @@
       </div>
     </section>
   </main>
+  <dialog id="memory-editor" aria-labelledby="memory-editor-title">
+    <form id="memory-edit-form">
+      <h2 id="memory-editor-title"></h2>
+      <label for="memory-edit-text">Memory text</label>
+      <textarea id="memory-edit-text" rows="8" required></textarea>
+      <p id="memory-edit-status" role="status" hidden></p>
+      <div class="memory-actions">
+        <button id="memory-edit-cancel" type="button" class="pill follow">Cancel</button>
+        <button id="memory-edit-save" type="submit" class="pill follow">Save</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

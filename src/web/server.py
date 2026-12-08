@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -118,22 +119,68 @@ class WebHandler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"error": "Route not found."})
 
+    def _memory_id(self) -> int | None:
+        prefix = "/api/memories/"
+        path = urlsplit(self.path).path
+        value = path.removeprefix(prefix)
+        if (
+            path.startswith(prefix)
+            and 0 < len(value) <= 19
+            and value.isascii()
+            and value.isdigit()
+            and 0 < int(value) < 2**63
+        ):
+            return int(value)
+        self._json(404, {"error": "Memory not found."})
+        return None
+
+    def do_PATCH(self) -> None:
+        if not self._allowed():
+            return
+        memory_id = self._memory_id()
+        if memory_id is None:
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._json(415, {"error": "Send a JSON message."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 256 * 1024:
+                raise ValueError("Invalid edit size.")
+            payload = json.loads(self.rfile.read(length))
+            text = payload.get("text") if isinstance(payload, dict) else None
+            original = payload.get("original") if isinstance(payload, dict) else None
+            if not isinstance(text, str) or not isinstance(original, str):
+                raise TypeError("Provide the original and updated memory text.")
+            text.encode()
+            original.encode()
+            record = self.server.session.store.edit_memory(memory_id, text, original)
+        except (ValueError, TypeError) as error:
+            self._json(400, {"error": str(error)})
+            return
+        except sqlite3.Error:
+            self._json(503, {"error": "Unable to edit the memory. Try again."})
+            return
+        if record == "missing":
+            self._json(404, {"error": "Memory not found."})
+        elif record == "conflict":
+            self._json(
+                409,
+                {
+                    "error": "This memory changed. Copy your edits, close, and reopen it to see the latest text."
+                },
+            )
+        else:
+            self._json(200, {"record": asdict(record)})
+
     def do_DELETE(self) -> None:
         if not self._allowed():
             return
-        prefix = "/api/memories/"
-        memory_id = urlsplit(self.path).path.removeprefix(prefix)
-        if (
-            not self.path.startswith(prefix)
-            or not (
-                0 < len(memory_id) <= 19 and memory_id.isascii() and memory_id.isdigit()
-            )
-            or not 0 < int(memory_id) < 2**63
-        ):
-            self._json(404, {"error": "Memory not found."})
+        memory_id = self._memory_id()
+        if memory_id is None:
             return
         try:
-            removed = self.server.session.store.delete_memory(int(memory_id))
+            removed = self.server.session.store.delete_memory(memory_id)
         except sqlite3.Error:
             self._json(503, {"error": "Unable to delete the memory. Try again."})
             return
