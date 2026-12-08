@@ -63,7 +63,7 @@ class EntityMemoryTest(unittest.TestCase):
         ]
         details = [f"John enjoys {name}." for name in hobbies]
         (prior,) = self.extract_and_save(
-            "John enjoys chess.", [self.update("John", details[2], "John")]
+            "John likes playing chess.", [self.update("John", details[2], "John")]
         )
         rows = self.extract_and_save(
             "I live in Suwon. John will visit me. He enjoys " + ", ".join(hobbies),
@@ -113,6 +113,59 @@ class EntityMemoryTest(unittest.TestCase):
         self.assertIn(residence, evidence[0]["past_excerpt"]["text"])
         self.assertEqual(evidence[1]["past_excerpt"]["id"], prior.id)
         self.assertIn(visit, evidence[1]["past_excerpt"]["text"])
+
+    def test_rewrites_copied_sentences_and_rejects_a_repeated_echo(self) -> None:
+        utterance = "John lives in Suwon. 나는 재택근무를 해."
+        self.store.save_turn(utterance, "Okay.")
+        earlier, turn = self.store.pending_turn()
+        assert turn is not None
+        updates = {
+            "updates": [
+                self.update("John", "john lives in suwon!"),
+                self.update("User", "나는 재택근무를 해."),
+            ],
+        }
+        paraphrase = "Suwon is where John lives."
+        with patch.object(
+            Ollama,
+            "chat",
+            side_effect=[
+                Reply(json.dumps(updates), None),
+                Reply(
+                    json.dumps({"text": "It is known that John lives in Suwon."}), None
+                ),
+                Reply(json.dumps({"text": paraphrase}), None),
+                Reply(json.dumps({"text": "나는 재택근무를 해."}), None),
+                Reply(json.dumps({"text": "나는 재택근무를 해."}), None),
+            ],
+        ) as chat:
+            edits = extract_memories(self.ollama, turn, earlier, [], self.store.zone)
+        self.assertEqual(chat.call_count, 5)
+        self.assertTrue(self.store.finish_turns([turn], [], edits))
+        self.assertEqual([note.text for note in self.store.notes()], [paraphrase])
+
+    def test_rewrites_a_clause_copied_from_a_longer_utterance(self) -> None:
+        self.store.save_turn(
+            "John lives in Suwon and takes the train to work.", "Okay."
+        )
+        earlier, turn = self.store.pending_turn()
+        assert turn is not None
+        paraphrase = "Suwon is where John lives."
+        with patch.object(
+            Ollama,
+            "chat",
+            side_effect=[
+                Reply(
+                    json.dumps(
+                        {"updates": [self.update("John", "John lives in Suwon.")]}
+                    ),
+                    None,
+                ),
+                Reply(json.dumps({"text": paraphrase}), None),
+            ],
+        ):
+            (edit,) = extract_memories(self.ollama, turn, earlier, [], self.store.zone)
+        self.assertEqual(edit.text, paraphrase)
 
     def test_queue_survives_restart_and_is_consumed_even_when_nothing_learned(
         self,
@@ -203,7 +256,9 @@ class EntityMemoryTest(unittest.TestCase):
             "VPN Server": "The VPN Server is hosted in Seoul.",
         }
         self.extract_and_save(
-            " ".join(facts.values()),
+            "Mira treats animals for a living, and Felix takes professional photos. "
+            "Hana makes bread at her job. Orchid is equipped with 32 GB RAM. "
+            "I placed the Raspberry Pi next to the router. Seoul is where the VPN Server is hosted.",
             [self.update(entity, text) for entity, text in facts.items()],
         )
         for entity, text in facts.items():
