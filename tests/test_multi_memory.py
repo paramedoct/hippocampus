@@ -24,15 +24,20 @@ class EntityMemoryTest(unittest.TestCase):
         self.ollama = Ollama("http://localhost", "chat", "embed", 1)
 
     def extract_and_save(
-        self, text: str, proposals: list[dict[str, object]]
+        self,
+        text: str,
+        proposals: list[dict[str, object]],
+        *,
+        compacted: str | None = None,
     ) -> list[Memory]:
         self.store.save_turn(text, "Okay.")
         earlier, turn = self.store.pending_turn()
         assert turn is not None
         existing = self.store.notes()
-        with patch.object(
-            Ollama, "chat", return_value=Reply(json.dumps({"updates": proposals}), None)
-        ):
+        replies = [Reply(json.dumps({"memories": proposals}), None)]
+        if compacted is not None:
+            replies.append(Reply(json.dumps({"text": compacted}), None))
+        with patch.object(Ollama, "chat", side_effect=replies):
             edits = extract_memories(
                 self.ollama, turn, earlier, existing, self.store.zone
             )
@@ -41,12 +46,7 @@ class EntityMemoryTest(unittest.TestCase):
 
     @staticmethod
     def update(entity: str, *texts: str) -> dict[str, object]:
-        return {
-            "entity": entity,
-            "changes": [
-                {"action": "add", "target": "", "text": text} for text in texts
-            ],
-        }
+        return {"entity": entity, "text": "\n".join(texts)}
 
     def test_ten_details_update_only_one_record_per_entity(self) -> None:
         residence = "The user lives in Suwon."
@@ -63,7 +63,7 @@ class EntityMemoryTest(unittest.TestCase):
         ]
         details = [f"John enjoys {name}." for name in hobbies]
         (prior,) = self.extract_and_save(
-            "John likes playing chess.", [self.update("John", details[2], "John")]
+            "John likes playing chess.", [self.update("John", details[2])]
         )
         rows = self.extract_and_save(
             "I live in Suwon. John will visit me. He enjoys " + ", ".join(hobbies),
@@ -72,6 +72,7 @@ class EntityMemoryTest(unittest.TestCase):
                 self.update("John", visit, *details[:4]),
                 self.update("john", *details[4:]),
             ],
+            compacted="\n".join([visit, *details]),
         )
         self.assertEqual(len(rows), 2)
         self.assertEqual(self.store.memory_inventory(), {"John": 1, "User": 1})
@@ -120,7 +121,7 @@ class EntityMemoryTest(unittest.TestCase):
         earlier, turn = self.store.pending_turn()
         assert turn is not None
         updates = {
-            "updates": [
+            "memories": [
                 self.update("John", "john lives in suwon!"),
                 self.update("User", "나는 재택근무를 해."),
             ],
@@ -157,7 +158,7 @@ class EntityMemoryTest(unittest.TestCase):
             side_effect=[
                 Reply(
                     json.dumps(
-                        {"updates": [self.update("John", "John lives in Suwon.")]}
+                        {"memories": [self.update("John", "John lives in Suwon.")]}
                     ),
                     None,
                 ),
@@ -194,54 +195,135 @@ class EntityMemoryTest(unittest.TestCase):
             ["Hello.", "Hi."],
         )
 
-    def test_correction_and_forget_preserve_unaffected_entity_details(self) -> None:
-        first = "Raspberry Pi runs a VPN server."
+    def test_compaction_receives_the_complete_old_record_and_paraphrased_update(
+        self,
+    ) -> None:
+        original = "John is a civil engineer. John lives in Suwon."
+        (prior,) = self.extract_and_save(
+            "John is based in Suwon and works in civil engineering.",
+            [self.update("John", original)],
+        )
+        self.store.save_turn("John also plays chess.", "Okay.")
+        earlier, turn = self.store.pending_turn()
+        assert turn is not None
+        new = "Chess is one of John's hobbies."
+        combined = f"{original} {new}"
+        with patch.object(
+            Ollama,
+            "chat",
+            side_effect=[
+                Reply(json.dumps({"memories": [self.update("John", new)]}), None),
+                Reply(json.dumps({"text": combined}), None),
+            ],
+        ) as chat:
+            edits = extract_memories(
+                self.ollama, turn, earlier, [prior], self.store.zone
+            )
+        self.assertEqual(
+            json.loads(chat.call_args.args[0][-1]["content"]),
+            {
+                "entity": "John",
+                "existing_record": prior.text,
+                "new_memory": new,
+            },
+        )
+        self.assertTrue(self.store.finish_turns([turn], [prior], edits))
+        (current,) = self.store.notes()
+        self.assertEqual(current.id, prior.id)
+        self.assertEqual(current.text, combined)
+
+    def test_failed_compaction_leaves_the_existing_record_and_turn_in_place(
+        self,
+    ) -> None:
+        (prior,) = self.extract_and_save(
+            "John works in civil engineering.",
+            [self.update("John", "John is a civil engineer.")],
+        )
+        self.store.save_turn("John also plays chess.", "Okay.")
+        earlier, turn = self.store.pending_turn()
+        assert turn is not None
+        with (
+            patch.object(
+                Ollama,
+                "chat",
+                side_effect=[
+                    Reply(
+                        json.dumps(
+                            {
+                                "memories": [
+                                    self.update(
+                                        "John", "Chess is one of John's hobbies."
+                                    )
+                                ]
+                            }
+                        ),
+                        None,
+                    ),
+                    Reply('{"text":null}', None),
+                ],
+            ),
+            self.assertRaises(OllamaError),
+        ):
+            extract_memories(self.ollama, turn, earlier, [prior], self.store.zone)
+        self.assertEqual(self.store.notes(), [prior])
+        self.assertEqual(self.store.pending_turn()[1], turn)
+
+    def test_compaction_can_keep_unaffected_facts_and_apply_a_correction(self) -> None:
         other = "Raspberry Pi sits beside the router."
         (original,) = self.extract_and_save(
             "My Raspberry Pi runs the VPN server and is beside the router.",
-            [self.update("Raspberry Pi", first, other)],
+            [self.update("Raspberry Pi", "Raspberry Pi runs a VPN server.", other)],
         )
         revised = "Raspberry Pi runs the backup server."
         (current,) = self.extract_and_save(
             "Raspberry Pi now runs the backup server.",
-            [
-                {
-                    "entity": "Raspberry Pi",
-                    "changes": [
-                        {"action": "replace", "target": first, "text": revised}
-                    ],
-                }
-            ],
+            [self.update("Raspberry Pi", revised)],
+            compacted=f"{revised}\n{other}",
         )
         self.assertEqual(current.id, original.id)
         self.assertEqual(current.text, f"{revised}\n{other}")
         (current,) = self.extract_and_save(
             "Forget what server Raspberry Pi runs.",
             [
-                {
-                    "entity": "Raspberry Pi",
-                    "changes": [{"action": "remove", "target": revised, "text": ""}],
-                }
+                self.update(
+                    "Raspberry Pi",
+                    "The user requests removal of the Raspberry Pi server role.",
+                )
             ],
+            compacted=other,
         )
         self.assertEqual(current.id, original.id)
         self.assertEqual(current.text, other)
+        self.assertEqual(
+            self.extract_and_save(
+                "Forget where the Raspberry Pi is sitting.",
+                [
+                    self.update(
+                        "Raspberry Pi",
+                        "The user requests forgetting the Raspberry Pi placement.",
+                    )
+                ],
+                compacted="",
+            ),
+            [],
+        )
 
     def test_mixed_residence_and_visit_rejects_an_unsupported_entity(self) -> None:
         self.extract_and_save("I was just talking to my friend John.", [])
-        notes = self.extract_and_save(
+        visit = "John plans to visit the user's house in Suwon."
+        self.extract_and_save(
             "Yes. So he'll visit to my house, in suwon.",
             [
                 self.update("Bristol", "The user lives in Bristol."),
-                self.update("he", "He will visit my house in Suwon."),
+                self.update("John", visit),
+                self.update("User", "The user lives in Suwon.", visit),
             ],
         )
-        self.assertEqual(len(notes), 2)
         self.assertEqual(
             set(self.store.notes("User")[0].text.splitlines()),
             {
                 "The user lives in Suwon.",
-                "John plans to visit the user's house in Suwon.",
+                visit,
             },
         )
         self.assertEqual(self.store.memory_inventory(), {"John": 1, "User": 1})

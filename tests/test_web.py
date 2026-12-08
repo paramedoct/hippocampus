@@ -251,13 +251,8 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(options["num_predict"], -1)
                 source = json.loads(messages[-1]["content"])
                 proposal = {
-                    "updates": [
-                        {
-                            "entity": entity,
-                            "changes": [
-                                {"action": "add", "target": "", "text": summary}
-                            ],
-                        }
+                    "memories": [
+                        {"entity": entity, "text": summary}
                         for entity in ("User", "Cedar Studio")
                     ]
                     if source["new_turn"]["text"] == fact
