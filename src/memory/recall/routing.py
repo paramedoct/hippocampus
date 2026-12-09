@@ -19,6 +19,18 @@ _KOREAN_REQUEST = re.compile(
     r"(?:알려\s*(?:줘|주세요)|말해\s*(?:줘|주세요)|기억나(?:요|니)?|기억해(?:요|니)|"
     r"인가요|나요|까요|니|습니까)[.!\s]*$"
 )
+_CONTEXT_UPDATE = re.compile(
+    r"\b(?:the|our|my|that|this)\s+[^.!?\n]{1,80}?\s+"
+    r"(?:(?:(?:has|had)\s+)?changed|(?:(?:has|had) been|is|was|were|are)\s+"
+    r"(?:changed|moved|rescheduled|cancelled|canceled))\b"
+    r"|(?:그때|저번에|전에|기존|원래|약속|일정)[^.!?\n]{0,40}"
+    r"(?:바뀌|바꿨|바꿔|변경됐|변경했|변경되|취소됐|취소했)",
+    re.IGNORECASE,
+)
+
+
+def references_updated_context(current: str) -> bool:
+    return _CONTEXT_UPDATE.search(current) is not None
 
 
 def allows_recall(current: str) -> bool:
@@ -28,6 +40,7 @@ def allows_recall(current: str) -> bool:
         or "？" in text
         or _QUESTION_START.search(text) is not None
         or _KOREAN_REQUEST.search(text) is not None
+        or references_updated_context(text)
     )
 
 
@@ -56,7 +69,7 @@ def memory_tools() -> list[dict[str, object]]:
             "type": "function",
             "function": {
                 "name": "search_memories",
-                "description": "Search saved memories for each independently requested fact, preference, plan, or event.",
+                "description": "Search saved memories for requested details or existing plans and facts the user refers to when giving an update.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -103,7 +116,13 @@ def recall_messages(
     memory_guidance = (
         "Call search_memories only when the user directly asks for a specific "
         "fact they previously shared, decided, or experienced and the answer is "
-        "missing from this conversation. Respond directly to greetings, casual "
+        "missing from this conversation, or when the user refers to a prior fact "
+        "or plan they are updating and its context is missing. For an update, "
+        "search for the existing fact or plan using the named person or topic. "
+        "For 'John will visit Suwon. The promised place changed.', use "
+        '{"lookups":[{"query":"John\'s planned visit and agreed meeting place",'
+        '"entity":"John"}]}. '
+        "Respond directly to greetings, casual "
         "conversation, newly shared information, and general questions. Use the "
         "current conversation first. In casual conversation, avoid bringing up "
         "memory or asking the user to supply earlier conversation details. "

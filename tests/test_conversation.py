@@ -14,7 +14,7 @@ from memory import Match, Memory, MemoryStore
 from memory.recall.routing import RecallLookup
 from memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
 from memory.recall.service import respond_with_memory
-from ollama_client import Message, Ollama, Reply
+from ollama_client import Message, Ollama, Reply, ToolCall
 
 
 def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, object]:
@@ -63,6 +63,57 @@ class ConversationTest(unittest.TestCase):
             )
         self.assertEqual(trim_session_history(history[:10]), history[:10])
         self.assertEqual(trim_session_history(history), history[6:])
+
+    def test_context_update_searches_even_without_a_model_tool_call(self) -> None:
+        current = "John will visit suwon. the promised place is changed."
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            with (
+                patch.object(
+                    Ollama,
+                    "chat",
+                    side_effect=[Reply("Got it.", None), Reply("Updated.", None)],
+                ) as chat,
+                patch.object(MemoryStore, "search", return_value=[]) as search,
+            ):
+                reply, recalled = respond_with_memory(
+                    ollama, store, [], current, 0.55, 0.04
+                )
+            self.assertTrue(recalled)
+            self.assertEqual(reply.text, "Updated.")
+            self.assertIn("tools", chat.call_args_list[0].kwargs)
+            search.assert_called_once_with(
+                ollama, current, date_filter=None, entity=None, weekdays=set()
+            )
+
+    def test_context_update_retries_an_empty_entity_scoped_search(self) -> None:
+        current = "John will visit Suwon. The promised place has changed."
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        note = Memory(1, "user", "2026-01-01", "John planned to visit Seoul.")
+        tool = ToolCall("search_memories", {"query": "John's visit", "entity": "User"})
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                Ollama,
+                "chat",
+                side_effect=[Reply("", None, tool_call=tool), Reply("Updated.", None)],
+            ) as chat,
+            patch.object(
+                MemoryStore, "search", side_effect=[[], [Match(note, 0.75)]]
+            ) as search,
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            reply, recalled = respond_with_memory(
+                ollama, store, [], current, 0.55, 0.04
+            )
+            self.assertTrue(recalled)
+            self.assertEqual(reply.text, "Updated.")
+            self.assertEqual(
+                [call.kwargs["entity"] for call in search.call_args_list],
+                ["User", None],
+            )
+            self.assertIn(note.text, chat.call_args.kwargs["tool_result"][1])
 
     def test_rejected_tool_preserves_reply_paragraphs_and_output_limit(self) -> None:
         reply = "The zeta function is defined by the series:\n\nζ(s) = ∑ n^(-s)."
