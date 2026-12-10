@@ -193,8 +193,7 @@ def consolidate_conversation(
     if not isinstance(proposed, list):
         raise OllamaError("Invalid memories")
 
-    last_turn = turns[-1][0]
-    edits: dict[str, MemoryEdit] = {}
+    grouped: dict[str, tuple[str, list[str]]] = {}
     for item in proposed:
         name = item.get("entity") if isinstance(item, dict) else None
         text = item.get("text") if isinstance(item, dict) else None
@@ -208,10 +207,18 @@ def consolidate_conversation(
         key = entity_key(name)
         if key in ("user", "사용자"):
             key, name = "user", USER_ENTITY
-        prior = notes.get(key)
+        _, facts = grouped.setdefault(key, (name, []))
         text = text.strip()
+        if text:
+            facts.append(text)
+
+    last_turn = turns[-1][0]
+    edits: list[MemoryEdit] = []
+    for key, (name, facts) in grouped.items():
+        prior = notes.get(key)
+        text = "\n".join(dict.fromkeys(facts))
         if prior and not text:
-            edits[key] = MemoryEdit("remove", last_turn.id, prior.id)
+            edits.append(MemoryEdit("remove", last_turn.id, prior.id))
         elif text and (prior is None or text != prior.text):
             timing = event_time_from_excerpt(
                 text,
@@ -221,15 +228,17 @@ def consolidate_conversation(
                 if prior
                 else EventTime(),
             )
-            edits[key] = MemoryEdit(
-                "replace" if prior else "add",
-                last_turn.id,
-                prior.id if prior else 0,
-                text,
-                (prior.entities[0] if prior else name,),
-                timing,
+            edits.append(
+                MemoryEdit(
+                    "replace" if prior else "add",
+                    last_turn.id,
+                    prior.id if prior else 0,
+                    text,
+                    (prior.entities[0] if prior else name,),
+                    timing,
+                )
             )
-    return list(edits.values())
+    return edits
 
 
 def _compact(

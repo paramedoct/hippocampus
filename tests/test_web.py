@@ -280,6 +280,13 @@ class WebSessionTest(unittest.TestCase):
 
         summary = "The rehearsal is scheduled to take place at Cedar Studio."
         followup = "That's the one I'm attending."
+        user_facts = (
+            summary,
+            "The user studies ceramics.",
+            "The user is learning to use a pottery wheel.",
+            "The user prefers evening classes.",
+        )
+        user_memory = "\n".join(user_facts)
         consolidations: list[list[dict[str, object]]] = []
 
         def respond(
@@ -305,8 +312,8 @@ class WebSessionTest(unittest.TestCase):
                 consolidations.append(conversation)
                 proposal = {
                     "memories": [
-                        {"entity": entity, "text": summary}
-                        for entity in ("User", "Cedar Studio")
+                        *({"entity": "User", "text": text} for text in user_facts),
+                        {"entity": "Cedar Studio", "text": summary},
                     ]
                 }
                 return {"message": {"content": json.dumps(proposal)}}
@@ -314,7 +321,7 @@ class WebSessionTest(unittest.TestCase):
             if messages[-1]["role"] == "tool":
                 self.assertIn(prompt, messages[0]["content"])
                 excerpt = json.loads(messages[-1]["content"])["past_excerpt"]
-                assert excerpt["text"] == summary
+                assert excerpt["text"] == user_memory
                 return {"message": {"content": "Cedar Studio."}}
             if messages[-1]["content"] == question:
                 self.assertIn(prompt, messages[0]["content"])
@@ -370,12 +377,8 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(
                     second.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
                 )
-                self.assertTrue(
-                    all(
-                        note["text"] == summary
-                        for note in second.store.memory_records()
-                    )
-                )
+                self.assertEqual(second.store.notes("User")[0].text, user_memory)
+                self.assertEqual(second.store.notes("Cedar Studio")[0].text, summary)
                 self.assertTrue(second.submit(question))
                 self.assertEqual(
                     self.wait_for_event(second, "turn.finished")["context"],
