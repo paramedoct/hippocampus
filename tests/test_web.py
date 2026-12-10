@@ -286,8 +286,11 @@ class WebSessionTest(unittest.TestCase):
             "The user is learning to use a pottery wheel.",
             "The user prefers evening classes.",
         )
-        user_memory = "\n".join(user_facts)
-        consolidations: list[list[dict[str, object]]] = []
+        previous = "The user enjoys sketching."
+        new_memory = "\n".join(user_facts)
+        user_memory = f"{previous}\n{new_memory}"
+        compacted_conversation = "The user discussed a pottery class at Cedar Studio."
+        stages: list[str] = []
 
         def respond(
             client: Ollama, path: str, payload: dict[str, object]
@@ -302,14 +305,35 @@ class WebSessionTest(unittest.TestCase):
                 options = payload["options"]
                 assert isinstance(options, dict)
                 self.assertEqual(options["num_predict"], -1)
-                conversation = json.loads(messages[-1]["content"])["conversation"]
-                self.assertEqual(
-                    [turn["user"] for turn in conversation], [fact, followup]
-                )
-                self.assertEqual(
-                    [turn["assistant"] for turn in conversation], ["Okay.", "Okay."]
-                )
-                consolidations.append(conversation)
+                content = messages[-1]["content"]
+                if content != compacted_conversation:
+                    data = json.loads(content)
+                    if "conversation" in data:
+                        conversation = data["conversation"]
+                        self.assertEqual(
+                            [turn["user"] for turn in conversation], [fact, followup]
+                        )
+                        self.assertEqual(
+                            [turn["assistant"] for turn in conversation],
+                            ["Okay.", "Okay."],
+                        )
+                        stages.append("compact conversation")
+                        return {
+                            "message": {
+                                "content": json.dumps({"text": compacted_conversation})
+                            }
+                        }
+                    self.assertEqual(
+                        data,
+                        {
+                            "entity": "User",
+                            "existing_record": previous,
+                            "new_memory": new_memory,
+                        },
+                    )
+                    stages.append("compact entity")
+                    return {"message": {"content": json.dumps({"text": user_memory})}}
+                stages.append("extract")
                 proposal = {
                     "memories": [
                         *({"entity": "User", "text": text} for text in user_facts),
@@ -357,6 +381,7 @@ class WebSessionTest(unittest.TestCase):
                 first.close()
 
             second = WebSession(database, ollama)
+            second.store.remember(ollama, "user", "2026-12-01T00:00:00+00:00", previous)
             second.thread.start()
             try:
                 self.assertEqual(
@@ -373,7 +398,9 @@ class WebSessionTest(unittest.TestCase):
                     ],
                     2,
                 )
-                self.assertEqual(len(consolidations), 1)
+                self.assertEqual(
+                    stages, ["compact conversation", "extract", "compact entity"]
+                )
                 self.assertEqual(
                     second.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
                 )
