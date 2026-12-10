@@ -45,7 +45,7 @@ class Ollama:
     url: str
     chat_model: str
     embedding_model: str
-    timeout: float
+    timeout: float | None = None
     trace: Trace | None = None
     trace_scope: str = "chat"
     trace_turn: int | None = None

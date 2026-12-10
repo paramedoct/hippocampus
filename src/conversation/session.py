@@ -65,7 +65,6 @@ def run_conversation(
             trace_scope="background",
             on_chat_chunk=None,
             think=memory_think,
-            timeout=max(ollama.timeout, 600.0) if memory_think else ollama.timeout,
         ),
     )
     try:
