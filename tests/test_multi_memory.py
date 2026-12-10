@@ -390,12 +390,24 @@ class EntityMemoryTest(unittest.TestCase):
             )
 
         self.store.start_conversation()
-        for index in range(6):
-            _, turn = self.store.pending_turn()
-            assert turn is not None
-            self.assertEqual(turn.text, f"Turn {index}")
-            self.assertTrue(self.store.finish_turns([turn], [], []))
-        self.assertEqual(self.store.pending_turn(), ([], None))
+        self.store.save_turn("Another conversation", "Another reply")
+        self.store.start_conversation()
+        store = MemoryStore(self.path)
+        first, legacy_context = store.pending_conversation()
+        self.assertIsNone(legacy_context)
+        self.assertEqual(
+            [(turn.text, reply) for turn, reply in first],
+            [(f"Turn {index}", "Okay.") for index in range(6)],
+        )
+        self.assertTrue(store.finish_turns([turn for turn, _ in first], [], []))
+        second, legacy_context = store.pending_conversation()
+        self.assertIsNone(legacy_context)
+        self.assertEqual(
+            [(turn.text, reply) for turn, reply in second],
+            [("Another conversation", "Another reply")],
+        )
+        self.assertTrue(store.finish_turns([turn for turn, _ in second], [], []))
+        self.assertEqual(store.pending_conversation(), ([], None))
 
     def test_invalid_extraction_and_stale_worker_cannot_discard_queued_input(
         self,

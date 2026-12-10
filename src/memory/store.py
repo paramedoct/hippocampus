@@ -74,12 +74,27 @@ class MemoryStore:
             ):
                 connection.execute(statement)
             migrate_memories(connection, RECENT_TURNS)
-            if not any(
-                column[1] == "ready"
+            queue_columns = {
+                column[1]
                 for column in connection.execute("PRAGMA table_info(memory_queue)")
-            ):
+            }
+            if "ready" not in queue_columns:
                 connection.execute(
                     "ALTER TABLE memory_queue ADD COLUMN ready INTEGER NOT NULL DEFAULT 1"
+                )
+            if "assistant_text" not in queue_columns:
+                connection.execute(
+                    "ALTER TABLE memory_queue ADD COLUMN assistant_text TEXT"
+                )
+                connection.execute(
+                    """UPDATE memory_queue SET assistant_text = (
+                        SELECT assistant_text FROM conversation_turns
+                        WHERE conversation_turns.id = memory_queue.id
+                    ) WHERE ready = 0"""
+                )
+            if "conversation_id" not in queue_columns:
+                connection.execute(
+                    "ALTER TABLE memory_queue ADD COLUMN conversation_id INTEGER"
                 )
             consolidate_entity_records(connection)
             self._prune_history(connection)
@@ -116,8 +131,9 @@ class MemoryStore:
                 (RECENT_TURNS,),
             ).fetchall()
             queued = connection.execute(
-                "INSERT INTO memory_queue (text, spoken_at, context, ready) VALUES (?, ?, ?, 0)",
-                (user_text, spoken_at, json.dumps(earlier[::-1])),
+                """INSERT INTO memory_queue (text, spoken_at, context, ready, assistant_text)
+                VALUES (?, ?, ?, 0, ?)""",
+                (user_text, spoken_at, json.dumps(earlier[::-1]), assistant_text),
             )
             connection.execute(
                 """INSERT INTO conversation_turns (id, user_text, assistant_text, spoken_at, recalled)
@@ -128,7 +144,13 @@ class MemoryStore:
 
     def start_conversation(self) -> None:
         with self._connection(write=True) as connection:
-            connection.execute("UPDATE memory_queue SET ready = 1 WHERE ready = 0")
+            (conversation_id,) = connection.execute(
+                "SELECT MIN(id) FROM memory_queue WHERE ready = 0"
+            ).fetchone()
+            connection.execute(
+                "UPDATE memory_queue SET ready = 1, conversation_id = ? WHERE ready = 0",
+                (conversation_id,),
+            )
             connection.execute("DELETE FROM conversation_turns")
 
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
@@ -153,6 +175,24 @@ class MemoryStore:
         if row is None:
             return [], None
         return [SourceTurn(*turn) for turn in json.loads(row[3])], SourceTurn(*row[:3])
+
+    def pending_conversation(
+        self,
+    ) -> tuple[list[tuple[SourceTurn, str | None]], list[SourceTurn] | None]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT id, text, spoken_at, assistant_text, conversation_id, context
+                FROM memory_queue
+                WHERE ready = 1 AND COALESCE(conversation_id, id) = (
+                    SELECT COALESCE(conversation_id, id) FROM memory_queue
+                    WHERE ready = 1 ORDER BY id LIMIT 1
+                )
+                ORDER BY id"""
+            ).fetchall()
+        earlier = None
+        if rows and rows[0][4] is None:
+            earlier = [SourceTurn(*turn) for turn in json.loads(rows[0][5])]
+        return [(SourceTurn(*row[:3]), row[3]) for row in rows], earlier
 
     def notes(self, entity: str | None = None) -> list[Memory]:
         with self._connection() as connection:

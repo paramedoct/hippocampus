@@ -279,6 +279,8 @@ class WebSessionTest(unittest.TestCase):
         }
 
         summary = "The rehearsal is scheduled to take place at Cedar Studio."
+        followup = "That's the one I'm attending."
+        consolidations: list[list[dict[str, object]]] = []
 
         def respond(
             client: Ollama, path: str, payload: dict[str, object]
@@ -293,14 +295,19 @@ class WebSessionTest(unittest.TestCase):
                 options = payload["options"]
                 assert isinstance(options, dict)
                 self.assertEqual(options["num_predict"], -1)
-                source = json.loads(messages[-1]["content"])
+                conversation = json.loads(messages[-1]["content"])["conversation"]
+                self.assertEqual(
+                    [turn["user"] for turn in conversation], [fact, followup]
+                )
+                self.assertEqual(
+                    [turn["assistant"] for turn in conversation], ["Okay.", "Okay."]
+                )
+                consolidations.append(conversation)
                 proposal = {
                     "memories": [
                         {"entity": entity, "text": summary}
                         for entity in ("User", "Cedar Studio")
                     ]
-                    if source["new_turn"]["text"] == fact
-                    else [],
                 }
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
@@ -333,6 +340,10 @@ class WebSessionTest(unittest.TestCase):
                 first.save_system_prompt(prompt)
                 self.assertTrue(first.submit(fact))
                 self.wait_for_event(first, "turn.finished")
+                cursor = first.snapshot(0)["cursor"]
+                assert isinstance(cursor, int)
+                self.assertTrue(first.submit(followup))
+                self.wait_for_event(first, "turn.finished", after=cursor)
                 self.assertEqual(first.store.pending_turn(), ([], None))
                 self.assertEqual(first.store.memory_inventory(), {})
             finally:
@@ -355,6 +366,7 @@ class WebSessionTest(unittest.TestCase):
                     ],
                     2,
                 )
+                self.assertEqual(len(consolidations), 1)
                 self.assertEqual(
                     second.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
                 )

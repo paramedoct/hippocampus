@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 from threading import Event, Thread
 
-from memory.extraction import extract_memories
+from memory.extraction import consolidate_conversation, extract_memories
 from memory.store import MemoryStore
 from ollama_client import Ollama, OllamaError
 
@@ -32,21 +32,32 @@ class MemoryWorker:
             if self.closed.wait(0.25) or not self.idle.is_set():
                 continue
             try:
-                earlier, turn = self.store.pending_turn()
-                if turn is None:
+                conversation, earlier = self.store.pending_conversation()
+                if not conversation:
                     continue
-                self.ollama.debug("memory.extraction_started", turn_id=turn.id)
+                turns = [turn for turn, _ in conversation]
+                turn_id = turns[0].id
+                self.ollama.debug(
+                    "memory.extraction_started", turn_id=turn_id, turns=len(turns)
+                )
                 snapshot = self.store.notes()
-                edits = extract_memories(
-                    self.ollama, turn, earlier, snapshot, self.store.zone
+                edits = (
+                    consolidate_conversation(
+                        self.ollama, conversation, snapshot, self.store.zone
+                    )
+                    if earlier is None
+                    else extract_memories(
+                        self.ollama, turns[0], earlier, snapshot, self.store.zone
+                    )
                 )
                 self.idle.wait()
                 if self.closed.is_set():
                     return
-                if self.store.finish_turns([turn], snapshot, edits):
+                if self.store.finish_turns(turns, snapshot, edits):
                     self.ollama.debug(
                         "memory.extraction_finished",
-                        turn_id=turn.id,
+                        turn_id=turn_id,
+                        turns=len(turns),
                         changes=len(edits),
                     )
                 self.wake.set()
