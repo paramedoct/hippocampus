@@ -302,11 +302,13 @@ function renderTurn(events) {
   if (events.length) {
     const disabled = find("memory.disabled");
     const hits = searches.filter((event) => event.selected != null).length;
-    const selected = hits > 0 || followup?.memory_included;
+    const included = search?.included || [];
+    const selected = included.length > 0 || hits > 0 || followup?.memory_included;
     const candidates = search?.candidates || [];
     const selectedReference = search?.context?.selected_excerpt?.reference
       ?? candidates.find(({ id }) => id === search?.selected)?.reference;
     const status = searches.length > 1 ? `${hits} of ${searches.length} lookups matched`
+      : included.length ? `Retrieved ${included.length}`
       : search?.selected != null ? `Recalled ${selectedReference ?? `#${search.selected}`}`
       : selected ? "Recalled"
       : search?.status === "error" ? "Search failed"
@@ -331,12 +333,12 @@ function renderTurn(events) {
       if (excerpt) recall.append(make("blockquote", "recall-excerpt", excerpt));
       if (!lookup.candidates?.length) continue;
       if (searches.length === 1) recall.append(make("h4", "score-label", "Cosine similarity · −1 to 1"));
-      if (Number.isFinite(lookup.min_score) && Number.isFinite(lookup.min_gap)) {
-        recall.append(make("p", "memory-meta", `Minimum score ${lookup.min_score} · minimum gap ${lookup.min_gap}`));
+      if (Number.isFinite(lookup.min_score)) {
+        recall.append(make("p", "memory-meta", `Minimum similarity ${lookup.min_score}`));
       }
       for (const { id, reference, score } of lookup.candidates) {
         const row = make("div", "score-row");
-        row.dataset.selected = String(id === lookup.selected);
+        row.dataset.selected = String(id === lookup.selected || lookup.included?.includes(id) === true);
         const label = reference ?? `#${id}`;
         const bar = make("meter");
         bar.min = -1;
@@ -565,7 +567,6 @@ async function poll() {
     renderHostMetrics(state.host_metrics);
     if (state.recall_settings && !tuningEdited && !tuningSaving) {
       tuning.elements.namedItem("min_score").value = state.recall_settings.min_score;
-      tuning.elements.namedItem("min_gap").value = state.recall_settings.min_gap;
     }
     if (typeof state.system_prompt === "string" && !promptSaving) {
       savedPrompt = state.system_prompt;

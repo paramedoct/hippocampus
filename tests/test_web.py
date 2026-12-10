@@ -260,24 +260,13 @@ class WebSessionTest(unittest.TestCase):
             sleep(0.01)
         self.fail(f"Missing web event {name}: {session.snapshot(after)}")
 
-    def test_web_restarts_recalls_saved_memory_and_skips_general_questions(
+    def test_web_restarts_and_retrieves_memories_without_a_tool_call(
         self,
     ) -> None:
         fact = "My pottery class starts at Cedar Studio."
         question = "Where is my pottery class?"
         control = "How do I boil rice?"
         prompt = "Keep replies short."
-        lookup = {
-            "function": {
-                "name": "search_memories",
-                "arguments": {
-                    "query": "pottery class",
-                    "entity": "User",
-                    "evidence": question,
-                },
-            }
-        }
-
         summary = "The rehearsal is scheduled to take place at Cedar Studio."
         followup = "That's the one I'm attending."
         user_facts = (
@@ -342,15 +331,12 @@ class WebSessionTest(unittest.TestCase):
                 }
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
-            if messages[-1]["role"] == "tool":
-                self.assertIn(prompt, messages[0]["content"])
-                excerpt = json.loads(messages[-1]["content"])["past_excerpt"]
-                assert excerpt["text"] == user_memory
-                return {"message": {"content": "Cedar Studio."}}
+            self.assertNotIn("tools", payload)
             if messages[-1]["content"] == question:
                 self.assertIn(prompt, messages[0]["content"])
-                assert fact not in str(messages)
-                return {"message": {"content": "", "tool_calls": [lookup]}}
+                self.assertIn(user_memory, messages[0]["content"])
+                self.assertNotIn(fact, str(messages))
+                return {"message": {"content": "Cedar Studio."}}
             if messages[-1]["content"] == control:
                 self.assertEqual(messages[-1], {"role": "user", "content": control})
                 self.assertNotIn(prompt, str(messages))
@@ -412,20 +398,21 @@ class WebSessionTest(unittest.TestCase):
                     {"reply": "Cedar Studio."},
                 )
                 search = self.wait_for_event(second, "memory.search")
-                self.assertEqual(search["decision"], "selected")
-                self.assertEqual(search["min_score"], 0.50)
+                self.assertEqual(search["decision"], "retrieved")
+                included = search["included"]
+                assert isinstance(included, list)
+                self.assertEqual(len(included), 2)
                 cursor = second.snapshot(0)["cursor"]
                 assert isinstance(cursor, int)
                 second.save_system_prompt("")
                 self.assertTrue(second.submit(control))
-                skipped = self.wait_for_event(second, "memory.skipped", after=cursor)
-                self.assertEqual(skipped["reason"], "no_lookup_requested")
-                self.wait_for_event(second, "turn.finished", after=cursor)
-                events = second.snapshot(cursor)["events"]
-                assert isinstance(events, list)
-                self.assertFalse(
-                    any(event["event"] == "memory.search" for event in events)
+                self.assertEqual(
+                    self.wait_for_event(second, "memory.search", after=cursor)[
+                        "decision"
+                    ],
+                    "retrieved",
                 )
+                self.wait_for_event(second, "turn.finished", after=cursor)
             finally:
                 second.close()
 

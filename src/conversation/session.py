@@ -13,7 +13,8 @@ from conversation.context import (
     trim_session_history,
 )
 from memory import MemoryStore
-from memory.recall.routing import RecallRouter, references_updated_context
+from memory.recall.retrieval import respond_with_retrieval
+from memory.recall.routing import RecallRouter
 from memory.recall.selection import RecallSelector
 from memory.recall.service import respond_with_memory
 from memory.worker import MemoryWorker
@@ -100,31 +101,39 @@ def run_conversation(
                 ),
                 detail={"history": history, "current": current},
             )
-            answer, recalled = respond_with_memory(
-                client,
-                store,
-                history,
-                current,
-                request.min_score,
-                request.min_gap,
-                system_prompt=request.system_prompt,
-                router=recall_router,
-                selector=recall_selector,
-            )
-            keep_in_context = not recalled or references_updated_context(current)
-            store.save_turn(current, answer.text, recalled=not keep_in_context)
-            if keep_in_context:
-                history.extend(
-                    (
-                        {"role": "user", "content": current},
-                        {"role": "assistant", "content": answer.text},
-                    )
+            if recall_router is None and recall_selector is None:
+                answer = respond_with_retrieval(
+                    client,
+                    store,
+                    history,
+                    current,
+                    min_score=request.min_score,
+                    system_prompt=request.system_prompt,
                 )
+            else:
+                answer, _ = respond_with_memory(
+                    client,
+                    store,
+                    history,
+                    current,
+                    request.min_score,
+                    request.min_gap,
+                    system_prompt=request.system_prompt,
+                    router=recall_router,
+                    selector=recall_selector,
+                )
+            store.save_turn(current, answer.text)
+            history.extend(
+                (
+                    {"role": "user", "content": current},
+                    {"role": "assistant", "content": answer.text},
+                )
+            )
             client.debug(
                 "turn.finished",
                 elapsed_ms=round((perf_counter() - started) * 1000, 1),
                 saved=True,
-                eligible_for_next_context=keep_in_context,
+                eligible_for_next_context=True,
                 output_limit_reached=answer.done_reason == "length",
                 detail={"reply": answer.text},
             )

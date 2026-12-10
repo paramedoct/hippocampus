@@ -11,6 +11,7 @@ from conversation.context import trim_session_history
 from conversation.session import TurnInput, run_conversation
 from events import Trace
 from memory import Match, Memory, MemoryStore
+from memory.recall.retrieval import MEMORY_CONTEXT_BYTES
 from memory.recall.routing import RecallLookup
 from memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
 from memory.recall.service import respond_with_memory
@@ -115,7 +116,7 @@ class ConversationTest(unittest.TestCase):
             )
             self.assertIn(note.text, chat.call_args.kwargs["tool_result"][1])
 
-    def test_rejected_tool_preserves_reply_paragraphs_and_output_limit(self) -> None:
+    def test_retrieval_preserves_reply_paragraphs_and_output_limit(self) -> None:
         reply = "The zeta function is defined by the series:\n\nζ(s) = ∑ n^(-s)."
         question = "What is the zeta function?"
         events: list[dict[str, object]] = []
@@ -125,11 +126,7 @@ class ConversationTest(unittest.TestCase):
             assert isinstance(request.data, bytes)
             payload = json.loads(request.data)
             payloads.append(payload)
-            response = (
-                memory_tool_request("search_memories", {"query": "unrelated"})
-                if payload.get("tools")
-                else {"message": {"content": reply}, "done_reason": "length"}
-            )
+            response = {"message": {"content": reply}, "done_reason": "length"}
             return io.BytesIO(json.dumps(response).encode())
 
         with (
@@ -142,7 +139,7 @@ class ConversationTest(unittest.TestCase):
             turns = iter([TurnInput(question, 0.55, 0.04)])
             run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
 
-        self.assertEqual(len(payloads), 2)
+        self.assertEqual(len(payloads), 1)
         for payload in payloads:
             options = payload["options"]
             assert isinstance(options, dict)
@@ -150,6 +147,60 @@ class ConversationTest(unittest.TestCase):
         finished = next(event for event in events if event["event"] == "turn.finished")
         self.assertEqual(finished["context"], {"reply": reply})
         self.assertIs(finished["output_limit_reached"], True)
+
+    def test_retrieval_context_is_bounded_and_stays_in_one_request(self) -> None:
+        first = Memory(1, "user", "2026-12-01", "첫 기억" * 1000, entities=("Mira",))
+        second = Memory(
+            2, "user", "2026-12-02", "Mira teaches music.", entities=("Mira",)
+        )
+        current = "미라에 대해 알고 있는 것"
+        followup = "그 사람은 무슨 일을 해"
+        low_score = Memory(
+            3, "user", "2026-12-02", "Unrelated note.", entities=("John",)
+        )
+        ollama = Ollama("http://localhost", "chat", "embed", 1)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                MemoryStore,
+                "search",
+                side_effect=[
+                    [Match(first, 0.9)],
+                    [Match(second, 0.55), Match(low_score, 0.54)],
+                ],
+            ) as search,
+            patch.object(Ollama, "chat", return_value=Reply("Okay.", None)) as chat,
+        ):
+            store = MemoryStore(Path(directory) / "memory.sqlite3")
+            turns = iter(
+                [TurnInput(current, 0.55, 0.04), TurnInput(followup, 0.55, 0.04)]
+            )
+            run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
+        self.assertEqual(
+            [call.args[1] for call in search.call_args_list],
+            [current, f"{current}\n{followup}"],
+        )
+        self.assertEqual(chat.call_count, 2)
+        for call in chat.call_args_list:
+            self.assertNotIn("tools", call.kwargs)
+        first_prompt = chat.call_args_list[0].args[0][0]["content"]
+        notes = first_prompt.split("<saved_notes>", 1)[1].rsplit("\n</saved_notes>", 1)[
+            0
+        ]
+        self.assertIn("첫 기억", notes)
+        self.assertLessEqual(len(notes.encode()), MEMORY_CONTEXT_BYTES)
+        next_request = chat.call_args_list[1].args[0]
+        self.assertNotIn("첫 기억", str(next_request))
+        self.assertIn(second.text, next_request[0]["content"])
+        self.assertNotIn(low_score.text, str(next_request))
+        self.assertEqual(
+            next_request[1:],
+            [
+                {"role": "user", "content": current},
+                {"role": "assistant", "content": "Okay."},
+                {"role": "user", "content": followup},
+            ],
+        )
 
     def test_model_events_include_context_only_when_enabled(self) -> None:
         private_message = "A distinctive private test message."

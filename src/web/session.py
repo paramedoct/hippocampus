@@ -37,7 +37,7 @@ def parse_system_prompt(payload: object) -> str:
 def recall_settings(payload: object) -> tuple[float, float]:
     if not isinstance(payload, dict):
         raise ValueError("Expected recall settings.")  # noqa: TRY004
-    score, gap = payload.get("min_score"), payload.get("min_gap")
+    score, gap = payload.get("min_score"), payload.get("min_gap", MIN_GAP)
     if (
         not isinstance(score, (int, float))
         or not isinstance(gap, (int, float))
