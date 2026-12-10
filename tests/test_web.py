@@ -332,18 +332,9 @@ class WebSessionTest(unittest.TestCase):
                 first.save_settings((0.50, 0.06))
                 first.save_system_prompt(prompt)
                 self.assertTrue(first.submit(fact))
-                self.assertEqual(
-                    self.wait_for_event(first, "memory.extraction_finished")["changes"],
-                    2,
-                )
-                self.assertEqual(
-                    first.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
-                )
-                self.assertTrue(
-                    all(
-                        note["text"] == summary for note in first.store.memory_records()
-                    )
-                )
+                self.wait_for_event(first, "turn.finished")
+                self.assertEqual(first.store.pending_turn(), ([], None))
+                self.assertEqual(first.store.memory_inventory(), {})
             finally:
                 first.close()
 
@@ -358,6 +349,21 @@ class WebSessionTest(unittest.TestCase):
                 self.assertIn(fact, str(restored))
                 self.assertTrue(second.submit(ConversationAction.RESET))
                 self.wait_for_event(second, "context.reset")
+                self.assertEqual(
+                    self.wait_for_event(second, "memory.extraction_finished")[
+                        "changes"
+                    ],
+                    2,
+                )
+                self.assertEqual(
+                    second.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
+                )
+                self.assertTrue(
+                    all(
+                        note["text"] == summary
+                        for note in second.store.memory_records()
+                    )
+                )
                 self.assertTrue(second.submit(question))
                 self.assertEqual(
                     self.wait_for_event(second, "turn.finished")["context"],

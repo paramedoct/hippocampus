@@ -31,6 +31,15 @@ class EntityMemoryTest(unittest.TestCase):
         compacted: str | None = None,
     ) -> list[Memory]:
         self.store.save_turn(text, "Okay.")
+        self.store.start_conversation()
+        return self.extract_pending(proposals, compacted=compacted)
+
+    def extract_pending(
+        self,
+        proposals: list[dict[str, object]],
+        *,
+        compacted: str | None = None,
+    ) -> list[Memory]:
         earlier, turn = self.store.pending_turn()
         assert turn is not None
         existing = self.store.notes()
@@ -118,6 +127,7 @@ class EntityMemoryTest(unittest.TestCase):
     def test_rewrites_copied_sentences_and_rejects_a_repeated_echo(self) -> None:
         utterance = "John lives in Suwon. 나는 재택근무를 해."
         self.store.save_turn(utterance, "Okay.")
+        self.store.start_conversation()
         earlier, turn = self.store.pending_turn()
         assert turn is not None
         updates = {
@@ -149,6 +159,7 @@ class EntityMemoryTest(unittest.TestCase):
         self.store.save_turn(
             "John lives in Suwon and takes the train to work.", "Okay."
         )
+        self.store.start_conversation()
         earlier, turn = self.store.pending_turn()
         assert turn is not None
         paraphrase = "Suwon is where John lives."
@@ -184,10 +195,6 @@ class EntityMemoryTest(unittest.TestCase):
         assert second is not None
         self.assertEqual(earlier, [first])
         self.assertTrue(store.finish_turns([second], [], []))
-        earlier, third = store.pending_turn()
-        assert third is not None
-        self.assertEqual(earlier, [])
-        self.assertTrue(store.finish_turns([third], [], []))
         self.assertEqual(store.pending_turn(), ([], None))
         self.assertEqual(store.notes(), [])
         self.assertEqual(
@@ -204,6 +211,7 @@ class EntityMemoryTest(unittest.TestCase):
             [self.update("John", original)],
         )
         self.store.save_turn("John also plays chess.", "Okay.")
+        self.store.start_conversation()
         earlier, turn = self.store.pending_turn()
         assert turn is not None
         new = "Chess is one of John's hobbies."
@@ -240,6 +248,7 @@ class EntityMemoryTest(unittest.TestCase):
             [self.update("John", "John is a civil engineer.")],
         )
         self.store.save_turn("John also plays chess.", "Okay.")
+        self.store.start_conversation()
         earlier, turn = self.store.pending_turn()
         assert turn is not None
         with (
@@ -309,10 +318,14 @@ class EntityMemoryTest(unittest.TestCase):
         )
 
     def test_mixed_residence_and_visit_rejects_an_unsupported_entity(self) -> None:
-        self.extract_and_save("I was just talking to my friend John.", [])
+        self.store.save_turn("I was just talking to my friend John.", "Okay.")
+        self.store.save_turn("Yes. So he'll visit to my house, in suwon.", "Okay.")
+        self.store.start_conversation()
+        _, first = self.store.pending_turn()
+        assert first is not None
+        self.assertTrue(self.store.finish_turns([first], [], []))
         visit = "John plans to visit the user's house in Suwon."
-        self.extract_and_save(
-            "Yes. So he'll visit to my house, in suwon.",
+        self.extract_pending(
             [
                 self.update("Bristol", "The user lives in Bristol."),
                 self.update("John", visit),
@@ -361,12 +374,13 @@ class EntityMemoryTest(unittest.TestCase):
                 notes = json.loads(chat.call_args.kwargs["tool_result"][1])
                 self.assertEqual([note["text"] for note in notes], [text])
 
-    def test_processed_dialogue_is_bounded_to_recent_context(self) -> None:
+    def test_trimmed_dialogue_is_queued_only_after_new_chat(self) -> None:
         for index in range(6):
-            self.extract_and_save(f"Turn {index}", [])
+            self.store.save_turn(f"Turn {index}", "Okay.")
+        self.assertEqual(self.store.pending_turn(), ([], None))
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(
-                db.execute("SELECT COUNT(*) FROM memory_queue").fetchone()[0], 0
+                db.execute("SELECT COUNT(*) FROM memory_queue").fetchone()[0], 6
             )
             self.assertEqual(
                 db.execute(
@@ -375,10 +389,19 @@ class EntityMemoryTest(unittest.TestCase):
                 [("Turn 3",), ("Turn 4",), ("Turn 5",)],
             )
 
+        self.store.start_conversation()
+        for index in range(6):
+            _, turn = self.store.pending_turn()
+            assert turn is not None
+            self.assertEqual(turn.text, f"Turn {index}")
+            self.assertTrue(self.store.finish_turns([turn], [], []))
+        self.assertEqual(self.store.pending_turn(), ([], None))
+
     def test_invalid_extraction_and_stale_worker_cannot_discard_queued_input(
         self,
     ) -> None:
         self.store.save_turn("I moved to Suwon.", "Okay.")
+        self.store.start_conversation()
         _, turn = self.store.pending_turn()
         assert turn is not None
         with (

@@ -211,7 +211,7 @@ def _queue_pending(
             (turn_id, preceding_boundary, history_limit),
         ).fetchall()
         connection.execute(
-            "INSERT INTO memory_queue VALUES (?, ?, ?, ?)",
+            "INSERT INTO memory_queue (id, text, spoken_at, context) VALUES (?, ?, ?, ?)",
             (
                 turn_id,
                 text,

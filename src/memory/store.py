@@ -74,6 +74,13 @@ class MemoryStore:
             ):
                 connection.execute(statement)
             migrate_memories(connection, RECENT_TURNS)
+            if not any(
+                column[1] == "ready"
+                for column in connection.execute("PRAGMA table_info(memory_queue)")
+            ):
+                connection.execute(
+                    "ALTER TABLE memory_queue ADD COLUMN ready INTEGER NOT NULL DEFAULT 1"
+                )
             consolidate_entity_records(connection)
             self._prune_history(connection)
 
@@ -109,7 +116,7 @@ class MemoryStore:
                 (RECENT_TURNS,),
             ).fetchall()
             queued = connection.execute(
-                "INSERT INTO memory_queue (text, spoken_at, context) VALUES (?, ?, ?)",
+                "INSERT INTO memory_queue (text, spoken_at, context, ready) VALUES (?, ?, ?, 0)",
                 (user_text, spoken_at, json.dumps(earlier[::-1])),
             )
             connection.execute(
@@ -121,6 +128,7 @@ class MemoryStore:
 
     def start_conversation(self) -> None:
         with self._connection(write=True) as connection:
+            connection.execute("UPDATE memory_queue SET ready = 1 WHERE ready = 0")
             connection.execute("DELETE FROM conversation_turns")
 
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
@@ -140,7 +148,7 @@ class MemoryStore:
     def pending_turn(self) -> tuple[list[SourceTurn], SourceTurn | None]:
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT id, text, spoken_at, context FROM memory_queue ORDER BY id LIMIT 1"
+                "SELECT id, text, spoken_at, context FROM memory_queue WHERE ready = 1 ORDER BY id LIMIT 1"
             ).fetchone()
         if row is None:
             return [], None
@@ -206,7 +214,8 @@ class MemoryStore:
         snapshots = {note.id: note for note in existing}
         with self._connection(write=True) as connection:
             queued = connection.execute(
-                "SELECT id FROM memory_queue ORDER BY id LIMIT ?", (len(batch),)
+                "SELECT id FROM memory_queue WHERE ready = 1 ORDER BY id LIMIT ?",
+                (len(batch),),
             ).fetchall()
             if [row[0] for row in queued] != list(turns):
                 return False
