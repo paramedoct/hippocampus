@@ -6,7 +6,12 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from time import perf_counter
 
-from conversation.context import RECENT_TURNS, recent_history, trim_session_history
+from conversation.context import (
+    DEFAULT_SYSTEM_PROMPT,
+    RECENT_TURNS,
+    recent_history,
+    trim_session_history,
+)
 from memory import MemoryStore
 from memory.recall.routing import RecallRouter, references_updated_context
 from memory.recall.selection import RecallSelector
@@ -20,6 +25,7 @@ class TurnInput:
     text: str
     min_score: float
     min_gap: float
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
 
 
 class ConversationAction(Enum):
@@ -102,6 +108,7 @@ def run_conversation(
                 current,
                 request.min_score,
                 request.min_gap,
+                system_prompt=request.system_prompt,
                 router=recall_router,
                 selector=recall_selector,
             )

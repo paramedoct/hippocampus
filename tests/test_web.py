@@ -10,6 +10,7 @@ from threading import Event, Thread
 from time import monotonic, sleep
 from unittest.mock import patch
 
+from conversation.context import DEFAULT_SYSTEM_PROMPT
 from conversation.session import ConversationAction, ReadInput, TurnInput
 from events import Trace
 from memory import Match, Memory, MemoryStore
@@ -79,6 +80,48 @@ class WebSessionTest(unittest.TestCase):
             self.assertEqual(embed.call_count, 2)
             self.assertEqual(match.memory.text, updated)
             self.assertEqual(match.score, 1.0)
+
+    def test_system_prompt_is_editable_removable_and_persistent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            session = WebSession(database, ollama)
+            self.assertEqual(
+                session.snapshot(0)["system_prompt"], DEFAULT_SYSTEM_PROMPT
+            )
+            with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    with closing(
+                        HTTPConnection("127.0.0.1", server.server_port)
+                    ) as client:
+                        prompt = "Use short answers.\nKeep the user's language."
+                        for value, expected in ((prompt, 200), (None, 400), ("", 200)):
+                            client.request(
+                                "POST",
+                                "/api/system-prompt",
+                                json.dumps({"system_prompt": value}),
+                                {"Content-Type": "application/json"},
+                            )
+                            response = client.getresponse()
+                            response.read()
+                            self.assertEqual(response.status, expected)
+                            saved = prompt if value is None else value
+                            client.request("GET", "/api/state")
+                            response = client.getresponse()
+                            self.assertEqual(
+                                json.loads(response.read())["system_prompt"], saved
+                            )
+                            self.assertEqual(
+                                WebSession(database, ollama).snapshot(0)[
+                                    "system_prompt"
+                                ],
+                                saved,
+                            )
+                finally:
+                    server.shutdown()
+                    thread.join()
 
     def test_background_reasoning_stream_keeps_the_structured_reply(self) -> None:
         events: list[dict[str, object]] = []
@@ -223,6 +266,7 @@ class WebSessionTest(unittest.TestCase):
         fact = "My pottery class starts at Cedar Studio."
         question = "Where is my pottery class?"
         control = "How do I boil rice?"
+        prompt = "Keep replies short."
         lookup = {
             "function": {
                 "name": "search_memories",
@@ -261,12 +305,18 @@ class WebSessionTest(unittest.TestCase):
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
             if messages[-1]["role"] == "tool":
+                self.assertIn(prompt, messages[0]["content"])
                 excerpt = json.loads(messages[-1]["content"])["past_excerpt"]
                 assert excerpt["text"] == summary
                 return {"message": {"content": "Cedar Studio."}}
             if messages[-1]["content"] == question:
+                self.assertIn(prompt, messages[0]["content"])
                 assert fact not in str(messages)
                 return {"message": {"content": "", "tool_calls": [lookup]}}
+            if messages[-1]["content"] == control:
+                self.assertEqual(messages[-1], {"role": "user", "content": control})
+                self.assertNotIn(prompt, str(messages))
+                self.assertNotIn(DEFAULT_SYSTEM_PROMPT, str(messages))
             return {"message": {"content": "Okay."}}
 
         with (
@@ -280,6 +330,7 @@ class WebSessionTest(unittest.TestCase):
             first.thread.start()
             try:
                 first.save_settings((0.50, 0.06))
+                first.save_system_prompt(prompt)
                 self.assertTrue(first.submit(fact))
                 self.assertEqual(
                     self.wait_for_event(first, "memory.extraction_finished")["changes"],
@@ -317,6 +368,7 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(search["min_score"], 0.50)
                 cursor = second.snapshot(0)["cursor"]
                 assert isinstance(cursor, int)
+                second.save_system_prompt("")
                 self.assertTrue(second.submit(control))
                 skipped = self.wait_for_event(second, "memory.skipped", after=cursor)
                 self.assertEqual(skipped["reason"], "no_lookup_requested")

@@ -27,18 +27,27 @@ def trim_session_history(history: list[Message]) -> list[Message]:
     return history[start:]
 
 
-def build_messages(history: list[Message], current: str) -> list[Message]:
+DEFAULT_SYSTEM_PROMPT = (
+    "Respond naturally and concisely in the user's language. Usually use one "
+    "or two sentences. Use lists or headings only when requested. Respond "
+    "to casual remarks directly before offering advice or analyzing emotions. "
+    "Ask at most one question, only when it helps the conversation. Do not "
+    "invent the user's feelings or experiences."
+)
+
+
+def build_messages(
+    history: list[Message], current: str, system_prompt: str = DEFAULT_SYSTEM_PROMPT
+) -> list[Message]:
     if len(current.encode()) > MAX_MESSAGE_BYTES:
         raise ValueError(f"User message exceeds {MAX_MESSAGE_BYTES} UTF-8 bytes")
-    guidance = (
-        "Respond naturally and concisely in the user's language. Usually use one "
-        "or two sentences. Use lists or headings only when requested. Respond "
-        "to casual remarks directly before offering advice or analyzing emotions. "
-        "Ask at most one question, only when it helps the conversation. Do not "
-        "invent the user's feelings or experiences."
-    )
-    return [
-        {"role": "system", "content": guidance},
-        *history,
-        {"role": "user", "content": current},
-    ]
+    messages: list[Message] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    return [*messages, *history, {"role": "user", "content": current}]
+
+
+def split_system_prompt(messages: list[Message]) -> tuple[str, list[Message]]:
+    if messages and messages[0]["role"] == "system":
+        return messages[0]["content"], messages[1:]
+    return "", messages

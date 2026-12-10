@@ -13,7 +13,12 @@ from conversation.context import MAX_MESSAGE_BYTES
 from conversation.session import ConversationAction
 from ollama_client import Ollama
 from web.metrics import host_metrics
-from web.session import WebSession, recall_settings
+from web.session import (
+    MAX_SYSTEM_PROMPT_BYTES,
+    WebSession,
+    parse_system_prompt,
+    recall_settings,
+)
 
 ASSETS = Path(__file__).with_name("static")
 STATIC = {
@@ -196,11 +201,33 @@ class WebHandler(BaseHTTPRequestHandler):
             "/api/messages",
             "/api/conversation/new",
             "/api/recall/settings",
+            "/api/system-prompt",
         ):
             self._json(404, {"error": "Route not found."})
             return
         if self.headers.get_content_type() != "application/json":
             self._json(415, {"error": "Send a JSON message."})
+            return
+        if self.path == "/api/system-prompt":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= MAX_SYSTEM_PROMPT_BYTES * 6 + 64:
+                    raise ValueError("System prompt request is too large or empty.")
+                prompt = parse_system_prompt(json.loads(self.rfile.read(length)))
+            except ValueError:
+                self._json(
+                    400,
+                    {
+                        "error": f"Enter a system prompt of up to {MAX_SYSTEM_PROMPT_BYTES} UTF-8 bytes."
+                    },
+                )
+                return
+            try:
+                self.server.session.save_system_prompt(prompt)
+            except OSError:
+                self._json(503, {"error": "Unable to save the system prompt."})
+            else:
+                self._json(200, {"system_prompt": prompt})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))

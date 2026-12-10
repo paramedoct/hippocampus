@@ -118,14 +118,14 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .hud-diagnostics [data-state="hit"] { color: var(--accent); }
 .hud-diagnostics [data-state="error"] { color: var(--red); }
 .hud-diagnostics [data-state="busy"] { color: var(--amber); }
-.recall-tuning, #turn-details > .detail {
+.recall-tuning, .system-prompt, #turn-details > .detail {
   padding: .25rem 0; margin: 0; border: 0; border-radius: 0; background: transparent;
 }
-.recall-tuning > summary, #turn-details > .detail > summary {
+.recall-tuning > summary, .system-prompt > summary, #turn-details > .detail > summary {
   cursor: pointer; font-size: .8rem; color: var(--muted); font-weight: 600;
 }
-.recall-tuning > summary:hover, #turn-details > .detail > summary:hover,
-.recall-tuning[open] > summary, #turn-details > .detail[open] > summary { color: var(--text); }
+.recall-tuning > summary:hover, .system-prompt > summary:hover, #turn-details > .detail > summary:hover,
+.recall-tuning[open] > summary, .system-prompt[open] > summary, #turn-details > .detail[open] > summary { color: var(--text); }
 .recall-excerpt { margin: .65rem 0; padding-inline-start: .65rem; border-inline-start: 2px solid var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; }
 .score-label { color: var(--muted); font-size: .75rem; margin: .7rem 0 .25rem; }
 .score-row { display: grid; grid-template-columns: minmax(3rem, 1fr) minmax(0, 2fr) 3.1rem; align-items: center; gap: .45rem; font-size: .82rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -200,8 +200,11 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .recall-tuning label { color: var(--muted); font-size: .8rem; }
 .recall-tuning input { display: block; width: 100%; margin-top: .2rem; padding: .3rem .45rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 3px; }
 .recall-tuning button, #tuning-status { grid-column: 1 / -1; justify-self: start; }
-#tuning-status { color: var(--muted); font-size: .8rem; }
-#tuning-status:empty { display: none; }
+#tuning-status, #system-prompt-status { color: var(--muted); font-size: .8rem; }
+#tuning-status:empty, #system-prompt-status:empty { display: none; }
+
+.system-prompt form { display: grid; gap: .55rem; margin-top: .65rem; }
+.prompt-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 
 .memory-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .4rem; }
 .memory-edit { padding: .2rem .5rem; font-size: .78rem; }

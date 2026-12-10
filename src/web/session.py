@@ -11,6 +11,7 @@ from threading import Lock, Thread
 from time import monotonic
 
 from config import MIN_GAP, MIN_SCORE
+from conversation.context import DEFAULT_SYSTEM_PROMPT
 from conversation.session import (
     ConversationAction,
     ConversationRunner,
@@ -20,6 +21,17 @@ from conversation.session import (
 from events import Trace
 from memory import MemoryStore
 from ollama_client import Ollama, OllamaError
+
+MAX_SYSTEM_PROMPT_BYTES = 8000
+
+
+def parse_system_prompt(payload: object) -> str:
+    prompt = payload.get("system_prompt") if isinstance(payload, dict) else None
+    if isinstance(prompt, str) and len(prompt.encode()) <= MAX_SYSTEM_PROMPT_BYTES:
+        return prompt if prompt.strip() else ""
+    raise ValueError(
+        f"Enter a system prompt of up to {MAX_SYSTEM_PROMPT_BYTES} UTF-8 bytes."
+    )
 
 
 def recall_settings(payload: object) -> tuple[float, float]:
@@ -55,7 +67,13 @@ class WebSession:
             self.settings = recall_settings(
                 json.loads(self.settings_path.read_text(encoding="utf-8"))
             )
-        self.messages: Queue[str | ConversationAction | None] = Queue()
+        self.prompt_path = database.with_suffix(database.suffix + ".prompt.json")
+        self.system_prompt = DEFAULT_SYSTEM_PROMPT
+        if self.prompt_path.exists():
+            self.system_prompt = parse_system_prompt(
+                json.loads(self.prompt_path.read_text(encoding="utf-8"))
+            )
+        self.messages: Queue[TurnInput | ConversationAction | None] = Queue()
         self.events: list[dict[str, object]] = []
         self.pending_at: float | None = None
         self.draft = ""
@@ -69,7 +87,7 @@ class WebSession:
 
     def _run(self, ollama: Ollama, run: ConversationRunner) -> None:
         try:
-            run(self.store, ollama, self._read_input, self.settings)
+            run(self.store, ollama, self.messages.get, self.settings)
         except (OllamaError, OSError, sqlite3.Error, ValueError) as error:
             with self.lock:
                 self.error = str(error)
@@ -81,24 +99,28 @@ class WebSession:
 
     def save_settings(self, settings: tuple[float, float]) -> None:
         with self.lock:
-            with NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.settings_path.parent, delete=False
-            ) as file:
-                temporary = Path(file.name)
-                try:
-                    json.dump({"min_score": settings[0], "min_gap": settings[1]}, file)
-                    file.flush()
-                    temporary.replace(self.settings_path)
-                finally:
-                    temporary.unlink(missing_ok=True)
+            self._write_settings(
+                self.settings_path, {"min_score": settings[0], "min_gap": settings[1]}
+            )
             self.settings = settings
 
-    def _read_input(self) -> TurnInput | ConversationAction | None:
-        message = self.messages.get()
-        if not isinstance(message, str):
-            return message
+    def save_system_prompt(self, prompt: str) -> None:
         with self.lock:
-            return TurnInput(message, *self.settings)
+            self._write_settings(self.prompt_path, {"system_prompt": prompt})
+            self.system_prompt = prompt
+
+    @staticmethod
+    def _write_settings(path: Path, payload: dict[str, float] | dict[str, str]) -> None:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as file:
+            temporary = Path(file.name)
+            try:
+                json.dump(payload, file)
+                file.flush()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def _receive_chunk(self, text: str | None) -> None:
         with self.lock:
@@ -116,7 +138,12 @@ class WebSession:
             if self.pending_at is not None or self.closed:
                 return False
             self.pending_at = monotonic()
-            self.messages.put(message)
+            request = (
+                TurnInput(message, *self.settings, system_prompt=self.system_prompt)
+                if isinstance(message, str)
+                else message
+            )
+            self.messages.put(request)
             return True
 
     def snapshot(self, after: int) -> dict[str, object]:
@@ -135,6 +162,7 @@ class WebSession:
                     "min_score": self.settings[0],
                     "min_gap": self.settings[1],
                 },
+                "system_prompt": self.system_prompt,
                 "error": self.error,
                 "closed": self.closed,
             }

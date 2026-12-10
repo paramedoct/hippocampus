@@ -7,6 +7,7 @@ from datetime import date
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
+from conversation.context import split_system_prompt
 from ollama_client import Message, Ollama, Reply, ToolCall
 
 _QUESTION_START = re.compile(
@@ -140,13 +141,11 @@ def recall_messages(
         "Use the event_date and event_time "
         "from the tool result when available."
     )
-    return [
-        {
-            "role": "system",
-            "content": f"{memory_guidance}\n{temporal_guidance}\n\n{dialogue[0]['content']}",
-        },
-        *dialogue[1:],
-    ]
+    prompt, messages = split_system_prompt(dialogue)
+    system = f"{memory_guidance}\n{temporal_guidance}"
+    if prompt:
+        system += f"\n\n{prompt}"
+    return [{"role": "system", "content": system}, *messages]
 
 
 def route_with_tools(ollama: Ollama, messages: list[Message]) -> Reply:

@@ -6,7 +6,12 @@ from dataclasses import asdict
 from datetime import date, datetime
 from time import perf_counter
 
-from conversation.context import MAX_MESSAGE_BYTES, build_messages
+from conversation.context import (
+    DEFAULT_SYSTEM_PROMPT,
+    MAX_MESSAGE_BYTES,
+    build_messages,
+    split_system_prompt,
+)
 from memory.recall.routing import (
     RecallLookup,
     RecallRouter,
@@ -47,11 +52,12 @@ def respond_with_memory(
     min_score: float,
     min_gap: float,
     *,
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     router: RecallRouter | None = None,
     selector: RecallSelector | None = None,
 ) -> tuple[Reply, bool]:
     today = datetime.now(store.zone).date()
-    messages = build_messages(history, current)
+    messages = build_messages(history, current, system_prompt)
     overview = _EXPLICIT_ENTITY.fullmatch(current.strip()) if router is None else None
     if overview:
         name = overview["name"].strip()
@@ -273,9 +279,10 @@ def continue_with_memory(
         "Use available evidence even if another lookup is empty. If a requested past detail "
         "is still needed, ask briefly for it. Avoid stock memory disclaimers."
     )
-    system = f"{messages[0]['content']}\n\n{guidance}"
+    prompt, dialogue = split_system_prompt(messages)
+    system = f"{prompt}\n\n{guidance}" if prompt else guidance
     reply = ollama.chat(
-        [{"role": "system", "content": system}, *messages[1:]],
+        [{"role": "system", "content": system}, *dialogue],
         temperature=0,
         tool_result=(call, result),
     )
@@ -287,7 +294,7 @@ def continue_with_memory(
                 "role": "system",
                 "content": f"{system}\n\nSaved data: {json.dumps(result, ensure_ascii=False)}",
             },
-            *messages[1:],
+            *dialogue,
         ],
         temperature=0,
     )

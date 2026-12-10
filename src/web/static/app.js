@@ -25,6 +25,14 @@ let memoryRequest = null;
 const tuning = byId("recall-tuning");
 let tuningEdited = false;
 let tuningSaving = false;
+const promptForm = byId("system-prompt-form");
+const promptText = byId("system-prompt-text");
+const promptSave = byId("system-prompt-save");
+const promptRemove = byId("system-prompt-remove");
+const promptStatus = byId("system-prompt-status");
+let savedPrompt = null;
+let promptEdited = false;
+let promptSaving = false;
 
 function make(tag, className, text) {
   const node = document.createElement(tag);
@@ -530,7 +538,11 @@ function renderConnection() {
   const unavailable = sending || !connected || closed || busy !== null;
   byId("new-conversation").disabled = unavailable;
   tuning.querySelector("button").disabled = unavailable || tuningSaving;
-  byId("send").disabled = unavailable || !byId("message").value.trim();
+  const promptUnavailable = !connected || closed || savedPrompt === null || promptSaving;
+  promptText.disabled = savedPrompt === null || promptSaving;
+  promptSave.disabled = promptUnavailable || promptText.value === savedPrompt;
+  promptRemove.disabled = promptUnavailable || !savedPrompt;
+  byId("send").disabled = unavailable || promptSaving || !byId("message").value.trim();
 }
 
 function renderHostMetrics(metrics) {
@@ -554,6 +566,10 @@ async function poll() {
     if (state.recall_settings && !tuningEdited && !tuningSaving) {
       tuning.elements.namedItem("min_score").value = state.recall_settings.min_score;
       tuning.elements.namedItem("min_gap").value = state.recall_settings.min_gap;
+    }
+    if (typeof state.system_prompt === "string" && !promptSaving) {
+      savedPrompt = state.system_prompt;
+      if (!promptEdited) promptText.value = savedPrompt;
     }
     if (state.error) showError(state.error);
     else if (closed) showError("The chat has stopped. Restart the local inspector.");
@@ -676,5 +692,45 @@ tuning.addEventListener("submit", async (event) => {
     renderConnection();
   }
 });
+async function saveSystemPrompt(prompt) {
+  promptSaving = true;
+  promptStatus.textContent = "";
+  renderConnection();
+  try {
+    const response = await fetch("/api/system-prompt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ system_prompt: prompt }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    savedPrompt = result.system_prompt;
+    promptText.value = savedPrompt;
+    promptEdited = false;
+    promptStatus.textContent = savedPrompt
+      ? "Saved. Applies to the next message."
+      : "Removed. Applies to the next message.";
+  } catch (error) {
+    promptStatus.textContent = error.message;
+  } finally {
+    promptSaving = false;
+    renderConnection();
+  }
+}
+
+promptText.addEventListener("input", () => {
+  promptEdited = promptText.value !== savedPrompt;
+  promptStatus.textContent = "";
+  renderConnection();
+});
+promptForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!promptSave.disabled) saveSystemPrompt(promptText.value);
+});
+promptRemove.addEventListener("click", () => {
+  if (!promptRemove.disabled) saveSystemPrompt("");
+});
+
 renderSelection();
 poll();
