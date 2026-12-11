@@ -171,8 +171,19 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .consolidation-stage[data-state="running"]::before { background: var(--amber); border-color: var(--amber); }
 .consolidation-stage[data-state="error"]::before { background: var(--red); border-color: var(--red); }
 .consolidation-stage h4 { margin: 0; font-size: .875rem; overflow-wrap: anywhere; }
-.consolidation-details { margin-top: .15rem; }
-.consolidation-details > summary { width: fit-content; cursor: pointer; color: var(--blue); font-size: .8rem; }
+.consolidation-stage-title { font-size: .875rem; font-weight: 650; }
+.consolidation-details > summary { display: block; cursor: pointer; }
+.consolidation-details > summary::-webkit-details-marker { display: none; }
+.consolidation-details .consolidation-stage-title { color: var(--blue); }
+.consolidation-details > summary:hover .consolidation-stage-title { text-decoration: underline; }
+.consolidation-details .consolidation-stage-title::after {
+  content: ""; display: inline-block; width: .35em; height: .35em; margin-inline-start: .5em;
+  border-inline-end: 1px solid; border-block-end: 1px solid;
+  transform: translateY(-.15em) rotate(45deg);
+}
+.consolidation-details[open] .consolidation-stage-title::after {
+  transform: translateY(.05em) rotate(225deg);
+}
 .consolidation-content {
   display: grid; gap: .6rem; max-height: 24rem; overflow: auto;
   padding: .65rem; margin-top: .35rem; background: var(--panel);

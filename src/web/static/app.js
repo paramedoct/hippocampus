@@ -152,11 +152,31 @@ function consume(event) {
 }
 
 const consolidationStages = [
-  ["source", "Original conversation", "View conversation"],
-  ["summary", "1st compact", "View compacted conversation"],
-  ["entities", "Entity extraction", "View extracted memories"],
-  ["merge", "2nd compact", "View inputs and results"],
+  ["source", "Original conversation"],
+  ["summary", "1st compact"],
+  ["entities", "Entity extraction"],
+  ["merge", "2nd compact"],
 ];
+
+const consolidationClock = new Intl.DateTimeFormat("sv-SE", {
+  dateStyle: "short", timeStyle: "medium", hourCycle: "h23",
+});
+
+function consolidationTime(value, fallback = "Conversation") {
+  const date = new Date(value ?? NaN);
+  if (!Number.isFinite(date.getTime())) return document.createTextNode(fallback);
+  const time = make("time", "", consolidationClock.format(date));
+  time.dateTime = value;
+  return time;
+}
+
+function showStageContent(stage, content) {
+  if (!stage.details.parentNode) {
+    stage.details.firstElementChild.append(stage.heading);
+    stage.row.append(stage.details);
+  }
+  stage.content.append(content);
+}
 
 function setStage(stage, state, label) {
   stage.row.dataset.state = state;
@@ -175,8 +195,9 @@ function conversationInput({ conversation = [], earlier = [] }) {
   const content = document.createDocumentFragment();
   for (const [index, turn] of [...earlier, ...conversation].entries()) {
     const item = make("div", "consolidation-turn");
-    const label = index < earlier.length ? "Context turn" : "Turn";
-    const meta = make("p", "memory-meta", `${label} #${turn.id} · ${turn.spoken_at}`);
+    const meta = make("p", "memory-meta");
+    if (index < earlier.length) meta.append("Context · ");
+    meta.append(consolidationTime(turn.spoken_at, ""));
     item.append(meta, consolidationText("User", turn.user));
     if (turn.assistant != null) item.append(consolidationText("Assistant", turn.assistant));
     content.append(item);
@@ -189,35 +210,32 @@ function startConsolidation(event) {
   const log = byId("consolidation-log");
   const article = make("article", "consolidation-job");
   const header = make("header", "consolidation-header");
-  const title = count === 1 ? `Turn #${id}` : `Conversation #${id} · ${count} turns`;
+  const title = make("h3");
+  title.append(consolidationTime(context?.conversation?.[0]?.spoken_at ?? event.at));
   const status = make("span", "consolidation-status", "Processing");
   status.setAttribute("role", "status");
   status.dataset.state = "running";
-  header.append(make("h3", "", title), status);
+  header.append(title, status);
   const flow = make("ol", "consolidation-flow");
   const stages = new Map();
-  for (const [key, label, disclosure] of consolidationStages) {
+  for (const [key, label] of consolidationStages) {
     const row = make("li", "consolidation-stage");
-    const heading = make("div", "consolidation-stage-heading");
+    const heading = make("span", "consolidation-stage-heading");
     const stageStatus = make("span", "consolidation-status");
-    heading.append(make("h4", "", label), stageStatus);
+    heading.append(make("span", "consolidation-stage-title", label), stageStatus);
     const details = make("details", "consolidation-details");
     const content = make("div", "consolidation-content");
-    details.append(make("summary", "", disclosure), content);
-    details.hidden = true;
+    details.append(make("summary"), content);
     row.append(heading);
-    if (key === "merge") row.append(make("p", "memory-meta", "Existing memory + new memory"));
-    row.append(details);
     flow.append(row);
-    const stage = { row, status: stageStatus, details, content };
+    const stage = { row, heading, status: stageStatus, details, content };
     stages.set(key, stage);
     setStage(stage, "pending", "Pending");
   }
   const source = stages.get("source");
   setStage(source, "complete", `${count} ${count === 1 ? "turn" : "turns"}`);
   if (context) {
-    source.content.append(conversationInput(context));
-    source.details.hidden = false;
+    showStageContent(source, conversationInput(context));
   }
   if (legacy) setStage(stages.get("summary"), "skipped", "Skipped · legacy turn");
   article.append(header, flow);
@@ -238,15 +256,13 @@ function updateConsolidationStage(job, event) {
   job.active = null;
   let label = "Complete";
   if (event.stage === "summary" && event.context) {
-    stage.content.append(make("p", "consolidation-text", event.context.text || "No summary generated."));
-    stage.details.hidden = false;
+    showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
   } else if (event.stage === "entities" && event.context) {
     const memories = event.context.memories;
     label = memories.length ? `${memories.length} ${memories.length === 1 ? "entity" : "entities"}` : "No memories extracted";
     for (const { entity, text } of memories) {
-      stage.content.append(consolidationText(entity, text || "Forget this memory"));
+      showStageContent(stage, consolidationText(entity, text || "Forget this memory"));
     }
-    stage.details.hidden = !memories.length;
   } else if (event.stage === "merge") {
     label = job.records.size ? "Complete" : "No memories to merge";
     job.status.textContent = "Awaiting save";
@@ -265,8 +281,7 @@ function updateConsolidationRecord(job, event) {
       consolidationText("New memory", context.new || "Forget this memory"),
     );
     record.append(make("h4", "", entity), inputs);
-    stage.content.append(record);
-    stage.details.hidden = false;
+    showStageContent(stage, record);
     job.records.set(entity, record);
     setStage(stage, "running", event.compact ? `Compacting ${entity}` : `Reviewing ${entity}`);
   } else if (event.status === "complete" && context) {
