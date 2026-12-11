@@ -31,6 +31,7 @@ class MemoryWorker:
             self.wake.clear()
             if self.closed.wait(0.25) or not self.idle.is_set():
                 continue
+            turn_id = None
             try:
                 conversation, earlier = self.store.pending_conversation()
                 if not conversation:
@@ -38,7 +39,29 @@ class MemoryWorker:
                 turns = [turn for turn, _ in conversation]
                 turn_id = turns[0].id
                 self.ollama.debug(
-                    "memory.extraction_started", turn_id=turn_id, turns=len(turns)
+                    "memory.extraction_started",
+                    turn_id=turn_id,
+                    turns=len(turns),
+                    legacy=earlier is not None,
+                    detail={
+                        "conversation": [
+                            {
+                                "id": turn.id,
+                                "spoken_at": turn.spoken_at,
+                                "user": turn.text,
+                                "assistant": answer,
+                            }
+                            for turn, answer in conversation
+                        ],
+                        "earlier": [
+                            {
+                                "id": turn.id,
+                                "spoken_at": turn.spoken_at,
+                                "user": turn.text,
+                            }
+                            for turn in earlier or ()
+                        ],
+                    },
                 )
                 snapshot = self.store.notes()
                 edits = (
@@ -60,10 +83,18 @@ class MemoryWorker:
                         turns=len(turns),
                         changes=len(edits),
                     )
+                else:
+                    self.ollama.debug(
+                        "memory.extraction_postponed",
+                        turn_id=turn_id,
+                        error_type="Memory snapshot changed",
+                    )
                 self.wake.set()
             except (OllamaError, OSError, sqlite3.Error) as error:
                 self.ollama.debug(
-                    "memory.extraction_postponed", error_type=type(error).__name__
+                    "memory.extraction_postponed",
+                    turn_id=turn_id,
+                    error_type=type(error).__name__,
                 )
                 if self.closed.wait(5):
                     return

@@ -191,7 +191,15 @@ def consolidate_conversation(
         },
         ensure_ascii=False,
     )
+    ollama.debug("memory.consolidation_stage", stage="summary", status="running")
     summary = _compact_text(ollama, _CONVERSATION_SUMMARY, payload)
+    ollama.debug(
+        "memory.consolidation_stage",
+        stage="summary",
+        status="complete",
+        detail={"text": summary},
+    )
+    ollama.debug("memory.consolidation_stage", stage="entities", status="running")
     reply = ollama.chat(
         [
             {"role": "system", "content": _CONVERSATION_EXTRACTION},
@@ -229,16 +237,16 @@ def consolidate_conversation(
             key, name = "user", USER_ENTITY
         _, facts = grouped.setdefault(key, (name, []))
         text = text.strip()
-        if text:
+        if text and text not in facts:
             facts.append(text)
 
+    _trace_entities(ollama, grouped)
+    ollama.debug("memory.consolidation_stage", stage="merge", status="running")
     last_turn = turns[-1][0]
     edits: list[MemoryEdit] = []
     for key, (name, facts) in grouped.items():
         prior = notes.get(key)
-        text = "\n".join(dict.fromkeys(facts))
-        if prior and text:
-            text = _compact(ollama, prior.entities[0], prior.text, text)
+        text = _merge_record(ollama, name, prior, "\n".join(facts))
         if prior and not text:
             edits.append(MemoryEdit("remove", last_turn.id, prior.id))
         elif text and (prior is None or text != prior.text):
@@ -260,7 +268,61 @@ def consolidate_conversation(
                     timing,
                 )
             )
+    ollama.debug("memory.consolidation_stage", stage="merge", status="complete")
     return edits
+
+
+def _trace_entities(ollama: Ollama, grouped: dict[str, tuple[str, list[str]]]) -> None:
+    ollama.debug(
+        "memory.consolidation_stage",
+        stage="entities",
+        status="complete",
+        detail={
+            "memories": [
+                {"entity": name, "text": "\n".join(facts)}
+                for name, facts in grouped.values()
+            ]
+        },
+    )
+
+
+def _merge_record(
+    ollama: Ollama,
+    name: str,
+    prior: Memory | None,
+    new: str,
+    excerpts: set[str] | None = None,
+) -> str:
+    if prior:
+        name = prior.entities[0]
+    existing = prior.text if prior else None
+    compact = existing is not None and bool(new)
+    ollama.debug(
+        "memory.consolidation_record",
+        entity=name,
+        status="running",
+        compact=compact,
+        detail={"existing": existing, "new": new},
+    )
+    result = (
+        _compact(ollama, name, existing, new, excerpts)
+        if existing is not None and new
+        else new
+    )
+    if not result:
+        action = "remove" if prior else "unchanged"
+    elif prior:
+        action = "unchanged" if result == existing else "replace"
+    else:
+        action = "add"
+    ollama.debug(
+        "memory.consolidation_record",
+        entity=name,
+        status="complete",
+        action=action,
+        detail={"text": result},
+    )
+    return result
 
 
 def _compact_text(ollama: Ollama, prompt: str, payload: str) -> str:
@@ -316,6 +378,7 @@ def extract_memories(
     existing: Sequence[Memory],
     zone: ZoneInfo,
 ) -> list[MemoryEdit]:
+    ollama.debug("memory.consolidation_stage", stage="entities", status="running")
     new_turn = {"text": source.text}
     if any(match.group("relative") for match in DATE_PATTERN.finditer(source.text)):
         new_turn["spoken_at"] = source.spoken_at
@@ -392,13 +455,17 @@ def extract_memories(
             if fact is not None and fact not in facts:
                 facts.append(fact)
 
+    _trace_entities(
+        ollama, {key: (name, facts) for key, (name, facts) in grouped.items() if facts}
+    )
+    ollama.debug("memory.consolidation_stage", stage="merge", status="running")
     edits = []
     for key, (name, facts) in grouped.items():
         prior = notes.get(key)
         if not facts:
             continue
         new = "\n".join(facts)
-        record = _compact(ollama, name, prior.text, new, excerpts) if prior else new
+        record = _merge_record(ollama, name, prior, new, excerpts)
         if prior and record == prior.text:
             continue
         if prior and not record:
@@ -424,4 +491,5 @@ def extract_memories(
                 timing,
             )
         )
+    ollama.debug("memory.consolidation_stage", stage="merge", status="complete")
     return edits

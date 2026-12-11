@@ -19,7 +19,7 @@
         <div class="tabs" role="tablist" aria-label="Workspace views">
           <button id="tab-chat" type="button" role="tab" aria-controls="view-chat" aria-selected="true">Conversation</button>
           <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Memory</button>
-          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1">Extraction</button>
+          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1">Consolidation</button>
         </div>
         <button class="pill follow" id="new-conversation" type="button" disabled>New chat</button>
       </header>
@@ -43,8 +43,8 @@
         </div>
       </div>
       <div id="view-consolidation" class="workspace-view browse-view" role="tabpanel" tabindex="0" aria-labelledby="tab-consolidation" hidden>
-        <p id="consolidation-empty" class="empty-state">Waiting for a background memory review.</p>
-        <div id="consolidation-log" class="event-log"></div>
+        <p id="consolidation-empty" class="empty-state">Start a new chat to consolidate the current conversation into memories.</p>
+        <div id="consolidation-log"></div>
       </div>
     </section>
     <section class="panel inspector" aria-labelledby="inspect-heading">

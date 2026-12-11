@@ -388,6 +388,61 @@ class WebSessionTest(unittest.TestCase):
                     stages, ["compact conversation", "extract", "compact entity"]
                 )
                 self.assertEqual(
+                    [
+                        (event["stage"], event["status"])
+                        for event in second.events
+                        if event["event"] == "memory.consolidation_stage"
+                    ],
+                    [
+                        ("summary", "running"),
+                        ("summary", "complete"),
+                        ("entities", "running"),
+                        ("entities", "complete"),
+                        ("merge", "running"),
+                        ("merge", "complete"),
+                    ],
+                )
+                started = self.wait_for_event(second, "memory.extraction_started")
+                source = started["context"]
+                assert isinstance(source, dict)
+                self.assertEqual(
+                    [(row["user"], row["assistant"]) for row in source["conversation"]],
+                    [(fact, "Okay."), (followup, "Okay.")],
+                )
+                results = [
+                    event["context"]
+                    for event in second.events
+                    if event["event"] == "memory.consolidation_stage"
+                    and event["status"] == "complete"
+                    and event["stage"] != "merge"
+                ]
+                self.assertEqual(
+                    results,
+                    [
+                        {"text": compacted_conversation},
+                        {
+                            "memories": [
+                                {"entity": "User", "text": new_memory},
+                                {"entity": "Cedar Studio", "text": summary},
+                            ]
+                        },
+                    ],
+                )
+                records = [
+                    (event["entity"], event.get("action"), event["context"])
+                    for event in second.events
+                    if event["event"] == "memory.consolidation_record"
+                ]
+                self.assertEqual(
+                    records,
+                    [
+                        ("User", None, {"existing": previous, "new": new_memory}),
+                        ("User", "replace", {"text": user_memory}),
+                        ("Cedar Studio", None, {"existing": None, "new": summary}),
+                        ("Cedar Studio", "add", {"text": summary}),
+                    ],
+                )
+                self.assertEqual(
                     second.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
                 )
                 self.assertEqual(second.store.notes("User")[0].text, user_memory)

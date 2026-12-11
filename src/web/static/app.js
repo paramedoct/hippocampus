@@ -4,7 +4,6 @@ const byId = (id) => document.getElementById(id);
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const turns = new Map();
 const emptyChat = byId("empty-chat").cloneNode(true);
-const background = [];
 let memory = { records: [] };
 const deletingMemories = new Set();
 const memoryEditor = byId("memory-editor");
@@ -21,7 +20,8 @@ let sending = false;
 let connected = false;
 let closed = false;
 let draftMessage = null;
-let memoryRequest = null;
+let consolidation = null;
+let consolidationEvent = null;
 const tuning = byId("recall-tuning");
 let tuningEdited = false;
 let tuningSaving = false;
@@ -136,10 +136,6 @@ function consume(event) {
   }
   if (event.scope === "background") {
     consumeConsolidation(event);
-    if (event.event !== "ollama.thinking") {
-      background.push(event);
-      if (background.length > 30) background.shift();
-    }
   }
   if (event.event === "context.restored") {
     for (const message of event.context?.history || []) addMessage(message.role, message.content);
@@ -155,43 +151,151 @@ function consume(event) {
   }
 }
 
-function addConsolidationEntry(entry) {
-  byId("consolidation-empty").hidden = true;
+const consolidationStages = [
+  ["source", "Original conversation", "View conversation"],
+  ["summary", "1st compact", "View compacted conversation"],
+  ["entities", "Entity extraction", "View extracted memories"],
+  ["merge", "2nd compact", "View inputs and results"],
+];
+
+function setStage(stage, state, label) {
+  stage.row.dataset.state = state;
+  stage.status.textContent = label;
+  if (state === "running") stage.row.setAttribute("aria-current", "step");
+  else stage.row.removeAttribute("aria-current");
+}
+
+function consolidationText(label, text) {
+  const block = make("div", "consolidation-block");
+  block.append(make("h4", "", label), make("p", "consolidation-text", text));
+  return block;
+}
+
+function conversationInput({ conversation = [], earlier = [] }) {
+  const content = document.createDocumentFragment();
+  for (const [index, turn] of [...earlier, ...conversation].entries()) {
+    const item = make("div", "consolidation-turn");
+    const label = index < earlier.length ? "Context turn" : "Turn";
+    const meta = make("p", "memory-meta", `${label} #${turn.id} · ${turn.spoken_at}`);
+    item.append(meta, consolidationText("User", turn.user));
+    if (turn.assistant != null) item.append(consolidationText("Assistant", turn.assistant));
+    content.append(item);
+  }
+  return content;
+}
+
+function startConsolidation(event) {
+  const { turn_id: id, turns: count, legacy, context } = event;
   const log = byId("consolidation-log");
-  log.prepend(entry);
+  const article = make("article", "consolidation-job");
+  const header = make("header", "consolidation-header");
+  const title = count === 1 ? `Turn #${id}` : `Conversation #${id} · ${count} turns`;
+  const status = make("span", "consolidation-status", "Processing");
+  status.setAttribute("role", "status");
+  status.dataset.state = "running";
+  header.append(make("h3", "", title), status);
+  const flow = make("ol", "consolidation-flow");
+  const stages = new Map();
+  for (const [key, label, disclosure] of consolidationStages) {
+    const row = make("li", "consolidation-stage");
+    const heading = make("div", "consolidation-stage-heading");
+    const stageStatus = make("span", "consolidation-status");
+    heading.append(make("h4", "", label), stageStatus);
+    const details = make("details", "consolidation-details");
+    const content = make("div", "consolidation-content");
+    details.append(make("summary", "", disclosure), content);
+    details.hidden = true;
+    row.append(heading);
+    if (key === "merge") row.append(make("p", "memory-meta", "Existing memory + new memory"));
+    row.append(details);
+    flow.append(row);
+    const stage = { row, status: stageStatus, details, content };
+    stages.set(key, stage);
+    setStage(stage, "pending", "Pending");
+  }
+  const source = stages.get("source");
+  setStage(source, "complete", `${count} ${count === 1 ? "turn" : "turns"}`);
+  if (context) {
+    source.content.append(conversationInput(context));
+    source.details.hidden = false;
+  }
+  if (legacy) setStage(stages.get("summary"), "skipped", "Skipped · legacy turn");
+  article.append(header, flow);
+  byId("consolidation-empty").hidden = true;
+  log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
+  return { id, stages, status, active: null, records: new Map() };
+}
+
+function updateConsolidationStage(job, event) {
+  const stage = job.stages.get(event.stage);
+  if (!stage) return;
+  if (event.status === "running") {
+    job.active = stage;
+    setStage(stage, "running", "Running");
+    return;
+  }
+  job.active = null;
+  let label = "Complete";
+  if (event.stage === "summary" && event.context) {
+    stage.content.append(make("p", "consolidation-text", event.context.text || "No summary generated."));
+    stage.details.hidden = false;
+  } else if (event.stage === "entities" && event.context) {
+    const memories = event.context.memories;
+    label = memories.length ? `${memories.length} ${memories.length === 1 ? "entity" : "entities"}` : "No memories extracted";
+    for (const { entity, text } of memories) {
+      stage.content.append(consolidationText(entity, text || "Forget this memory"));
+    }
+    stage.details.hidden = !memories.length;
+  } else if (event.stage === "merge") {
+    label = job.records.size ? "Complete" : "No memories to merge";
+    job.status.textContent = "Awaiting save";
+  }
+  setStage(stage, "complete", label);
+}
+
+function updateConsolidationRecord(job, event) {
+  const stage = job.stages.get("merge");
+  const { entity, context } = event;
+  if (event.status === "running" && context) {
+    const record = make("div", "consolidation-record");
+    const inputs = make("div", "consolidation-inputs");
+    inputs.append(
+      consolidationText("Existing memory", context.existing ?? "No existing memory"),
+      consolidationText("New memory", context.new || "Forget this memory"),
+    );
+    record.append(make("h4", "", entity), inputs);
+    stage.content.append(record);
+    stage.details.hidden = false;
+    job.records.set(entity, record);
+    setStage(stage, "running", event.compact ? `Compacting ${entity}` : `Reviewing ${entity}`);
+  } else if (event.status === "complete" && context) {
+    const actions = { add: "Add", replace: "Update", remove: "Remove", unchanged: "No change" };
+    const label = `Result · ${actions[event.action]}`;
+    job.records.get(entity)?.append(consolidationText(label, context.text || "No memory remains"));
+  }
 }
 
 function consumeConsolidation(event) {
-  if (event.event === "ollama.request" && event.endpoint === "/api/chat") {
-    const request = event.context?.request;
-    const label = "Extract entity memories";
-    const article = make("article", "event");
-    const status = make("p", "event-summary", request?.think ? "Reasoning" : "Waiting for model");
-    const input = request?.messages?.at(-1)?.content;
-    if (input) {
-      const details = make("details");
-      details.append(make("summary", "", "Review input"), make("pre", "consolidation-text", input));
-      article.append(make("strong", "event-title", label), status, details);
-    } else {
-      article.append(make("strong", "event-title", label), status);
+  if (event.event.startsWith("memory.extraction_")) consolidationEvent = event;
+  if (event.event === "memory.extraction_started") {
+    consolidation = startConsolidation(event);
+  } else if (consolidation && event.event === "memory.consolidation_stage") {
+    updateConsolidationStage(consolidation, event);
+  } else if (consolidation && event.event === "memory.consolidation_record") {
+    updateConsolidationRecord(consolidation, event);
+  } else if (consolidation && event.turn_id === consolidation.id) {
+    if (event.event === "memory.extraction_finished") {
+      const count = event.changes;
+      consolidation.status.textContent = count ? `${count} ${count === 1 ? "change" : "changes"} saved` : "No changes";
+      consolidation.status.dataset.state = "complete";
+      consolidation = null;
+    } else if (event.event === "memory.extraction_postponed") {
+      consolidation.status.textContent = `Retry pending · ${event.error_type}`;
+      consolidation.status.dataset.state = "error";
+      if (consolidation.active) setStage(consolidation.active, "error", "Interrupted");
+      consolidation = null;
     }
-    const thinking = make("pre", "consolidation-text");
-    const result = make("pre", "consolidation-text");
-    article.append(thinking, result);
-    memoryRequest = { status, thinking, result };
-    addConsolidationEntry(article);
-  } else if (event.event === "ollama.thinking" && memoryRequest && event.context?.text) {
-    memoryRequest.thinking.append(document.createTextNode(event.context.text));
-  } else if (event.endpoint === "/api/chat" && memoryRequest &&
-    ["ollama.response", "ollama.error"].includes(event.event)) {
-    memoryRequest.status.textContent = event.event === "ollama.error"
-      ? `Request failed · ${duration(event.elapsed_ms)}`
-      : `${event.stop_reason === "length" ? "Output limit reached" : "Completed"} · ${duration(event.elapsed_ms)}`;
-    memoryRequest.result.textContent = event.context?.message?.content || "";
-    memoryRequest = null;
-  } else if (event.event.startsWith("memory.extraction_")) {
-    addConsolidationEntry(card(event));
   }
 }
 
@@ -242,9 +346,6 @@ function eventSummary(event) {
     }
     case "memory.skipped": return event.reason.replaceAll("_", " ");
     case "memory.disabled": return "Memory disabled";
-    case "memory.extraction_started": return `Reviewing turn #${event.turn_id}`;
-    case "memory.extraction_finished": return `Turn #${event.turn_id} · ${event.changes} changes`;
-    case "memory.extraction_postponed": return event.error_type;
     case "turn.finished": return `${duration(event.elapsed_ms)} total · ${event.eligible_for_next_context ? "in next context" : "excluded from next context"}${event.output_limit_reached ? " · output limit reached" : ""}`;
     default: return event.elapsed_ms == null ? "" : duration(event.elapsed_ms);
   }
@@ -291,7 +392,7 @@ function renderTurn(events) {
   const followup = find("tool.followup");
   const rejected = find("tool.rejected");
   const finished = find("turn.finished");
-  const job = background.filter((event) => event.event.startsWith("memory.extraction_")).at(-1);
+  const job = consolidationEvent;
 
   const recallStatus = byId("status-recall");
   recallStatus.textContent = "-";
@@ -356,7 +457,7 @@ function renderTurn(events) {
     toolValue.title = tool?.tool ?? "";
   }
 
-  const backgroundStatus = job?.event === "memory.extraction_started" ? "Reviewing turn"
+  const backgroundStatus = job?.event === "memory.extraction_started" ? "Consolidating"
     : job?.event === "memory.extraction_postponed" ? "Postponed"
     : job?.event === "memory.extraction_finished" ? "Saved" : "Idle";
   const backgroundValue = byId("status-background");

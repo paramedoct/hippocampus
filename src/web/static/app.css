@@ -59,7 +59,6 @@ pre, code { font-family: inherit; }
 .browse-view { padding: 1rem clamp(1rem, 3vw, 1.75rem); }
 .workspace-view:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .memory-view { padding: .75rem 1rem; }
-#consolidation-log { margin-top: 0; }
 .transcript { padding: clamp(1.15rem, 4vw, 2.75rem); }
 .empty-chat { display: grid; place-items: center; height: 100%; text-align: center; }
 .empty-chat h3 { font-weight: 550; font-size: clamp(1.25rem, 3vw, 1.9rem); letter-spacing: -.035em; }
@@ -140,8 +139,56 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .event-log .event:last-child { margin-bottom: 0; }
 #inspect-heading { scroll-margin-top: .5rem; }
 .empty-state { color: var(--muted); padding: .4rem 0; font-size: .875rem; }
-.consolidation-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; font: inherit; }
-.consolidation-text:empty { display: none; }
+#consolidation-log { display: grid; gap: .85rem; }
+.consolidation-job {
+  min-width: 0; padding: .85rem 1rem;
+  background: var(--layer); border: 1px solid var(--line); border-radius: 6px;
+}
+.consolidation-header, .consolidation-stage-heading {
+  display: flex; justify-content: space-between; align-items: baseline;
+  flex-wrap: wrap; gap: .15rem .75rem;
+}
+.consolidation-header { padding-bottom: .65rem; border-bottom: 1px solid var(--line); }
+.consolidation-header h3 { font-size: .95rem; }
+.consolidation-status { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.consolidation-stage[data-state="complete"] .consolidation-status,
+.consolidation-status[data-state="complete"] { color: var(--accent); }
+.consolidation-stage[data-state="running"] .consolidation-status,
+.consolidation-status[data-state="running"] { color: var(--amber); }
+.consolidation-stage[data-state="error"] .consolidation-status,
+.consolidation-status[data-state="error"] { color: var(--red); }
+.consolidation-flow { margin: .75rem 0 0 .3rem; padding: 0; list-style: none; }
+.consolidation-stage {
+  position: relative; padding: 0 0 .8rem 1rem; border-inline-start: 1px solid var(--line);
+}
+.consolidation-stage:last-child { padding-bottom: 0; border-color: transparent; }
+.consolidation-stage::before {
+  content: ""; position: absolute; inset-block-start: .4rem; inset-inline-start: -.29rem;
+  width: .5rem; height: .5rem; border-radius: 50%; background: var(--layer);
+  border: 1px solid var(--muted);
+}
+.consolidation-stage[data-state="complete"]::before { background: var(--accent); border-color: var(--accent); }
+.consolidation-stage[data-state="running"]::before { background: var(--amber); border-color: var(--amber); }
+.consolidation-stage[data-state="error"]::before { background: var(--red); border-color: var(--red); }
+.consolidation-stage h4 { margin: 0; font-size: .875rem; overflow-wrap: anywhere; }
+.consolidation-details { margin-top: .15rem; }
+.consolidation-details > summary { width: fit-content; cursor: pointer; color: var(--blue); font-size: .8rem; }
+.consolidation-content {
+  display: grid; gap: .6rem; max-height: 24rem; overflow: auto;
+  padding: .65rem; margin-top: .35rem; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 4px;
+}
+.consolidation-turn, .consolidation-record { display: grid; gap: .4rem; min-width: 0; }
+.consolidation-turn + .consolidation-turn, .consolidation-record + .consolidation-record {
+  border-top: 1px solid var(--line); padding-top: .6rem;
+}
+.consolidation-block { min-width: 0; }
+.consolidation-block h4 { color: var(--muted); font-size: .8rem; }
+.consolidation-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; }
+.consolidation-inputs {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .4rem .7rem;
+}
 .event, .detail { padding: .62rem .7rem; margin-bottom: .55rem; background: var(--layer); border: 1px solid var(--line); border-radius: 4px; }
 .event-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
 .event-badge { color: var(--blue); font-size: .875rem; text-transform: uppercase; font-weight: 650; }
