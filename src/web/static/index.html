@@ -47,8 +47,10 @@
         <div id="chat-error" class="chat-error" role="alert" hidden></div>
         <form id="composer" class="composer">
           <label class="visually-hidden" for="message">Message</label>
-          <textarea id="message" rows="2" placeholder="Write a message…" required></textarea>
-          <button class="send" type="submit" id="send" disabled>Send</button>
+          <textarea id="message" rows="1" placeholder="대답을 입력하세요…" required></textarea>
+          <button class="send" type="submit" id="send" aria-label="Send" title="Send" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+          </button>
         </form>
       </div>
       <div id="view-memory" class="workspace-view browse-view memory-view" role="tabpanel" tabindex="0" aria-labelledby="tab-memory" hidden>

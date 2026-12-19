@@ -584,7 +584,10 @@ function selectTab(name, focus = false) {
     byId(tab.getAttribute("aria-controls")).hidden = !active;
     if (active && focus) tab.focus();
   }
-  if (name === "chat") transcript.scrollTop = Math.min(chatScrollTop, transcript.scrollHeight);
+  if (name === "chat") {
+    resizeMessage();
+    transcript.scrollTop = Math.min(chatScrollTop, transcript.scrollHeight);
+  }
   if (name === "memory") refreshMemory().catch(() => {
     byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read stored memories."));
   });
@@ -601,7 +604,7 @@ function renderConnection() {
   promptText.disabled = savedPrompt === null || promptSaving;
   promptSave.disabled = promptUnavailable || promptText.value === savedPrompt;
   promptRemove.disabled = promptUnavailable || !savedPrompt;
-  byId("send").textContent = sending || busy !== null ? "…" : "Send";
+  byId("send").setAttribute("aria-busy", String(sending || busy !== null));
   byId("send").disabled = unavailable || promptSaving || !byId("message").value.trim();
 }
 
@@ -673,7 +676,20 @@ tabs.forEach((tab, index) => {
   });
 });
 byId("memory-filter").addEventListener("input", renderMemory);
-byId("message").addEventListener("input", renderConnection);
+function resizeMessage() {
+  const field = byId("message");
+  if (!field.clientWidth) return;
+  field.style.height = "auto";
+  const borders = field.offsetHeight - field.clientHeight;
+  field.style.height = `${field.scrollHeight + borders}px`;
+}
+
+byId("message").addEventListener("input", () => {
+  resizeMessage();
+  renderConnection();
+});
+window.addEventListener("resize", resizeMessage);
+resizeMessage();
 byId("message").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -693,7 +709,10 @@ async function submitChatAction(path, payload) {
     });
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || "Unable to update the conversation.");
-    if (!payload.message || input.value.trim() === payload.message) input.value = "";
+    if (!payload.message || input.value.trim() === payload.message) {
+      input.value = "";
+      resizeMessage();
+    }
     busy = 0;
     input.focus();
   } catch (error) {
