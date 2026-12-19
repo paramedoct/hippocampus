@@ -331,10 +331,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .profile-actions { display: flex; gap: 8px; }
 #profile-reset { margin-inline-end: auto; }
 
-@media (min-width: 1180px) {
-  .stage-workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 55%) minmax(0, 1fr); }
-  .stage-workspace .conversation { grid-column: 2; }
-}
 .agent-stage {
   flex: 0 0 clamp(120px, 28dvh, 270px);
   min-height: 0;
