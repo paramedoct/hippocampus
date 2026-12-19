@@ -86,7 +86,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   background:#0e1126b8;
   backdrop-filter:blur(12px);
 }
-.overlay .tabs { width:auto; gap:2px; }
+.overlay .tabs { display: flex; gap: 2px; }
 .overlay button {
   display:grid; place-items:center; padding:0; margin:0;
   width:38px; height:38px; border-radius:50%;
