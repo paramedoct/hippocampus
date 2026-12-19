@@ -3,7 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const turns = new Map();
-const emptyChat = byId("empty-chat").cloneNode(true);
+const dialogue = byId("dialogue");
 let memory = { records: [] };
 const deletingMemories = new Set();
 const memoryEditor = byId("memory-editor");
@@ -19,7 +19,7 @@ let busy = null;
 let sending = false;
 let connected = false;
 let closed = false;
-let draftMessage = null;
+let lastDraft = "";
 let consolidation = null;
 let consolidationEvent = null;
 const tuning = byId("recall-tuning");
@@ -50,78 +50,22 @@ function showDuration(id, ms) {
   byId(id).textContent = Number.isFinite(ms) ? `${Math.round(ms)} ms` : "-";
 }
 
-function updateTranscript(update, forceScroll = false) {
-  const transcript = byId("transcript");
-  if (view !== "chat") {
-    update(transcript);
-    if (forceScroll) chatScrollTop = Infinity;
-    return;
-  }
-  const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
-  update(transcript);
-  if (atBottom || forceScroll) transcript.scrollTop = transcript.scrollHeight;
-}
-
 function renderDraft(text) {
-  stageAvatar.classList.toggle("speaking", Boolean(text));
-  if (!text && !draftMessage) return;
-  if (draftMessage?.querySelector(".bubble").textContent === text) return;
-  updateTranscript((transcript) => {
-    if (!text) {
-      draftMessage.remove();
-      draftMessage = null;
-      return;
-    }
-    if (!draftMessage) {
-      draftMessage = make("article", "message assistant draft");
-      draftMessage.setAttribute("aria-live", "off");
-      const meta = make("div", "message-meta");
-      meta.append(make("span", "profile-display-name", agentProfile.display_name));
-      draftMessage.append(meta, make("div", "bubble"));
-      transcript.append(draftMessage);
-    }
-    draftMessage.querySelector(".bubble").textContent = text;
-  });
+  if (!text || text === lastDraft) return;
+  if (!lastDraft) byId("transcript").scrollTop = 0;
+  lastDraft = text;
+  dialogue.classList.add("draft");
+  dialogue.textContent = text;
 }
 
-function addMessage(role, text, turn = null, limited = false) {
-  byId("empty-chat")?.remove();
-  const message = make("article", `message ${role === "user" ? "user" : "assistant"}`);
-  const meta = make("div", "message-meta");
-  if (role === "user") meta.append(make("span", "", "You"));
-  else meta.append(make("span", "profile-display-name", agentProfile.display_name));
-  if (turn !== null) {
-    const link = make("button", "turn-link", `#${turn}`);
-    link.setAttribute("aria-label", `Inspect turn ${turn}`);
-    link.type = "button";
-    link.dataset.turn = turn;
-    link.setAttribute("aria-pressed", String(selection === turn));
-    link.addEventListener("click", () => {
-      selection = turn;
-      follow = false;
-      renderSelection();
-      if (window.matchMedia("(max-width: 760px)").matches) {
-        byId("inspect-heading").scrollIntoView({ block: "start" });
-      }
-    });
-    meta.append(link);
-  }
-  const bubble = make("div", "bubble");
-  if (role === "assistant" && typeof renderResponse === "function") {
-    renderResponse(bubble, text || "No response text");
-  } else {
-    bubble.textContent = text;
-  }
-  if (limited) bubble.append(make("span", "limit", "Output limit reached"));
-  message.append(meta, bubble);
-  updateTranscript((transcript) => {
-    if (role === "assistant" && draftMessage) {
-      draftMessage.replaceWith(message);
-      draftMessage = null;
-    } else {
-      transcript.append(message);
-    }
-  }, role === "user");
+function showReply(text, limited = false) {
+  const streaming = Boolean(lastDraft);
+  lastDraft = "";
+  dialogue.classList.remove("draft");
+  dialogue.replaceChildren();
+  if (text) renderResponse(dialogue, text);
+  if (limited) dialogue.append(make("span", "limit", "Output limit reached"));
+  if (!streaming) byId("transcript").scrollTop = 0;
 }
 
 function showError(text = "") {
@@ -132,8 +76,7 @@ function showError(text = "") {
 
 function consume(event) {
   if (event.event === "context.reset") {
-    byId("transcript").replaceChildren(emptyChat.cloneNode(true));
-    draftMessage = null;
+    showReply("");
     turns.clear();
     selection = null;
     follow = true;
@@ -142,16 +85,16 @@ function consume(event) {
     consumeConsolidation(event);
   }
   if (event.event === "context.restored") {
-    for (const message of event.context?.history || []) addMessage(message.role, message.content);
+    const latest = event.context?.history?.findLast(message => message.role === "assistant");
+    showReply(latest?.content || "");
   }
   if (!Number.isInteger(event.turn)) return;
   if (!turns.has(event.turn)) turns.set(event.turn, []);
   turns.get(event.turn).push(event);
   if (event.event === "context.selected") {
     if (follow) selection = event.turn;
-    addMessage("user", event.context?.current || "", event.turn);
   } else if (event.event === "turn.finished") {
-    addMessage("assistant", event.context?.reply || "", event.turn, event.output_limit_reached);
+    showReply(event.context?.reply || "", event.output_limit_reached);
   }
 }
 
@@ -625,9 +568,6 @@ function renderSelection() {
   const events = turns.get(selection) || [];
   byId("selection").textContent = selection === null ? "" : `#${selection}`;
   byId("follow").setAttribute("aria-pressed", String(follow));
-  for (const button of document.querySelectorAll(".turn-link")) {
-    button.setAttribute("aria-pressed", String(Number(button.dataset.turn) === selection));
-  }
   renderMetrics(events);
   renderTurn(events);
 }
@@ -664,6 +604,7 @@ function renderConnection() {
   promptText.disabled = savedPrompt === null || promptSaving;
   promptSave.disabled = promptUnavailable || promptText.value === savedPrompt;
   promptRemove.disabled = promptUnavailable || !savedPrompt;
+  byId("send").textContent = sending || busy !== null ? "…" : "Send";
   byId("send").disabled = unavailable || promptSaving || !byId("message").value.trim();
 }
 
@@ -853,141 +794,126 @@ promptRemove.addEventListener("click", () => {
   if (!promptRemove.disabled) saveSystemPrompt("");
 });
 
-const defaultProfilePhoto = "/profile-cat.png";
-let agentProfile = { display_name: "hippocampus", photo_base64: null };
-let pendingPhoto = null;
-let profileBusy = false;
-const stageProfile = byId("stage-profile");
-const stageAvatar = byId("stage-avatar");
+const displayName = byId("display-name");
+const chooseArt = byId("choose-art");
+const landscape = byId("landscape");
 const profileEditor = byId("profile-editor");
 const profileName = byId("profile-name");
 const profileFile = byId("profile-file");
-const profilePreview = byId("profile-preview");
 const profileError = byId("profile-error");
+const artError = byId("art-error");
 
-function profilePhoto(photo) {
-  return photo ? `data:image/png;base64,${photo}` : defaultProfilePhoto;
+function setIllustration(photo) {
+  if (!photo) return;
+  landscape.src = "data:image/png;base64," + photo;
+  landscape.hidden = false;
+  byId("sky").hidden = true;
 }
 
-stageAvatar.addEventListener("error", () => {
-  if (stageAvatar.getAttribute("src") !== defaultProfilePhoto) stageAvatar.src = defaultProfilePhoto;
-});
-
-stageProfile.addEventListener("click", async () => {
-  await initialProfile;
-  if (profileEditor.open || !stageProfile.getClientRects().length) return;
-  profileName.value = agentProfile.display_name;
-  setPendingPhoto(agentProfile.photo_base64);
-  profileFile.value = "";
-  showProfileError();
-  profileEditor.showModal();
-});
-
-function applyAgentProfile(profile) {
-  agentProfile = profile;
-  stageAvatar.src = profilePhoto(profile.photo_base64);
-  document.querySelectorAll(".profile-display-name").forEach((name) => {
-    name.textContent = profile.display_name;
-  });
-}
-
-function setPendingPhoto(photo) {
-  pendingPhoto = photo;
-  profilePreview.src = profilePhoto(photo);
-}
-
-function showProfileError(message = "") {
-  profileError.textContent = message;
-  profileError.hidden = !message;
-}
-
-function setProfileBusy(busy) {
-  profileBusy = busy;
-  for (const id of ["profile-name", "profile-choose", "profile-reset", "profile-save", "profile-cancel"]) {
-    byId(id).disabled = busy;
-  }
-}
-
-async function chooseProfilePhoto() {
-  const file = profileFile.files[0];
-  profileFile.value = "";
-  if (!file) return;
-  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024) {
-    showProfileError("Choose a PNG, JPEG, or WebP photo up to 5 MiB.");
-    return;
-  }
-  setProfileBusy(true);
-  showProfileError();
+async function loadProfile() {
+  chooseArt.disabled = true;
   try {
-    const image = await createImageBitmap(file);
-    try {
-      const side = Math.min(image.width, image.height);
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 256;
-      canvas.getContext("2d").drawImage(
-        image, (image.width - side) / 2, (image.height - side) / 2,
-        side, side, 0, 0, 256, 256,
-      );
-      const encoded = canvas.toDataURL("image/png");
-      if (!encoded.startsWith("data:image/png;base64,")) throw new Error();
-      setPendingPhoto(encoded.split(",")[1]);
-    } finally {
-      image.close();
-    }
-  } catch {
-    showProfileError("This photo could not be opened.");
+    const response = await fetch("/api/profile", { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error("Unable to load the profile.");
+    const profile = await response.json();
+    displayName.textContent = profile.display_name;
+    setIllustration(profile.photo_base64);
+  } catch (error) {
+    artError.textContent = error.message;
+    artError.hidden = false;
   } finally {
-    setProfileBusy(false);
+    chooseArt.disabled = displayName.disabled = false;
   }
 }
 
-async function saveAgentProfile() {
-  if (profileBusy) return;
+async function saveProfile(changes) {
+  const response = await fetch("/api/profile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+async function encodeIllustration(file) {
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) {
+    throw new Error("Choose a PNG, JPEG, or WebP image up to 20 MiB.");
+  }
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1600 / image.width, 900 / image.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    const photo = canvas.toDataURL("image/png").split(",")[1];
+    if (!photo) throw new Error("Unable to convert the illustration.");
+    return photo;
+  } finally {
+    image.close();
+  }
+}
+
+chooseArt.addEventListener("click", () => profileFile.click());
+profileFile.addEventListener("change", async () => {
+  const file = profileFile.files[0];
+  if (!file) return;
+  profileFile.value = "";
+  chooseArt.disabled = true;
+  artError.hidden = true;
+  try {
+    const photo = await encodeIllustration(file);
+    await saveProfile({ photo_base64: photo });
+    setIllustration(photo);
+  } catch (error) {
+    artError.textContent = error.message;
+    artError.hidden = false;
+  } finally {
+    chooseArt.disabled = false;
+  }
+});
+
+displayName.addEventListener("click", () => {
+  profileName.value = displayName.textContent;
+  profileError.hidden = true;
+  profileEditor.showModal();
+  profileName.select();
+});
+
+async function saveName() {
+  if (profileName.disabled) return;
   const name = profileName.value.trim();
   if (!name || [...name].length > 32) {
-    showProfileError("Enter a display name of 1–32 characters.");
+    profileError.textContent = "Enter a display name of 1–32 characters.";
+    profileError.hidden = false;
     profileName.focus();
     return;
   }
-  setProfileBusy(true);
-  showProfileError();
+  const controls = profileEditor.querySelectorAll("input, button");
+  controls.forEach(control => control.disabled = true);
   try {
-    const response = await fetch("/api/profile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ display_name: name, photo_base64: pendingPhoto }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    applyAgentProfile(result);
+    const result = await saveProfile({ display_name: name });
+    displayName.textContent = result.display_name;
     profileEditor.close();
   } catch (error) {
-    showProfileError(error.message || "Unable to save the profile.");
+    profileError.textContent = error.message;
+    profileError.hidden = false;
   } finally {
-    setProfileBusy(false);
+    controls.forEach(control => control.disabled = false);
   }
 }
 
-byId("profile-choose").addEventListener("click", () => profileFile.click());
-profileFile.addEventListener("change", chooseProfilePhoto);
-byId("profile-reset").addEventListener("click", () => {
-  setPendingPhoto(null);
-  showProfileError();
-});
 byId("profile-cancel").addEventListener("click", () => profileEditor.close());
-byId("profile-save").addEventListener("click", saveAgentProfile);
-profileName.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.isComposing) saveAgentProfile();
+byId("profile-save").addEventListener("click", saveName);
+profileName.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.isComposing) saveName();
 });
-profileEditor.addEventListener("cancel", (event) => {
-  if (profileBusy) event.preventDefault();
+profileEditor.addEventListener("cancel", event => {
+  if (profileName.disabled) event.preventDefault();
 });
-profileEditor.addEventListener("close", () => {
-  stageProfile.focus();
-});
-const initialProfile = fetch("/api/profile", { signal: AbortSignal.timeout(5000) }).then(async (response) => {
-  if (response.ok) applyAgentProfile(await response.json());
-}).catch(() => {});
 
+loadProfile();
 renderSelection();
 poll();

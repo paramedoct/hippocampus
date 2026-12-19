@@ -24,14 +24,18 @@
         <button class="pill follow" id="new-conversation" type="button" disabled>New chat</button>
       </header>
       <div id="view-chat" class="workspace-view chat-view" role="tabpanel" aria-labelledby="tab-chat" tabindex="0">
-        <div class="agent-stage">
-          <button class="stage-profile" id="stage-profile" type="button" aria-label="Edit profile" title="Edit profile">
-            <img class="stage-avatar" id="stage-avatar" src="/profile-cat.png" alt="">
+        <div class="scene">
+          <button id="choose-art" type="button" aria-label="Change illustration" title="Change illustration">
+            <span id="sky" aria-hidden="true"><span class="ridge"></span><span class="ridge near"></span></span>
+            <img id="landscape" alt="" hidden>
           </button>
+          <input id="profile-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          <div id="transcript" class="transcript" tabindex="0">
+            <button id="display-name" type="button" title="Edit name" disabled>hippocampus</button>
+            <div id="dialogue" class="bubble" aria-live="polite"></div>
+          </div>
         </div>
-        <div id="transcript" class="transcript" role="log" aria-label="Conversation" aria-live="polite">
-          <div class="empty-chat" id="empty-chat"><h3>Start a conversation</h3></div>
-        </div>
+        <div id="art-error" class="chat-error" role="alert" hidden></div>
         <div id="chat-error" class="chat-error" role="alert" hidden></div>
         <form id="composer" class="composer">
           <label class="visually-hidden" for="message">Message</label>
@@ -131,15 +135,9 @@
     </form>
   </dialog>
   <dialog id="profile-editor" aria-label="Edit profile">
-    <div class="profile-preview">
-      <img id="profile-preview" src="/profile-cat.png" alt="">
-      <input id="profile-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-      <button id="profile-choose" type="button" aria-label="Choose photo" title="Choose photo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7H7L9 4H15L17 7H21V20H3Z M16 13A4 4 0 1 1 8 13A4 4 0 1 1 16 13"/></svg></button>
-    </div>
     <input id="profile-name" type="text" aria-label="Display name" required>
     <p id="profile-error" role="alert" hidden></p>
     <div class="profile-actions">
-      <button id="profile-reset" type="button" aria-label="Restore default photo" title="Restore default photo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4V10H9 M3 10A9 9 0 1 1 5 18"/></svg></button>
       <button id="profile-cancel" type="button" aria-label="Cancel" title="Cancel"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6L18 18M6 18L18 6"/></svg></button>
       <button id="profile-save" type="button" aria-label="Save" title="Save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12L10 18L20 6"/></svg></button>
     </div>
