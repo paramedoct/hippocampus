@@ -82,12 +82,12 @@ let pageIndex = 0;
 let visiblePage = null;
 
 // Keep math and table rows intact. Each boundary points into the rendered tree.
-function dialogueUnits(root, skip) {
+function dialogueUnits(root) {
   const units = [];
   function visit(node) {
     if (node.nodeType === Node.TEXT_NODE) {
-      for (const match of node.data.slice(skip).matchAll(/\S+[^\S\n]*\n?|\s/g)) {
-        units.push({ node, start: skip + match.index, text: match[0] });
+      for (const match of node.data.matchAll(/\S+[^\S\n]*\n?|\s/g)) {
+        units.push({ node, start: match.index, text: match[0] });
       }
     } else if (node.matches("math, .math-display, tr, br, hr") || !node.childNodes.length) {
       units.push({ node, text: node.textContent || "\n" });
@@ -125,15 +125,24 @@ function layoutDialogue(append = false) {
   const style = getComputedStyle(transcript);
   const height = transcript.getBoundingClientRect().bottom - parseFloat(style.paddingBottom)
     - dialogue.getBoundingClientRect().top;
-  measure.className = dialogue.classList.contains("draft") ? "bubble story-text measure draft" : "bubble story-text measure";
+  measure.className = "bubble story-text measure";
   measure.style.width = dialogue.getBoundingClientRect().width + "px";
-  // Drafts contain one text node. Only their last page can grow.
-  if (append) pages.pop();
-  else pages = [];
-  const previous = pages.at(-1);
-  let offset = previous ? previous.offset + previous.content.textContent.length : 0;
-  let units = dialogueUnits(source, offset);
-  for (let start = 0; start < units.length;) {
+  let units = dialogueUnits(source);
+  let start = 0;
+  let offset = 0;
+  // Closing markup can change earlier nodes. Reuse only identical complete pages.
+  if (append) {
+    let count = 0;
+    for (const page of pages.slice(0, -1)) {
+      if (page.end >= units.length || !page.content.isEqualNode(
+        dialogueSlice(units[start], units[page.end - 1]))) break;
+      start = page.end;
+      offset += page.content.textContent.length;
+      count++;
+    }
+    pages.length = count;
+  } else pages = [];
+  while (start < units.length) {
     const fits = end => {
       measure.replaceChildren(dialogueSlice(units[start], units[end - 1]));
       return measure.getBoundingClientRect().height <= height + .5 && measure.scrollWidth <= measure.clientWidth;
@@ -181,7 +190,7 @@ function layoutDialogue(append = false) {
       if (sentence >= length * .55) end = boundary;
     }
     const content = dialogueSlice(unit, units[end - 1]);
-    pages.push({ content, offset, oversized });
+    pages.push({ content, offset, oversized, end });
     offset += content.textContent.length;
     start = end;
   }
@@ -238,13 +247,11 @@ transcript.addEventListener("keydown", event => {
 
 function setDialogue(text, draft, limited, preserve) {
   const offset = preserve ? readingOffset : 0;
-  const sample = preserve && !draft ? source.textContent.slice(offset, offset + 24) : "";
-  const append = draft && preserve && text.startsWith(lastDraft);
-  dialogue.classList.toggle("draft", draft);
+  const sample = preserve && offset ? source.textContent.slice(offset, offset + 24) : "";
+  const append = preserve && text.startsWith(lastDraft);
   source.replaceChildren();
-  if (draft) source.textContent = text;
-  else if (text) {
-    renderResponse(source, text);
+  if (text) {
+    renderResponse(source, text, draft);
     for (const list of source.querySelectorAll("ol")) {
       let number = list.start;
       for (const item of list.children) item.value = number++;

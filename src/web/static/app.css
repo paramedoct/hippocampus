@@ -243,7 +243,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 }
 
 .story-text { white-space: normal; }
-.story-text.draft { white-space: pre-wrap; }
 .story-text > * { margin: 0 0 .32em; }
 .story-text > :last-child { margin-bottom: 0; }
 .bubble h1, .bubble h2, .bubble h3, .bubble h4, .bubble h5, .bubble h6 {
