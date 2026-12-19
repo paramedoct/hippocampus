@@ -63,6 +63,7 @@ function updateTranscript(update, forceScroll = false) {
 }
 
 function renderDraft(text) {
+  stageAvatar.classList.toggle("speaking", Boolean(text));
   if (!text && !draftMessage) return;
   if (draftMessage?.querySelector(".bubble").textContent === text) return;
   updateTranscript((transcript) => {
@@ -75,7 +76,7 @@ function renderDraft(text) {
       draftMessage = make("article", "message assistant draft");
       draftMessage.setAttribute("aria-live", "off");
       const meta = make("div", "message-meta");
-      addAgentProfile(draftMessage, meta);
+      meta.append(make("span", "profile-display-name", agentProfile.display_name));
       draftMessage.append(meta, make("div", "bubble"));
       transcript.append(draftMessage);
     }
@@ -88,7 +89,7 @@ function addMessage(role, text, turn = null, limited = false) {
   const message = make("article", `message ${role === "user" ? "user" : "assistant"}`);
   const meta = make("div", "message-meta");
   if (role === "user") meta.append(make("span", "", "You"));
-  else addAgentProfile(message, meta);
+  else meta.append(make("span", "profile-display-name", agentProfile.display_name));
   if (turn !== null) {
     const link = make("button", "turn-link", `#${turn}`);
     link.setAttribute("aria-label", `Inspect turn ${turn}`);
@@ -856,7 +857,8 @@ const defaultProfilePhoto = "/profile-cat.png";
 let agentProfile = { display_name: "hippocampus", photo_base64: null };
 let pendingPhoto = null;
 let profileBusy = false;
-let profileTrigger = null;
+const stageProfile = byId("stage-profile");
+const stageAvatar = byId("stage-avatar");
 const profileEditor = byId("profile-editor");
 const profileName = byId("profile-name");
 const profileFile = byId("profile-file");
@@ -867,37 +869,23 @@ function profilePhoto(photo) {
   return photo ? `data:image/png;base64,${photo}` : defaultProfilePhoto;
 }
 
-function addAgentProfile(message, meta) {
-  const button = make("button", "profile-avatar");
-  button.type = "button";
-  button.title = "Edit profile";
-  button.setAttribute("aria-label", "Edit profile");
-  const image = make("img");
-  image.alt = "";
-  image.onerror = () => {
-    if (image.getAttribute("src") !== defaultProfilePhoto) image.src = defaultProfilePhoto;
-  };
-  image.src = profilePhoto(agentProfile.photo_base64);
-  button.append(image);
-  button.addEventListener("click", async () => {
-    await initialProfile;
-    if (profileEditor.open) return;
-    profileTrigger = button;
-    profileName.value = agentProfile.display_name;
-    setPendingPhoto(agentProfile.photo_base64);
-    profileFile.value = "";
-    showProfileError();
-    profileEditor.showModal();
-  });
-  message.append(button);
-  meta.append(make("span", "profile-display-name", agentProfile.display_name));
-}
+stageAvatar.addEventListener("error", () => {
+  if (stageAvatar.getAttribute("src") !== defaultProfilePhoto) stageAvatar.src = defaultProfilePhoto;
+});
+
+stageProfile.addEventListener("click", async () => {
+  await initialProfile;
+  if (profileEditor.open || !stageProfile.getClientRects().length) return;
+  profileName.value = agentProfile.display_name;
+  setPendingPhoto(agentProfile.photo_base64);
+  profileFile.value = "";
+  showProfileError();
+  profileEditor.showModal();
+});
 
 function applyAgentProfile(profile) {
   agentProfile = profile;
-  document.querySelectorAll(".profile-avatar img").forEach((image) => {
-    image.src = profilePhoto(profile.photo_base64);
-  });
+  stageAvatar.src = profilePhoto(profile.photo_base64);
   document.querySelectorAll(".profile-display-name").forEach((name) => {
     name.textContent = profile.display_name;
   });
@@ -995,9 +983,7 @@ profileEditor.addEventListener("cancel", (event) => {
   if (profileBusy) event.preventDefault();
 });
 profileEditor.addEventListener("close", () => {
-  if (profileTrigger?.isConnected) profileTrigger.focus();
-  else document.querySelector(".profile-avatar:last-of-type")?.focus();
-  profileTrigger = null;
+  stageProfile.focus();
 });
 const initialProfile = fetch("/api/profile", { signal: AbortSignal.timeout(5000) }).then(async (response) => {
   if (response.ok) applyAgentProfile(await response.json());

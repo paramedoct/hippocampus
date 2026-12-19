@@ -12,7 +12,7 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <main class="workspace">
+  <main class="workspace stage-workspace">
     <section class="panel conversation" aria-labelledby="chat-heading">
       <header class="conversation-heading">
         <h1 class="visually-hidden" id="chat-heading">Memory workspace</h1>
@@ -24,6 +24,11 @@
         <button class="pill follow" id="new-conversation" type="button" disabled>New chat</button>
       </header>
       <div id="view-chat" class="workspace-view chat-view" role="tabpanel" aria-labelledby="tab-chat" tabindex="0">
+        <div class="agent-stage">
+          <button class="stage-profile" id="stage-profile" type="button" aria-label="Edit profile" title="Edit profile">
+            <img class="stage-avatar" id="stage-avatar" src="/profile-cat.png" alt="">
+          </button>
+        </div>
         <div id="transcript" class="transcript" role="log" aria-label="Conversation" aria-live="polite">
           <div class="empty-chat" id="empty-chat"><h3>Start a conversation</h3></div>
         </div>
