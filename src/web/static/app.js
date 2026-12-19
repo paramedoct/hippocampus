@@ -55,6 +55,7 @@ let requestSequence = 0;
 let awaitingReply = false;
 
 function beginWait() {
+  lastDraft = "";
   awaitingReply = true;
   dialogue.hidden = true;
   pager.hidden = true;
@@ -78,6 +79,7 @@ measure.inert = true;
 transcript.parentElement.append(measure);
 let pages = [];
 let pageIndex = 0;
+let visiblePage = null;
 
 // Keep math and table rows intact. Each boundary points into the rendered tree.
 function dialogueUnits(root, skip) {
@@ -118,10 +120,6 @@ function dialogueSlice(first, last) {
 
 let readingOffset = 0;
 
-function readAnchor() {
-  return readingOffset;
-}
-
 function layoutDialogue(append = false) {
   if (!transcript.clientHeight || dialogue.hidden) return;
   const style = getComputedStyle(transcript);
@@ -134,7 +132,7 @@ function layoutDialogue(append = false) {
   else pages = [];
   const previous = pages.at(-1);
   let offset = previous ? previous.offset + previous.content.textContent.length : 0;
-  const units = dialogueUnits(source, offset);
+  let units = dialogueUnits(source, offset);
   for (let start = 0; start < units.length;) {
     const fits = end => {
       measure.replaceChildren(dialogueSlice(units[start], units[end - 1]));
@@ -160,11 +158,15 @@ function layoutDialogue(append = false) {
       const parts = Array.from(segments.segment(unit.text), ({ segment, index }) =>
         ({ node: unit.node, start: unit.start + index, text: segment }));
       if (parts.length > 1) {
-        units.splice(start, 1, ...parts);
+        units = units.slice(0, start).concat(parts, units.slice(start + 1));
         continue;
       }
     }
-    if (oversized) end++;
+    if (oversized) {
+      end++;
+      // Include formatting whitespace after an atomic block on the same page.
+      while (end < units.length && units[end].start !== undefined && !units[end].text.trim()) end++;
+    }
     if (end < units.length && !oversized) {
       let length = 0;
       let boundary = start;
@@ -210,6 +212,8 @@ function goToPage(index) {
   nextPage.disabled = index + 1 >= pages.length;
   byId("page-count").textContent = (index + 1) + " / " + pages.length;
   dialogue.classList.toggle("more", !nextPage.disabled);
+  if (page && page === visiblePage) return;
+  visiblePage = page;
   dialogue.replaceChildren();
   if (page?.oversized) {
     const open = make("button", "", "확대해서 보기");
@@ -233,13 +237,19 @@ transcript.addEventListener("keydown", event => {
 });
 
 function setDialogue(text, draft, limited, preserve) {
-  const offset = preserve ? readAnchor() : 0;
+  const offset = preserve ? readingOffset : 0;
   const sample = preserve && !draft ? source.textContent.slice(offset, offset + 24) : "";
   const append = draft && preserve && text.startsWith(lastDraft);
   dialogue.classList.toggle("draft", draft);
   source.replaceChildren();
   if (draft) source.textContent = text;
-  else if (text) renderResponse(source, text);
+  else if (text) {
+    renderResponse(source, text);
+    for (const list of source.querySelectorAll("ol")) {
+      let number = list.start;
+      for (const item of list.children) item.value = number++;
+    }
+  }
   if (limited) source.append(make("span", "limit", "Output limit reached"));
   readingOffset = closestOffset(source.textContent, sample, offset);
   if (!append) pages = [];

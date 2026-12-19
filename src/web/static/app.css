@@ -464,6 +464,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 }
 #pages button:disabled { opacity: .25; }
 #dialogue.more { cursor: pointer; }
+.story-text .math-display { overflow: visible; }
 .story-text pre { white-space: pre-wrap; padding: .2em; }
 .story-text :is(ul, ol, blockquote, p) { margin-block: 0; }
 .story-text > p:not(:last-child) { margin-bottom: .32em; }
