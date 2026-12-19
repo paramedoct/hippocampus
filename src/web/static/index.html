@@ -14,15 +14,23 @@
 <body>
   <main class="workspace stage-workspace">
     <section class="panel conversation" aria-labelledby="chat-heading">
-      <header class="conversation-heading">
+      <nav class="overlay" aria-label="Conversation menu">
         <h1 class="visually-hidden" id="chat-heading">Memory workspace</h1>
         <div class="tabs" role="tablist" aria-label="Workspace views">
-          <button id="tab-chat" type="button" role="tab" aria-controls="view-chat" aria-selected="true">Conversation</button>
-          <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1">Memory</button>
-          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1">Consolidation</button>
+          <button id="tab-chat" type="button" role="tab" aria-controls="view-chat" aria-selected="true" title="Conversation" aria-label="Conversation">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H11l-5 4z M7 9h10M7 13h6"/></svg>
+          </button>
+          <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1" title="Memory" aria-label="Memory">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+          </button>
+          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1" title="Consolidation" aria-label="Consolidation">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg>
+          </button>
         </div>
-        <button class="pill follow" id="new-conversation" type="button" disabled>New chat</button>
-      </header>
+        <button id="new-conversation" type="button" disabled title="New chat" aria-label="New chat">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6 M10 11l9-9 3 3-9 9-4 1z"/></svg>
+          </button>
+      </nav>
       <div id="view-chat" class="workspace-view chat-view" role="tabpanel" aria-labelledby="tab-chat" tabindex="0">
         <div class="scene">
           <button id="choose-art" type="button" aria-label="Change illustration" title="Change illustration">
@@ -69,7 +77,6 @@
             <span>CPU <strong id="host-temp">-</strong></span>
           </div>
         </div>
-        <button class="pill follow" id="follow" type="button" aria-pressed="true">Live</button>
       </header>
       <div class="inspection-content">
         <section class="metrics" role="group" aria-label="Turn timing">

@@ -12,7 +12,6 @@ let memoryRefresh = 0;
 let cursor = 0;
 let session = null;
 let selection = null;
-let follow = true;
 let view = "chat";
 let chatScrollTop = Infinity;
 let busy = null;
@@ -79,7 +78,6 @@ function consume(event) {
     showReply("");
     turns.clear();
     selection = null;
-    follow = true;
   }
   if (event.scope === "background") {
     consumeConsolidation(event);
@@ -92,7 +90,7 @@ function consume(event) {
   if (!turns.has(event.turn)) turns.set(event.turn, []);
   turns.get(event.turn).push(event);
   if (event.event === "context.selected") {
-    if (follow) selection = event.turn;
+    selection = event.turn;
   } else if (event.event === "turn.finished") {
     showReply(event.context?.reply || "", event.output_limit_reached);
   }
@@ -567,7 +565,6 @@ async function deleteMemory(id, label, button) {
 function renderSelection() {
   const events = turns.get(selection) || [];
   byId("selection").textContent = selection === null ? "" : `#${selection}`;
-  byId("follow").setAttribute("aria-pressed", String(follow));
   renderMetrics(events);
   renderTurn(events);
 }
@@ -662,11 +659,6 @@ async function poll() {
   }
 }
 
-byId("follow").addEventListener("click", () => {
-  follow = !follow;
-  if (follow) selection = [...turns.keys()].at(-1) ?? null;
-  renderSelection();
-});
 tabs.forEach((tab, index) => {
   tab.addEventListener("click", () => selectTab(tab.id.slice(4)));
   tab.addEventListener("keydown", (event) => {
