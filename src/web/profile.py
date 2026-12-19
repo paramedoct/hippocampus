@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Lock
 from typing import TypedDict
 
-MAX_PROFILE_BYTES = 512 * 1024
+MAX_PROFILE_BYTES = 8 * 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -22,7 +22,7 @@ def validate_png(image: bytes) -> None:
         raise ValueError("Choose a valid PNG profile photo.")
     data = bytearray()
     offset = len(PNG_SIGNATURE)
-    stride = 0
+    stride = height = 0
     while offset + 12 <= len(image):
         size, kind = struct.unpack_from(">I4s", image, offset)
         end = offset + 12 + size
@@ -35,7 +35,7 @@ def validate_png(image: bytes) -> None:
             if kind != b"IHDR" or size != 13:
                 break
             width, height, depth, color, *methods = struct.unpack(">IIBBBBB", payload)
-            if (width, height, depth) != (256, 256, 8):
+            if not (1 <= width <= 1600 and 1 <= height <= 900 and depth == 8):
                 break
             if color not in (2, 6) or any(methods):
                 break
@@ -45,12 +45,12 @@ def validate_png(image: bytes) -> None:
         elif kind == b"IEND" and not size and end == len(image):
             decoder = zlib.decompressobj()
             try:
-                pixels = decoder.decompress(data, stride * 256 + 1)
+                pixels = decoder.decompress(data, stride * height + 1)
             except zlib.error:
                 break
             if (
                 decoder.eof and not decoder.unused_data
-                and len(pixels) == stride * 256
+                and len(pixels) == stride * height
                 and all(value <= 4 for value in pixels[::stride])
             ):
                 return
@@ -58,7 +58,7 @@ def validate_png(image: bytes) -> None:
         elif kind[:1].isupper():
             break
         offset = end
-    raise ValueError("Choose a valid 256 × 256 PNG profile photo.")
+    raise ValueError("Choose a valid PNG illustration up to 1600 × 900 pixels.")
 
 
 def parse_profile(payload: object) -> Profile:
@@ -93,8 +93,11 @@ class ProfileStore:
         except (OSError, ValueError, RecursionError):
             self.current = Profile(display_name="hippocampus", photo_base64=None)
 
-    def save(self, profile: Profile) -> None:
+    def save(self, changes: object) -> Profile:
+        if not isinstance(changes, dict) or not changes or changes.keys() - self.current.keys():
+            raise ValueError("Expected a name or illustration.")
         with self.lock:
+            profile = parse_profile({**self.current, **changes})
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", dir=self.path.parent, delete=False
             ) as file:
@@ -106,3 +109,4 @@ class ProfileStore:
                 finally:
                     temporary.unlink(missing_ok=True)
             self.current = profile
+            return profile

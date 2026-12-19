@@ -101,10 +101,11 @@ class WebSessionTest(unittest.TestCase):
                         reset = {"display_name": "Nova", "photo_base64": None}
                         for payload, status, expected in (
                             (None, None, default),
-                            (saved, 200, saved),
+                            ({"photo_base64": photo}, 200, {**default, "photo_base64": photo}),
+                            ({"display_name": "Nova"}, 200, saved),
                             ({**saved, "display_name": " "}, 400, saved),
                             ({**saved, "photo_base64": "aW52YWxpZA=="}, 400, saved),
-                            (reset, 200, reset),
+                            ({"photo_base64": None}, 200, reset),
                         ):
                             if status is not None:
                                 client.request(

@@ -13,7 +13,7 @@ from conversation.context import MAX_MESSAGE_BYTES
 from conversation.session import ConversationAction
 from ollama_client import Ollama
 from web.metrics import host_metrics
-from web.profile import MAX_PROFILE_BYTES, parse_profile
+from web.profile import MAX_PROFILE_BYTES
 from web.session import (
     MAX_SYSTEM_PROMPT_BYTES,
     WebSession,
@@ -210,16 +210,15 @@ class WebHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "Expected a profile."})
             return
         try:
-            profile = parse_profile(json.loads(self.rfile.read(length)))
+            changes = json.loads(self.rfile.read(length))
+            profile = self.server.session.profile.save(changes)
         except (ValueError, RecursionError) as error:
             self._json(400, {"error": str(error)})
             return
-        try:
-            self.server.session.profile.save(profile)
         except OSError:
             self._json(503, {"error": "Unable to save the profile. Try again."})
             return
-        self._json(200, dict(profile))
+        self._json(200, {"display_name": profile["display_name"]})
 
     def do_POST(self) -> None:
         if not self._allowed():
