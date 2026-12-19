@@ -13,7 +13,7 @@ let cursor = 0;
 let session = null;
 let selection = null;
 let view = "chat";
-let chatScrollTop = Infinity;
+
 let busy = null;
 let sending = false;
 let connected = false;
@@ -62,12 +62,12 @@ let pages = [];
 let pageIndex = 0;
 
 // Keep math and table rows intact. Each boundary points into the rendered tree.
-function dialogueUnits(root) {
+function dialogueUnits(root, skip) {
   const units = [];
   function visit(node) {
     if (node.nodeType === Node.TEXT_NODE) {
-      for (const match of node.data.matchAll(/\S+[^\S\n]*\n?|\s/g)) {
-        units.push({ node, start: match.index, text: match[0] });
+      for (const match of node.data.slice(skip).matchAll(/\S+[^\S\n]*\n?|\s/g)) {
+        units.push({ node, start: skip + match.index, text: match[0] });
       }
     } else if (node.matches("math, .math-display, tr, br, hr") || !node.childNodes.length) {
       units.push({ node, text: node.textContent || "\n" });
@@ -98,16 +98,25 @@ function dialogueSlice(first, last) {
   return fragment;
 }
 
-function layoutDialogue() {
+let readingOffset = 0;
+
+function readAnchor() {
+  return readingOffset;
+}
+
+function layoutDialogue(append = false) {
   if (!transcript.clientHeight) return;
   const style = getComputedStyle(transcript);
   const height = transcript.getBoundingClientRect().bottom - parseFloat(style.paddingBottom)
     - dialogue.getBoundingClientRect().top;
   measure.className = dialogue.classList.contains("draft") ? "bubble story-text measure draft" : "bubble story-text measure";
   measure.style.width = dialogue.getBoundingClientRect().width + "px";
-  const units = dialogueUnits(source);
-  pages = [];
-  let offset = 0;
+  // Drafts contain one text node. Only their last page can grow.
+  if (append) pages.pop();
+  else pages = [];
+  const previous = pages.at(-1);
+  let offset = previous ? previous.offset + previous.content.textContent.length : 0;
+  const units = dialogueUnits(source, offset);
   for (let start = 0; start < units.length;) {
     const fits = end => {
       measure.replaceChildren(dialogueSlice(units[start], units[end - 1]));
@@ -157,13 +166,27 @@ function layoutDialogue() {
     start = end;
   }
   measure.replaceChildren();
-  goToPage(0);
+  goToPage(Math.max(0, pages.findLastIndex(page => page.offset <= readingOffset)));
+}
+
+new ResizeObserver(() => layoutDialogue()).observe(transcript);
+document.fonts.ready.then(() => layoutDialogue());
+
+function closestOffset(text, sample, offset) {
+  if (!sample) return offset;
+  let closest = -1;
+  for (let i = text.indexOf(sample); i >= 0; i = text.indexOf(sample, i + 1)) {
+    if (closest < 0 || Math.abs(i - offset) < Math.abs(closest - offset)) closest = i;
+    if (i >= offset) break;
+  }
+  return closest < 0 ? offset : closest;
 }
 
 function goToPage(index) {
   if (index < 0 || index >= Math.max(1, pages.length)) return;
   pageIndex = index;
   const page = pages[index];
+  readingOffset = page?.offset ?? 0;
   pager.hidden = pages.length < 2;
   previousPage.disabled = index === 0;
   nextPage.disabled = index + 1 >= pages.length;
@@ -191,24 +214,29 @@ transcript.addEventListener("keydown", event => {
   goToPage(pageIndex + (event.key === "ArrowLeft" ? -1 : 1));
 });
 
-function setDialogue(text, draft, limited) {
+function setDialogue(text, draft, limited, preserve) {
+  const offset = preserve ? readAnchor() : 0;
+  const sample = preserve && !draft ? source.textContent.slice(offset, offset + 24) : "";
+  const append = draft && preserve && text.startsWith(lastDraft);
   dialogue.classList.toggle("draft", draft);
   source.replaceChildren();
   if (draft) source.textContent = text;
   else if (text) renderResponse(source, text);
   if (limited) source.append(make("span", "limit", "Output limit reached"));
-  layoutDialogue();
+  readingOffset = closestOffset(source.textContent, sample, offset);
+  if (!append) pages = [];
+  layoutDialogue(append);
 }
 
 function renderDraft(text) {
   if (!text || text === lastDraft) return;
+  setDialogue(text, true, false, Boolean(lastDraft));
   lastDraft = text;
-  setDialogue(text, true, false);
 }
 
 function showReply(text, limited = false) {
+  setDialogue(text, false, limited, Boolean(lastDraft) && Boolean(text));
   lastDraft = "";
-  setDialogue(text, false, limited);
 }
 
 function showError(text = "") {
@@ -228,6 +256,7 @@ function consume(event) {
   }
   if (event.event === "context.restored") {
     const latest = event.context?.history?.findLast(message => message.role === "assistant");
+    lastDraft = "";
     showReply(latest?.content || "");
   }
   if (!Number.isInteger(event.turn)) return;
@@ -715,11 +744,6 @@ function renderSelection() {
 
 function selectTab(name, focus = false) {
   if (view === name) return;
-  const transcript = byId("transcript");
-  if (view === "chat") {
-    const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
-    chatScrollTop = atBottom ? Infinity : transcript.scrollTop;
-  }
   view = name;
   for (const tab of tabs) {
     const active = tab.id === `tab-${name}`;
@@ -730,7 +754,7 @@ function selectTab(name, focus = false) {
   }
   if (name === "chat") {
     resizeMessage();
-    transcript.scrollTop = Math.min(chatScrollTop, transcript.scrollHeight);
+    layoutDialogue();
   }
   if (name === "memory") refreshMemory().catch(() => {
     byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read stored memories."));
