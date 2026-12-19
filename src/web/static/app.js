@@ -50,6 +50,24 @@ function showDuration(id, ms) {
 }
 
 const transcript = byId("transcript");
+const waiting = byId("waiting");
+let requestSequence = 0;
+let awaitingReply = false;
+
+function beginWait() {
+  awaitingReply = true;
+  dialogue.hidden = true;
+  pager.hidden = true;
+  waiting.hidden = false;
+}
+
+function endWait(restore) {
+  if (waiting.hidden) return;
+  waiting.hidden = true;
+  dialogue.hidden = false;
+  if (restore) layoutDialogue();
+}
+
 const pager = byId("pages");
 const previousPage = byId("previous-page");
 const nextPage = byId("next-page");
@@ -105,7 +123,7 @@ function readAnchor() {
 }
 
 function layoutDialogue(append = false) {
-  if (!transcript.clientHeight) return;
+  if (!transcript.clientHeight || dialogue.hidden) return;
   const style = getComputedStyle(transcript);
   const height = transcript.getBoundingClientRect().bottom - parseFloat(style.paddingBottom)
     - dialogue.getBoundingClientRect().top;
@@ -229,12 +247,16 @@ function setDialogue(text, draft, limited, preserve) {
 }
 
 function renderDraft(text) {
-  if (!text || text === lastDraft) return;
+  if (!text.trim() || text === lastDraft) return;
+  awaitingReply = false;
+  endWait(false);
   setDialogue(text, true, false, Boolean(lastDraft));
   lastDraft = text;
 }
 
 function showReply(text, limited = false) {
+  awaitingReply = false;
+  endWait(false);
   setDialogue(text, false, limited, Boolean(lastDraft) && Boolean(text));
   lastDraft = "";
 }
@@ -765,7 +787,7 @@ function renderConnection() {
   const indicator = byId("connection");
   indicator.dataset.state = !connected || closed ? "error" : busy !== null ? "busy" : "ready";
   indicator.querySelector("span").textContent = !connected ? "Disconnected" : closed ? "Stopped" : busy !== null ? "Generating" : "Ready";
-  const unavailable = sending || !connected || closed || busy !== null;
+  const unavailable = awaitingReply || sending || !connected || closed || busy !== null;
   byId("new-conversation").disabled = unavailable;
   tuning.querySelector("button").disabled = unavailable || tuningSaving;
   const promptUnavailable = !connected || closed || savedPrompt === null || promptSaving;
@@ -785,10 +807,12 @@ function renderHostMetrics(metrics) {
 }
 
 async function poll() {
+  const sequence = requestSequence;
   try {
     const response = await fetch(`/api/state?after=${cursor}`, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error("Inspector disconnected.");
     const state = await response.json();
+    if (sequence !== requestSequence) return;
     connected = true;
     closed = state.closed;
     busy = state.busy_ms;
@@ -810,7 +834,15 @@ async function poll() {
     session = state.session;
     cursor = state.cursor;
     for (const event of state.events) consume(event);
-    renderDraft(state.draft || "");
+    const finished = state.events.some(event =>
+      event.event === "turn.finished" || event.event === "context.reset");
+    if (!finished || busy !== null) renderDraft(state.draft || "");
+    if (state.error || closed) {
+      awaitingReply = false;
+      endWait(true);
+    } else if (awaitingReply && busy !== null && waiting.hidden) {
+      beginWait();
+    }
     if (state.events.length) {
       renderSelection();
       if (view === "memory" && state.events.some((event) =>
@@ -821,6 +853,8 @@ async function poll() {
       renderMetrics(turns.get(selection) || []);
     }
   } catch (error) {
+    if (sequence !== requestSequence) return;
+    endWait(true);
     renderHostMetrics(null);
     console.warn("Unable to update live chat state", error);
     connected = false;
@@ -866,7 +900,9 @@ byId("message").addEventListener("keydown", (event) => {
 });
 async function submitChatAction(path, payload) {
   const input = byId("message");
+  requestSequence++;
   sending = true;
+  if (payload.message) beginWait();
   showError();
   renderConnection();
   try {
@@ -881,9 +917,11 @@ async function submitChatAction(path, payload) {
       input.value = "";
       resizeMessage();
     }
-    busy = 0;
+    if (!payload.message || awaitingReply) busy = 0;
     input.focus();
   } catch (error) {
+    awaitingReply = false;
+    endWait(true);
     showError(error.message);
   } finally {
     sending = false;

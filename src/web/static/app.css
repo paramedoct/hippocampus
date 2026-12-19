@@ -470,3 +470,21 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .story-text.measure { position: absolute; visibility: hidden; pointer-events: none; }
 #expanded-reply { max-width: 92vw; max-height: 85dvh; }
 #expanded-reply form { text-align: right; }
+
+#waiting { display: flex; align-items: center; gap: 5px; height: 20px; }
+#waiting i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffe3b6;
+  animation: reply-pulse 1.05s ease-in-out infinite;
+}
+#waiting i:nth-of-type(2) { animation-delay: .14s; }
+#waiting i:nth-of-type(3) { animation-delay: .28s; }
+@keyframes reply-pulse {
+  0%, 65%, 100% { opacity: .4; transform: none; }
+  30% { opacity: 1; transform: translateY(-4px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #waiting i { animation: none; }
+}
