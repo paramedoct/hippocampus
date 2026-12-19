@@ -1,3 +1,4 @@
+import base64
 import json
 import tempfile
 import unittest
@@ -80,6 +81,45 @@ class WebSessionTest(unittest.TestCase):
             self.assertEqual(embed.call_count, 2)
             self.assertEqual(match.memory.text, updated)
             self.assertEqual(match.score, 1.0)
+
+    def test_profile_upload_restart_and_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            ollama = Ollama("http://localhost", "chat", "embed", 1)
+            session = WebSession(database, ollama)
+            with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    with closing(HTTPConnection("127.0.0.1", server.server_port)) as client:
+                        client.request("GET", "/profile-cat.png")
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        photo = base64.b64encode(response.read()).decode()
+                        default = {"display_name": "hippocampus", "photo_base64": None}
+                        saved = {"display_name": "Nova", "photo_base64": photo}
+                        reset = {"display_name": "Nova", "photo_base64": None}
+                        for payload, status, expected in (
+                            (None, None, default),
+                            (saved, 200, saved),
+                            ({**saved, "display_name": " "}, 400, saved),
+                            ({**saved, "photo_base64": "aW52YWxpZA=="}, 400, saved),
+                            (reset, 200, reset),
+                        ):
+                            if status is not None:
+                                client.request(
+                                    "POST", "/api/profile", json.dumps(payload),
+                                    {"Content-Type": "application/json"},
+                                )
+                                response = client.getresponse()
+                                self.assertEqual(response.status, status, response.read())
+                            client.request("GET", "/api/profile")
+                            self.assertEqual(json.loads(client.getresponse().read()), expected)
+                            reopened = WebSession(database, ollama)
+                            self.assertEqual(reopened.profile.current, expected)
+                finally:
+                    server.shutdown()
+                    thread.join()
 
     def test_system_prompt_is_editable_removable_and_persistent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

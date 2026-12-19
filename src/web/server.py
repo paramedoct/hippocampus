@@ -13,6 +13,7 @@ from conversation.context import MAX_MESSAGE_BYTES
 from conversation.session import ConversationAction
 from ollama_client import Ollama
 from web.metrics import host_metrics
+from web.profile import MAX_PROFILE_BYTES, parse_profile
 from web.session import (
     MAX_SYSTEM_PROMPT_BYTES,
     WebSession,
@@ -23,6 +24,7 @@ from web.session import (
 ASSETS = Path(__file__).with_name("static")
 STATIC = {
     "/": ("index.html", "text/html"),
+    "/profile-cat.png": ("profile-cat.png", "image/png"),
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/response.js": ("response.js", "text/javascript"),
@@ -82,7 +84,7 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'",
         )
         self.end_headers()
         self.wfile.write(body)
@@ -99,6 +101,8 @@ class WebHandler(BaseHTTPRequestHandler):
         if url.path in STATIC:
             name, mime = STATIC[url.path]
             self._send(200, mime, (ASSETS / name).read_bytes())
+        elif url.path == "/api/profile":
+            self._json(200, dict(self.server.session.profile.current))
         elif url.path == "/api/state":
             try:
                 after = max(0, int(parse_qs(url.query).get("after", ["0"])[0]))
@@ -194,10 +198,34 @@ class WebHandler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"error": "Memory not found."})
 
+    def _save_profile(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length > MAX_PROFILE_BYTES:
+            self._json(413, {"error": "Profile photo is too large."})
+            return
+        if length <= 0:
+            self._json(400, {"error": "Expected a profile."})
+            return
+        try:
+            profile = parse_profile(json.loads(self.rfile.read(length)))
+        except (ValueError, RecursionError) as error:
+            self._json(400, {"error": str(error)})
+            return
+        try:
+            self.server.session.profile.save(profile)
+        except OSError:
+            self._json(503, {"error": "Unable to save the profile. Try again."})
+            return
+        self._json(200, dict(profile))
+
     def do_POST(self) -> None:
         if not self._allowed():
             return
         if self.path not in (
+            "/api/profile",
             "/api/messages",
             "/api/conversation/new",
             "/api/recall/settings",
@@ -207,6 +235,9 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if self.headers.get_content_type() != "application/json":
             self._json(415, {"error": "Send a JSON message."})
+            return
+        if self.path == "/api/profile":
+            self._save_profile()
             return
         if self.path == "/api/system-prompt":
             try:

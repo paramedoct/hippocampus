@@ -21,6 +21,7 @@ from conversation.session import (
 from events import Trace
 from memory import MemoryStore
 from ollama_client import Ollama, OllamaError
+from web.profile import ProfileStore
 
 MAX_SYSTEM_PROMPT_BYTES = 8000
 
@@ -60,6 +61,7 @@ class WebSession:
         run: ConversationRunner = run_conversation,
     ) -> None:
         self.store = MemoryStore(database)
+        self.profile = ProfileStore(database)
         self.lock = Lock()
         self.settings_path = database.with_suffix(database.suffix + ".recall.json")
         self.settings = settings
