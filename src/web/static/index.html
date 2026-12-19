@@ -125,5 +125,19 @@
       </div>
     </form>
   </dialog>
+  <dialog id="profile-editor" aria-label="Edit profile">
+    <div class="profile-preview">
+      <img id="profile-preview" src="/profile-cat.png" alt="">
+      <input id="profile-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <button id="profile-choose" type="button" aria-label="Choose photo" title="Choose photo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7H7L9 4H15L17 7H21V20H3Z M16 13A4 4 0 1 1 8 13A4 4 0 1 1 16 13"/></svg></button>
+    </div>
+    <input id="profile-name" type="text" aria-label="Display name" required>
+    <p id="profile-error" role="alert" hidden></p>
+    <div class="profile-actions">
+      <button id="profile-reset" type="button" aria-label="Restore default photo" title="Restore default photo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4V10H9 M3 10A9 9 0 1 1 5 18"/></svg></button>
+      <button id="profile-cancel" type="button" aria-label="Cancel" title="Cancel"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6L18 18M6 18L18 6"/></svg></button>
+      <button id="profile-save" type="button" aria-label="Save" title="Save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12L10 18L20 6"/></svg></button>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -279,3 +279,73 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   color: var(--text); background: var(--layer); border: 1px solid var(--line);
 }
 #memory-edit-status { margin: 0; color: var(--red); }
+
+.message.assistant {
+  position: relative;
+  padding-inline-start: 58px;
+}
+
+.profile-avatar {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 38%;
+  overflow: hidden;
+  background: var(--layer);
+  cursor: pointer;
+}
+
+.profile-avatar img, .profile-preview img {
+  display: block;
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+}
+
+.profile-display-name { overflow-wrap: anywhere; min-width: 0; }
+
+#profile-editor {
+  width: min(278px, 94vw);
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 18px 60px #0006;
+}
+
+#profile-editor::backdrop { background: #050b13ac; }
+.profile-preview { position: relative; width: 96px; margin: auto; }
+.profile-preview img { width: 96px; height: 96px; border-radius: 38%; }
+#profile-editor button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--layer);
+  color: var(--text);
+  cursor: pointer;
+}
+
+#profile-editor button:disabled { opacity: .55; cursor: default; }
+#profile-editor svg { width: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#profile-editor #profile-choose { position: absolute; bottom: -4px; right: -10px; box-shadow: 0 0 0 3px var(--panel); }
+#profile-editor #profile-save { background: var(--accent); color: var(--accent-ink); }
+#profile-name {
+  width: 100%;
+  margin: 12px 0;
+  padding: 7px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  text-align: center;
+}
+#profile-error { color: var(--red); margin: 0 0 12px; font-size: .875rem; }
+.profile-actions { display: flex; gap: 8px; }
+#profile-reset { margin-inline-end: auto; }

@@ -74,7 +74,9 @@ function renderDraft(text) {
     if (!draftMessage) {
       draftMessage = make("article", "message assistant draft");
       draftMessage.setAttribute("aria-live", "off");
-      draftMessage.append(make("div", "message-meta", "Assistant"), make("div", "bubble"));
+      const meta = make("div", "message-meta");
+      addAgentProfile(draftMessage, meta);
+      draftMessage.append(meta, make("div", "bubble"));
       transcript.append(draftMessage);
     }
     draftMessage.querySelector(".bubble").textContent = text;
@@ -85,7 +87,8 @@ function addMessage(role, text, turn = null, limited = false) {
   byId("empty-chat")?.remove();
   const message = make("article", `message ${role === "user" ? "user" : "assistant"}`);
   const meta = make("div", "message-meta");
-  meta.append(make("span", "", role === "user" ? "You" : "Assistant"));
+  if (role === "user") meta.append(make("span", "", "You"));
+  else addAgentProfile(message, meta);
   if (turn !== null) {
     const link = make("button", "turn-link", `#${turn}`);
     link.setAttribute("aria-label", `Inspect turn ${turn}`);
@@ -848,6 +851,157 @@ promptForm.addEventListener("submit", (event) => {
 promptRemove.addEventListener("click", () => {
   if (!promptRemove.disabled) saveSystemPrompt("");
 });
+
+const defaultProfilePhoto = "/profile-cat.png";
+let agentProfile = { display_name: "hippocampus", photo_base64: null };
+let pendingPhoto = null;
+let profileBusy = false;
+let profileTrigger = null;
+const profileEditor = byId("profile-editor");
+const profileName = byId("profile-name");
+const profileFile = byId("profile-file");
+const profilePreview = byId("profile-preview");
+const profileError = byId("profile-error");
+
+function profilePhoto(photo) {
+  return photo ? `data:image/png;base64,${photo}` : defaultProfilePhoto;
+}
+
+function addAgentProfile(message, meta) {
+  const button = make("button", "profile-avatar");
+  button.type = "button";
+  button.title = "Edit profile";
+  button.setAttribute("aria-label", "Edit profile");
+  const image = make("img");
+  image.alt = "";
+  image.onerror = () => {
+    if (image.getAttribute("src") !== defaultProfilePhoto) image.src = defaultProfilePhoto;
+  };
+  image.src = profilePhoto(agentProfile.photo_base64);
+  button.append(image);
+  button.addEventListener("click", async () => {
+    await initialProfile;
+    if (profileEditor.open) return;
+    profileTrigger = button;
+    profileName.value = agentProfile.display_name;
+    setPendingPhoto(agentProfile.photo_base64);
+    profileFile.value = "";
+    showProfileError();
+    profileEditor.showModal();
+  });
+  message.append(button);
+  meta.append(make("span", "profile-display-name", agentProfile.display_name));
+}
+
+function applyAgentProfile(profile) {
+  agentProfile = profile;
+  document.querySelectorAll(".profile-avatar img").forEach((image) => {
+    image.src = profilePhoto(profile.photo_base64);
+  });
+  document.querySelectorAll(".profile-display-name").forEach((name) => {
+    name.textContent = profile.display_name;
+  });
+}
+
+function setPendingPhoto(photo) {
+  pendingPhoto = photo;
+  profilePreview.src = profilePhoto(photo);
+}
+
+function showProfileError(message = "") {
+  profileError.textContent = message;
+  profileError.hidden = !message;
+}
+
+function setProfileBusy(busy) {
+  profileBusy = busy;
+  for (const id of ["profile-name", "profile-choose", "profile-reset", "profile-save", "profile-cancel"]) {
+    byId(id).disabled = busy;
+  }
+}
+
+async function chooseProfilePhoto() {
+  const file = profileFile.files[0];
+  profileFile.value = "";
+  if (!file) return;
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024) {
+    showProfileError("Choose a PNG, JPEG, or WebP photo up to 5 MiB.");
+    return;
+  }
+  setProfileBusy(true);
+  showProfileError();
+  try {
+    const image = await createImageBitmap(file);
+    try {
+      const side = Math.min(image.width, image.height);
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 256;
+      canvas.getContext("2d").drawImage(
+        image, (image.width - side) / 2, (image.height - side) / 2,
+        side, side, 0, 0, 256, 256,
+      );
+      const encoded = canvas.toDataURL("image/png");
+      if (!encoded.startsWith("data:image/png;base64,")) throw new Error();
+      setPendingPhoto(encoded.split(",")[1]);
+    } finally {
+      image.close();
+    }
+  } catch {
+    showProfileError("This photo could not be opened.");
+  } finally {
+    setProfileBusy(false);
+  }
+}
+
+async function saveAgentProfile() {
+  if (profileBusy) return;
+  const name = profileName.value.trim();
+  if (!name || [...name].length > 32) {
+    showProfileError("Enter a display name of 1–32 characters.");
+    profileName.focus();
+    return;
+  }
+  setProfileBusy(true);
+  showProfileError();
+  try {
+    const response = await fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ display_name: name, photo_base64: pendingPhoto }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    applyAgentProfile(result);
+    profileEditor.close();
+  } catch (error) {
+    showProfileError(error.message || "Unable to save the profile.");
+  } finally {
+    setProfileBusy(false);
+  }
+}
+
+byId("profile-choose").addEventListener("click", () => profileFile.click());
+profileFile.addEventListener("change", chooseProfilePhoto);
+byId("profile-reset").addEventListener("click", () => {
+  setPendingPhoto(null);
+  showProfileError();
+});
+byId("profile-cancel").addEventListener("click", () => profileEditor.close());
+byId("profile-save").addEventListener("click", saveAgentProfile);
+profileName.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) saveAgentProfile();
+});
+profileEditor.addEventListener("cancel", (event) => {
+  if (profileBusy) event.preventDefault();
+});
+profileEditor.addEventListener("close", () => {
+  if (profileTrigger?.isConnected) profileTrigger.focus();
+  else document.querySelector(".profile-avatar:last-of-type")?.focus();
+  profileTrigger = null;
+});
+const initialProfile = fetch("/api/profile", { signal: AbortSignal.timeout(5000) }).then(async (response) => {
+  if (response.ok) applyAgentProfile(await response.json());
+}).catch(() => {});
 
 renderSelection();
 poll();
