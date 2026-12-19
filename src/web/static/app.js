@@ -49,22 +49,166 @@ function showDuration(id, ms) {
   byId(id).textContent = Number.isFinite(ms) ? `${Math.round(ms)} ms` : "-";
 }
 
+const transcript = byId("transcript");
+const pager = byId("pages");
+const previousPage = byId("previous-page");
+const nextPage = byId("next-page");
+const expanded = byId("expanded-reply");
+const source = document.createElement("div");
+const measure = document.createElement("div");
+measure.inert = true;
+transcript.parentElement.append(measure);
+let pages = [];
+let pageIndex = 0;
+
+// Keep math and table rows intact. Each boundary points into the rendered tree.
+function dialogueUnits(root) {
+  const units = [];
+  function visit(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      for (const match of node.data.matchAll(/\S+[^\S\n]*\n?|\s/g)) {
+        units.push({ node, start: match.index, text: match[0] });
+      }
+    } else if (node.matches("math, .math-display, tr, br, hr") || !node.childNodes.length) {
+      units.push({ node, text: node.textContent || "\n" });
+    } else {
+      node.childNodes.forEach(visit);
+    }
+  }
+  root.childNodes.forEach(visit);
+  return units;
+}
+
+function dialogueSlice(first, last) {
+  const range = document.createRange();
+  if (first.start === undefined) range.setStartBefore(first.node);
+  else range.setStart(first.node, first.start);
+  if (last.start === undefined) range.setEndAfter(last.node);
+  else range.setEnd(last.node, last.start + last.text.length);
+  let fragment = range.cloneContents();
+  // A range wholly inside a link or list does not include its outer markup.
+  let parent = range.commonAncestorContainer;
+  if (parent.nodeType === Node.TEXT_NODE) parent = parent.parentNode;
+  while (parent !== source) {
+    const wrapper = parent.cloneNode(false);
+    wrapper.append(fragment);
+    fragment = wrapper;
+    parent = parent.parentNode;
+  }
+  return fragment;
+}
+
+function layoutDialogue() {
+  if (!transcript.clientHeight) return;
+  const style = getComputedStyle(transcript);
+  const height = transcript.getBoundingClientRect().bottom - parseFloat(style.paddingBottom)
+    - dialogue.getBoundingClientRect().top;
+  measure.className = dialogue.classList.contains("draft") ? "bubble story-text measure draft" : "bubble story-text measure";
+  measure.style.width = dialogue.getBoundingClientRect().width + "px";
+  const units = dialogueUnits(source);
+  pages = [];
+  let offset = 0;
+  for (let start = 0; start < units.length;) {
+    const fits = end => {
+      measure.replaceChildren(dialogueSlice(units[start], units[end - 1]));
+      return measure.getBoundingClientRect().height <= height + .5 && measure.scrollWidth <= measure.clientWidth;
+    };
+    // Bound the search locally even when the remaining response is very long.
+    let end = start;
+    let high = start + 1;
+    while (high <= units.length && fits(high)) {
+      end = high;
+      high = start + 2 * (end - start);
+    }
+    high = Math.min(high, units.length + 1);
+    while (high - end > 1) {
+      const mid = Math.floor((end + high) / 2);
+      if (fits(mid)) end = mid;
+      else high = mid;
+    }
+    const unit = units[start];
+    const oversized = end === start;
+    if (oversized && unit.start !== undefined && unit.text.length > 1) {
+      const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      const parts = Array.from(segments.segment(unit.text), ({ segment, index }) =>
+        ({ node: unit.node, start: unit.start + index, text: segment }));
+      if (parts.length > 1) {
+        units.splice(start, 1, ...parts);
+        continue;
+      }
+    }
+    if (oversized) end++;
+    if (end < units.length && !oversized) {
+      let length = 0;
+      let boundary = start;
+      let sentence = 0;
+      for (let i = start; i < end; i++) {
+        length += units[i].text.length;
+        if (/[.!?。！？]\s*$|\n$/.test(units[i].text)) {
+          boundary = i + 1;
+          sentence = length;
+        }
+      }
+      if (sentence >= length * .55) end = boundary;
+    }
+    const content = dialogueSlice(unit, units[end - 1]);
+    pages.push({ content, offset, oversized });
+    offset += content.textContent.length;
+    start = end;
+  }
+  measure.replaceChildren();
+  goToPage(0);
+}
+
+function goToPage(index) {
+  if (index < 0 || index >= Math.max(1, pages.length)) return;
+  pageIndex = index;
+  const page = pages[index];
+  pager.hidden = pages.length < 2;
+  previousPage.disabled = index === 0;
+  nextPage.disabled = index + 1 >= pages.length;
+  byId("page-count").textContent = (index + 1) + " / " + pages.length;
+  dialogue.classList.toggle("more", !nextPage.disabled);
+  dialogue.replaceChildren();
+  if (page?.oversized) {
+    const open = make("button", "", "확대해서 보기");
+    open.onclick = () => {
+      expanded.querySelector(".bubble").replaceChildren(page.content.cloneNode(true));
+      expanded.showModal();
+    };
+    dialogue.append(open);
+  } else if (page) dialogue.append(page.content.cloneNode(true));
+}
+
+previousPage.onclick = () => goToPage(pageIndex - 1);
+nextPage.onclick = () => goToPage(pageIndex + 1);
+dialogue.addEventListener("click", event => {
+  if (!event.target.closest("a, button") && !getSelection().toString()) nextPage.click();
+});
+transcript.addEventListener("keydown", event => {
+  if (pager.hidden || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  goToPage(pageIndex + (event.key === "ArrowLeft" ? -1 : 1));
+});
+
+function setDialogue(text, draft, limited) {
+  dialogue.classList.toggle("draft", draft);
+  source.replaceChildren();
+  if (draft) source.textContent = text;
+  else if (text) renderResponse(source, text);
+  if (limited) source.append(make("span", "limit", "Output limit reached"));
+  layoutDialogue();
+}
+
 function renderDraft(text) {
   if (!text || text === lastDraft) return;
-  if (!lastDraft) byId("transcript").scrollTop = 0;
   lastDraft = text;
-  dialogue.classList.add("draft");
-  dialogue.textContent = text;
+  setDialogue(text, true, false);
 }
 
 function showReply(text, limited = false) {
-  const streaming = Boolean(lastDraft);
   lastDraft = "";
-  dialogue.classList.remove("draft");
-  dialogue.replaceChildren();
-  if (text) renderResponse(dialogue, text);
-  if (limited) dialogue.append(make("span", "limit", "Output limit reached"));
-  if (!streaming) byId("transcript").scrollTop = 0;
+  setDialogue(text, false, limited);
 }
 
 function showError(text = "") {

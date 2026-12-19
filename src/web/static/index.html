@@ -39,8 +39,13 @@
           </button>
           <input id="profile-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
           <div id="transcript" class="transcript" tabindex="0">
+            <div id="pages" hidden>
+              <button id="previous-page" type="button" aria-label="Previous page">‹</button>
+              <span id="page-count"></span>
+              <button id="next-page" type="button" aria-label="Next page">›</button>
+            </div>
             <button id="display-name" type="button" title="Edit name" disabled>hippocampus</button>
-            <div id="dialogue" class="bubble" aria-live="polite"></div>
+            <div id="dialogue" class="bubble story-text" aria-live="polite"></div>
           </div>
         </div>
         <div id="art-error" class="chat-error" role="alert" hidden></div>
@@ -151,5 +156,6 @@
       <button id="profile-save" type="button" aria-label="Save" title="Save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12L10 18L20 6"/></svg></button>
     </div>
   </dialog>
+  <dialog id="expanded-reply"><form method="dialog"><button aria-label="Close">×</button></form><div class="bubble"></div></dialog>
 </body>
 </html>
