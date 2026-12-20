@@ -1,3 +1,10 @@
+@font-face {
+  font-family: Pre;
+  src: url("/vendor/PretendardVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --bg: #11151b;
@@ -243,7 +250,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 }
 
 .story-text { white-space: normal; }
-.story-text > * { margin: 0 0 .32em; }
+.story-text > * { margin: 0 0 .2em; }
 .story-text > :last-child { margin-bottom: 0; }
 .bubble h1, .bubble h2, .bubble h3, .bubble h4, .bubble h5, .bubble h6 {
   font-size: 1.08rem; line-height: 1.35;
@@ -355,12 +362,16 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .ridge.near { background: linear-gradient(#454069, #272840); transform: scaleX(-1) translateY(14%); }
 #transcript {
   position: absolute;
-  inset: auto 0 0;
-  height: clamp(84px, 16cqw, 128px);
-  padding: clamp(7px, 1.7cqw, 14px) clamp(14px, 4cqw, 32px);
-  background: linear-gradient(#111428a8, #0b1021ed);
-  border-top: 1px solid #f6deab9e;
-  text-shadow: 0 1px 4px #000;
+  --edge: clamp(8px, 2cqw, 16px);
+  inset: auto var(--edge) var(--edge);
+  height: clamp(86px, 16.8cqw, 134px);
+  padding: clamp(9px, 1.65cqw, 13px) clamp(14px, 2.8cqw, 23px);
+  background: linear-gradient(115deg, rgba(17, 24, 32, .91), rgba(25, 29, 44, .74));
+  backdrop-filter: blur(22px) saturate(125%);
+  border: 1px solid #ffffff26;
+  border-radius: clamp(15px, 2.6cqw, 21px);
+  box-shadow: 0 6px 24px #080b1826, inset 0 1px #ffffff08;
+  font-family: Pre, system-ui, sans-serif;
 }
 
 #display-name {
@@ -368,23 +379,18 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   max-width: 100%;
   padding: 0;
   border: 0;
-  color: #ffe3b6;
+  color: #a7f3d4;
   background: transparent;
-  font-weight: 700;
-  font-size: clamp(16px, 2.25cqw, 18px);
-  line-height: 1.3;
-  margin-bottom: 5px;
+  font: 650 clamp(13px, 1.9cqw, 15px)/20px Pre, sans-serif;
+  margin-bottom: clamp(4px, 1cqw, 8px);
   text-align: left;
-  text-shadow: inherit;
-  overflow-wrap: anywhere;
 }
 #display-name:hover { text-decoration: underline; }
 .story-text {
   padding: 0;
-  font-size: clamp(14px, 1.9cqw, 15px);
-  font-weight: 400;
-  line-height: 1.35;
-  color: #dedfe9;
+  font: 450 clamp(14px, 2cqw, 16px)/1.4 Pre, sans-serif;
+  letter-spacing: -.012em;
+  color: #f6f8fc;
   word-break: keep-all;
 }
 #composer {
@@ -434,7 +440,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 }
 @media (max-width: 760px) {
   .conversation:has(#view-chat:not([hidden])) { height: auto; min-height: 0; }
-  #transcript { height: min(102px, 52%); }
   #composer { padding: 8px; }
   #message { font-size: 16px; }
 }
@@ -446,11 +451,11 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   display: flex;
   align-items: center;
   position: absolute;
-  right: 3%;
-  top: clamp(4px, 1.3cqw, 11px);
-  font: 12px system-ui;
+  right: clamp(7px, 1.8cqw, 14px);
+  top: clamp(5px, 1.1cqw, 9px);
+  font: 500 12px Pre, sans-serif;
   font-variant-numeric: tabular-nums;
-  color: #eee3d4;
+  color: #c5ced9;
 }
 #pages button {
   width: 32px;
@@ -458,15 +463,21 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   padding: 0;
   background: none;
   border: 0;
-  color: #ffe3b6;
-  font: 24px/1 system-ui;
+  color: #f3f7ff;
+  font: 20px/1 Pre, sans-serif;
+  border-radius: 9px;
+}
+#pages button:enabled:hover { background: #ffffff1c; }
+@container (max-width: 480px) {
+  #transcript { bottom: 4px; height: 82px; padding-block: 7px; border-radius: 13px; }
+  #pages { top: 3px; }
 }
 #pages button:disabled { opacity: .25; }
 #dialogue.more { cursor: pointer; }
 .story-text .math-display { overflow: visible; }
 .story-text pre { white-space: pre-wrap; padding: .2em; }
 .story-text :is(ul, ol, blockquote, p) { margin-block: 0; }
-.story-text > p:not(:last-child) { margin-bottom: .32em; }
+.story-text > p:not(:last-child) { margin-bottom: .2em; }
 .story-text.measure { position: absolute; visibility: hidden; pointer-events: none; }
 #expanded-reply { max-width: 92vw; max-height: 85dvh; }
 #expanded-reply form { text-align: right; }
