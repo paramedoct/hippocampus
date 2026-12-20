@@ -17,11 +17,17 @@ from events import Trace
 from memory import Match, Memory, MemoryStore
 from memory.recall.service import respond_with_memory
 from ollama_client import Ollama
-from web.server import WebServer
+from web.server import ASSETS, STATIC, WebServer
 from web.session import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
+    def test_dialogue_font_asset(self) -> None:
+        path, mime = STATIC["/vendor/PretendardVariable.woff2"]
+        self.assertEqual(mime, "font/woff2")
+        self.assertEqual((ASSETS / path).read_bytes()[:4], b"wOF2")
+        self.assertTrue((ASSETS / "vendor/pretendard.LICENSE").is_file())
+
     def test_deleted_memory_disappears_from_inventory_and_recall(self) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,

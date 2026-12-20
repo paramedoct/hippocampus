@@ -23,6 +23,7 @@ from web.session import (
 
 ASSETS = Path(__file__).with_name("static")
 STATIC = {
+    "/vendor/PretendardVariable.woff2": ("vendor/PretendardVariable.woff2", "font/woff2"),
     "/": ("index.html", "text/html"),
     "/profile-cat.png": ("profile-cat.png", "image/png"),
     "/app.css": ("app.css", "text/css"),
