@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 
 from memory.compaction import compact_dialogue
+from memory.revision import revise_document
 from memory.store import MemoryStore
 from memory.types import Memory, MemoryEdit, SourceTurn
 from ollama_client import Ollama
@@ -27,7 +28,8 @@ def consolidate_conversation(
     )
 
     ids = tuple(note.id for note in existing)
-    text = "\n\n".join([fresh, *(note.text for note in existing)])
+    document = "\n\n".join(note.text for note in existing)
+    text = revise_document(ollama, fresh, document)
     turn_id = turns[-1][0].id
     edit = (
         MemoryEdit("replace", turn_id, ids[0], text, replaced_ids=ids)

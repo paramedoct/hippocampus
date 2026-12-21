@@ -97,7 +97,7 @@ def recall_passages(
         reverse=True,
     )
     has_literal = any(literal)
-    selected: list[str] = []
+    selected: dict[str, int] = {}
     included: list[int] = []
     used = 0
     for i in ranked:
@@ -110,12 +110,13 @@ def recall_passages(
         size = len(json.dumps(text, ensure_ascii=False).encode()) + 2
         if text in selected or used + size > budget:
             continue
-        selected.append(text)
+        selected[text] = i
         included.append(note.id)
         used += size
         if len(selected) == 2:
             break
 
+    ordered = sorted(selected, key=selected.__getitem__)
     ollama.debug(
         "memory.search",
         status="completed",
@@ -125,6 +126,6 @@ def recall_passages(
         min_score=min_score,
         bytes_used=used,
         elapsed_ms=round((perf_counter() - started) * 1000, 1),
-        detail={"query": query, "passages": selected},
+        detail={"query": query, "passages": ordered},
     )
-    return selected
+    return ordered

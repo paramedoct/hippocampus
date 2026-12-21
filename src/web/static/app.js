@@ -311,6 +311,7 @@ function consume(event) {
 const consolidationStages = [
   ["source", "Original conversation"],
   ["summary", "Compact conversation"],
+  ["revision", "Review overlapping passages"],
   ["document", "Memory document"],
 ];
 
@@ -413,6 +414,10 @@ function updateConsolidationStage(job, event) {
   let label = "Complete";
   if (event.stage === "summary" && event.context) {
     showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
+  } else if (event.stage === "revision" && event.context) {
+    const { reviewed, removed } = event.context;
+    label = removed.length ? `Replaced ${removed.length}` : reviewed ? "Kept existing passages" : "No overlaps";
+    for (const text of removed) showStageContent(stage, consolidationText("Previous passage", text));
   } else if (event.stage === "document" && event.context) {
     label = event.context.id === null ? "Create document" : "Update document";
     job.status.textContent = "Awaiting save";

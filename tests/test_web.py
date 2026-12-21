@@ -434,7 +434,7 @@ class WebSessionTest(unittest.TestCase):
                     and isinstance(event.get("context"), dict)
                 ]
                 self.assertEqual(results[0]["text"], compacted_conversation)
-                self.assertEqual(results[1]["id"], 1)
+                self.assertEqual(results[-1]["id"], 1)
                 self.assertEqual(
                     [note.text for note in second.store.notes()], [user_memory]
                 )

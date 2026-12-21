@@ -1,0 +1,80 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from memory.extraction import consolidate_conversation
+from memory.recall.search import recall_passages
+from memory.revision import revise_document
+from memory.store import MemoryStore
+from memory.types import MemoryEdit
+from ollama_client import OllamaError, Reply, ToolCall
+
+
+class RevisionTests(unittest.TestCase):
+    def test_saves_fixed_summary_and_updates_only_confirmed_passage(self) -> None:
+        original = "우편함 열쇠는 신발장 윗칸에 있다.\n독서 모임은 은하서점에서 열린다."
+        fresh = "우편함 열쇠는 식탁 옆 파란 서랍에 있다.\n서희는 여수로 이사한다."
+        ollama = Mock(embedding_model="offline")
+        ollama.chat.return_value = Reply(
+            "", None, ToolCall("replace_passages", {"ids": [0]})
+        )
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "memory.db")
+            store.save_turn("Old input", "")
+            store.start_conversation()
+            queued, _ = store.pending_conversation()
+            old = queued[0][0]
+            self.assertTrue(
+                store.finish_turns(
+                    [old], [], [MemoryEdit("add", old.id, text=original)]
+                )
+            )
+            (document,) = store.notes()
+            store.save_turn("New input", "")
+            store.start_conversation()
+            queued, _ = store.pending_conversation()
+            snapshot = store.notes()
+            with patch("memory.extraction.compact_dialogue", return_value=fresh):
+                edits = consolidate_conversation(
+                    ollama, queued, store, existing=snapshot
+                )
+            self.assertTrue(
+                store.finish_turns([item[0] for item in queued], snapshot, edits)
+            )
+            (result,) = store.notes()
+            self.assertEqual(result.id, document.id)
+            self.assertEqual(
+                result.text, fresh + "\n\n독서 모임은 은하서점에서 열린다."
+            )
+            self.assertNotIn("은하서점", ollama.chat.call_args.args[0][-1]["content"])
+            self.assertNotIn("서희", ollama.chat.call_args.args[0][-1]["content"])
+            ollama.chat.assert_called_once()
+            ollama.embed.side_effect = OllamaError("offline")
+            self.assertEqual(
+                recall_passages(store, ollama, "우편함 열쇠는 어디 있어?", 0.2, 1200),
+                ["우편함 열쇠는 식탁 옆 파란 서랍에 있다."],
+            )
+
+    def test_same_line_is_kept_once_without_a_review(self) -> None:
+        ollama = Mock()
+        self.assertEqual(
+            revise_document(ollama, "Repeated fact.", "Repeated fact.\nOther fact."),
+            "Repeated fact.\n\nOther fact.",
+        )
+        ollama.chat.assert_not_called()
+
+    def test_uncertain_invalid_or_failed_review_keeps_both_passages(self) -> None:
+        fresh = "Key location now changed."
+        original = "Key location was the drawer.\nUnrelated record."
+        for response in (
+            Reply("", None),
+            Reply("", None, ToolCall("replace_passages", {"ids": [0, 1]})),
+            OllamaError("offline"),
+        ):
+            with self.subTest(response=response):
+                ollama = Mock()
+                ollama.chat.side_effect = [response]
+                self.assertEqual(
+                    revise_document(ollama, fresh, original), fresh + "\n\n" + original
+                )
