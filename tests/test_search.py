@@ -29,28 +29,72 @@ class SearchTests(unittest.TestCase):
 
 
 class RecallTests(unittest.TestCase):
-    def test_invalid_or_failed_call(self) -> None:
+    def test_direct_recall_uses_passages_and_no_tools(self) -> None:
+        from memory.recall.retrieval import respond_with_retrieval
+        from ollama_client import Reply
+
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "test.db")
+            ollama = Mock(embedding_model="model")
+            ollama.embed.return_value = (1.0, 0.0)
+            ollama.embed_many.return_value = [(1.0, 0.0), (0.0, 1.0)]
+            ollama.chat.return_value = Reply("부산.", None)
+            note = store.remember(
+                ollama,
+                "user",
+                "2026-01-01",
+                "지현은 부산으로 이사한다. 독서 모임은 은하서점에서 열린다.",
+            )
+
+            for _ in range(2):
+                response = respond_with_retrieval(
+                    ollama,
+                    store,
+                    [],
+                    "지현은 어디로 이사해?",
+                    min_score=0.2,
+                    system_prompt="짧게 답하세요.",
+                )
+                self.assertEqual(response.text, "부산.")
+                messages = ollama.chat.call_args.args[0]
+                self.assertIn("짧게 답하세요.", messages[0]["content"])
+                self.assertIn("지현은 부산으로 이사한다.", messages[0]["content"])
+                self.assertNotIn("은하서점", messages[0]["content"])
+                self.assertEqual(messages[-1]["role"], "user")
+                self.assertNotIn("tools", ollama.chat.call_args.kwargs)
+                self.assertNotIn("tool_result", ollama.chat.call_args.kwargs)
+            self.assertEqual(ollama.chat.call_count, 2)
+            ollama.embed_many.assert_called_once()
+
+            updated = "지현은 서울로 이사한다."
+            self.assertTrue(store.edit_memory(note.id, updated, note.text))
+            ollama.embed_many.return_value = [(1.0, 0.0)]
+            respond_with_retrieval(
+                ollama,
+                store,
+                [],
+                "지현은 어디로 이사해?",
+                min_score=0.2,
+                system_prompt="",
+            )
+            message = ollama.chat.call_args.args[0][0]["content"]
+            self.assertIn(updated, message)
+            self.assertNotIn("부산", message)
+
+    def test_failed_search_answers_without_memory(self) -> None:
         import sqlite3
 
         from memory.recall.retrieval import respond_with_retrieval
-        from ollama_client import Reply, ToolCall
+        from ollama_client import Reply
 
-        for query in (None, "topic"):
-            db = Mock()
-            db.zone = None
-            db.text_matches.side_effect = sqlite3.OperationalError("busy")
-            o = Mock()
-            o.chat.side_effect = [
-                Reply("", None, ToolCall("recall", {"query": query})),
-                Reply("final", None),
-            ]
-            response = respond_with_retrieval(
-                o, db, [], "hello", min_score=0.2, system_prompt=""
-            )
-            self.assertEqual(response.text, "final")
-            if query:
-                o.debug.assert_any_call(
-                    "memory.search", status="error", decision="error"
-                )
-            else:
-                db.text_matches.assert_not_called()
+        store = Mock()
+        store.notes.side_effect = sqlite3.OperationalError("busy")
+        ollama = Mock()
+        ollama.chat.return_value = Reply("final", None)
+        response = respond_with_retrieval(
+            ollama, store, [], "hello", min_score=0.2, system_prompt=""
+        )
+        self.assertEqual(response.text, "final")
+        ollama.chat.assert_called_once_with(
+            [{"role": "user", "content": "hello"}], temperature=0
+        )

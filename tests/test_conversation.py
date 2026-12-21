@@ -11,7 +11,6 @@ from conversation.context import trim_session_history
 from conversation.session import TurnInput, run_conversation
 from events import Trace
 from memory import Match, Memory, MemoryStore
-from memory.recall.retrieval import MEMORY_CONTEXT_BYTES
 from memory.recall.routing import RecallLookup
 from memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
 from memory.recall.service import respond_with_memory
@@ -148,54 +147,32 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(finished["context"], {"reply": reply})
         self.assertIs(finished["output_limit_reached"], True)
 
-    def test_recall_only_on_call(self) -> None:
-        first = Memory(1, "user", "2026-12-01", "첫 기억" * 1000, entities=("Mira",))
-        second = Memory(
-            2, "user", "2026-12-02", "Mira teaches music.", entities=("Mira",)
-        )
-        current = "미라에 대해 알고 있는 것"
-        followup = "그 사람은 무슨 일을 해"
-        low_score = Memory(
-            3, "user", "2026-12-02", "Unrelated note.", entities=("John",)
-        )
+    def test_session_injects_memory_without_tool_call(self) -> None:
+        current = "Where does Mira teach?"
+        memory = "Mira teaches music."
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(
-                MemoryStore,
-                "search",
-                side_effect=[
-                    [Match(first, 0.9)],
-                    [Match(second, 0.55), Match(low_score, 0.54)],
-                ],
-            ) as search,
-            patch.object(
-                Ollama,
-                "chat",
-                side_effect=[
-                    Reply("Hello", None),
-                    Reply("", None, ToolCall("recall", {"query": "first"})),
-                    Reply("Okay.", None),
-                    Reply("", None, ToolCall("recall", {"query": "work"})),
-                    Reply("Music.", None),
-                ],
-            ) as chat,
+            patch(
+                "memory.recall.retrieval.recall_passages", return_value=[memory]
+            ) as recall,
+            patch.object(Ollama, "chat", return_value=Reply("Music.", None)) as chat,
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
-            turns = iter(
-                [TurnInput(q, 0.55, 0.04) for q in ("hello", current, followup)]
-            )
+            turns = iter([TurnInput(current, 0.55, 0.04)])
             run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
+            recall.assert_called_once()
+            chat.assert_called_once()
+            messages = chat.call_args.args[0]
+            self.assertIn(memory, messages[0]["content"])
+            self.assertNotIn("tools", chat.call_args.kwargs)
             self.assertEqual(
-                [c.args[1] for c in search.call_args_list], ["first", "work"]
+                store.load_recent_messages(3),
+                [
+                    {"role": "user", "content": current},
+                    {"role": "assistant", "content": "Music."},
+                ],
             )
-            notes = chat.call_args_list[2].kwargs["tool_result"][1]
-            self.assertLessEqual(len(notes.encode()), MEMORY_CONTEXT_BYTES)
-            self.assertIn("첫 기억", notes)
-            self.assertNotIn("첫 기억", str(chat.call_args))
-            self.assertIn(second.text, chat.call_args.kwargs["tool_result"][1])
-            self.assertNotIn(low_score.text, str(chat.call_args))
-            self.assertEqual(store.load_recent_messages(3)[-1]["content"], "Music.")
 
     def test_model_events_include_context_only_when_enabled(self) -> None:
         private_message = "A distinctive private test message."
@@ -263,8 +240,7 @@ class ConversationTest(unittest.TestCase):
         for current, payload in zip(inputs, payloads, strict=True):
             expected.append({"role": "user", "content": current})
             self.assertEqual(payload["messages"], expected)
-            assert isinstance(payload["tools"], list)
-            self.assertEqual(payload["tools"][0]["function"]["name"], "recall")
+            self.assertNotIn("tools", payload)
             expected.append({"role": "assistant", "content": "Okay."})
 
     def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:

@@ -319,7 +319,7 @@ class WebSessionTest(unittest.TestCase):
             sleep(0.01)
         self.fail(f"Missing web event {name}: {session.snapshot(after)}")
 
-    def test_web_restarts_and_retrieves_memories_on_tool_call(
+    def test_web_restarts_and_injects_retrieved_passages(
         self,
     ) -> None:
         fact = "My pottery class starts at Cedar Studio."
@@ -345,7 +345,15 @@ class WebSessionTest(unittest.TestCase):
             client: Ollama, path: str, payload: dict[str, object]
         ) -> dict[str, object]:
             if path == "/api/embed":
-                return {"embeddings": [[1, 0]]}
+                texts = payload["input"]
+                if isinstance(texts, list):
+                    return {
+                        "embeddings": [
+                            [1, 0] if text == user_facts[0] else [0, 1]
+                            for text in texts
+                        ]
+                    }
+                return {"embeddings": [[-1, 0] if texts == control else [1, 0]]}
             assert path == "/api/chat"
             messages = payload["messages"]
             assert isinstance(messages, list)
@@ -373,24 +381,13 @@ class WebSessionTest(unittest.TestCase):
                 self.assertIn(previous, content)
                 stages.append("compact memories")
                 return {"message": {"content": user_memory}}
-            if messages[-1]["content"] == question:
+            if content == question:
                 self.assertIn(prompt, messages[0]["content"])
-                return {
-                    "message": {
-                        "content": "",
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": "recall",
-                                    "arguments": {"query": "pottery"},
-                                }
-                            }
-                        ],
-                    }
-                }
-            if messages[-1]["role"] == "tool":
-                self.assertIn(user_memory, content)
+                self.assertIn(user_facts[0], messages[0]["content"])
+                self.assertNotIn(previous, messages[0]["content"])
                 self.assertNotIn(fact, str(messages))
+                self.assertNotIn("tools", payload)
+                self.assertNotIn("tool", [m["role"] for m in messages])
                 return {"message": {"content": "Cedar Studio."}}
             if messages[-1]["content"] == control:
                 self.assertEqual(messages[-1], {"role": "user", "content": control})
@@ -475,10 +472,10 @@ class WebSessionTest(unittest.TestCase):
                 second.save_system_prompt("")
                 self.assertTrue(second.submit(control))
                 self.assertEqual(
-                    self.wait_for_event(second, "memory.recall", after=cursor)[
+                    self.wait_for_event(second, "memory.search", after=cursor)[
                         "decision"
                     ],
-                    "skipped",
+                    "no_candidates",
                 )
                 self.wait_for_event(second, "turn.finished", after=cursor)
             finally:

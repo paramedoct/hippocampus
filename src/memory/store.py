@@ -59,6 +59,15 @@ class MemoryStore:
                     note_id INTEGER NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
                     model TEXT NOT NULL, vector TEXT NOT NULL, PRIMARY KEY (note_id, model)
                 )""",
+                """CREATE TABLE IF NOT EXISTS passage_vectors (
+                    note_id INTEGER NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
+                    model TEXT NOT NULL, text TEXT NOT NULL, vector TEXT NOT NULL,
+                    PRIMARY KEY (note_id, model, text)
+                )""",
+                """CREATE TRIGGER IF NOT EXISTS clear_passage_vectors
+                    AFTER UPDATE OF text ON memory_notes
+                    WHEN old.text != new.text
+                    BEGIN DELETE FROM passage_vectors WHERE note_id = old.id; END""",
                 """CREATE TABLE IF NOT EXISTS memory_queue (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
                     spoken_at TEXT NOT NULL, context TEXT NOT NULL
@@ -452,12 +461,65 @@ class MemoryStore:
             )
             return result.rowcount == 1
 
+    @staticmethod
+    def _document_input(model: str, text: str) -> str:
+        if model.split(":", 1)[0] == "embeddinggemma":
+            return f"title: none | text: {text}"
+        if "lfm2.5-embedding-350m" in model.casefold():
+            return f"document: {text}"
+        return text
+
     def _encode_document(self, ollama: Ollama, text: str) -> tuple[float, ...]:
-        if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
-            text = f"title: none | text: {text}"
-        elif "lfm2.5-embedding-350m" in ollama.embedding_model.casefold():
-            text = f"document: {text}"
-        return ollama.embed(text)
+        return ollama.embed(self._document_input(ollama.embedding_model, text))
+
+    @staticmethod
+    def _query_input(model: str, query: str) -> str:
+        if model.split(":", 1)[0] == "embeddinggemma":
+            return f"task: search result | query: {query}"
+        if "lfm2.5-embedding-350m" in model.casefold():
+            return f"query: {query}"
+        return query
+
+    def score_passages(
+        self, ollama: Ollama, query: str, passages: Sequence[tuple[Memory, str]]
+    ) -> list[float]:
+        model = ollama.embedding_model
+        with self._connection() as connection:
+            cached = {
+                (note_id, text): json.loads(vector)
+                for note_id, text, vector in connection.execute(
+                    "SELECT note_id, text, vector FROM passage_vectors WHERE model = ?",
+                    (model,),
+                )
+            }
+        missing = {
+            (note.id, text): note.text
+            for note, text in passages
+            if (note.id, text) not in cached
+        }
+        query_vector = ollama.embed(self._query_input(model, query))
+        items = list(missing.items())
+        for start in range(0, len(items), 32):
+            batch = items[start : start + 32]
+            vectors = ollama.embed_many(
+                [self._document_input(model, text) for (_, text), _ in batch]
+            )
+            with self._connection(write=True) as connection:
+                for ((note_id, text), original), vector in zip(
+                    batch, vectors, strict=True
+                ):
+                    cached[note_id, text] = vector
+                    connection.execute(
+                        """INSERT OR IGNORE INTO passage_vectors
+                           SELECT id, ?, ?, ? FROM memory_notes WHERE id = ? AND text = ?""",
+                        (model, text, json.dumps(vector), note_id, original),
+                    )
+        return [
+            math.fsum(
+                a * b for a, b in zip(cached[note.id, text], query_vector, strict=True)
+            )
+            for note, text in passages
+        ]
 
     def remember(
         self,
@@ -608,11 +670,7 @@ class MemoryStore:
                     (ollama.embedding_model,),
                 )
             )
-        if ollama.embedding_model.split(":", 1)[0] == "embeddinggemma":
-            query = f"task: search result | query: {query}"
-        elif "lfm2.5-embedding-350m" in ollama.embedding_model.casefold():
-            query = f"query: {query}"
-        query_vector = ollama.embed(query)
+        query_vector = ollama.embed(self._query_input(ollama.embedding_model, query))
         matches = []
         for note in notes:
             cached = embeddings.get(note.id)

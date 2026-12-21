@@ -214,7 +214,24 @@ class Ollama:
         embeddings = data.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != 1:
             raise OllamaError("Ollama did not return one embedding")
-        values = embeddings[0]
+        return self._normalize_embedding(embeddings[0])
+
+    def embed_many(self, texts: list[str]) -> list[tuple[float, ...]]:
+        if not texts:
+            return []
+        if len(texts) == 1:
+            return [self.embed(texts[0])]
+        data = self._post(
+            "/api/embed",
+            {"model": self.embedding_model, "input": texts, "truncate": False},
+        )
+        embeddings = data.get("embeddings")
+        if not isinstance(embeddings, list) or len(embeddings) != len(texts):
+            raise OllamaError("Ollama returned the wrong number of embeddings")
+        return [self._normalize_embedding(values) for values in embeddings]
+
+    @staticmethod
+    def _normalize_embedding(values: object) -> tuple[float, ...]:
         if not isinstance(values, list) or not values:
             raise OllamaError("Ollama returned an empty embedding")
         if any(

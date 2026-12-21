@@ -1,8 +1,13 @@
+import json
+import re
 from time import perf_counter
 
 from memory.store import MemoryStore
 from memory.types import Memory
 from ollama_client import Ollama, OllamaError
+
+_PASSAGE_BREAK = re.compile(r"\n+|(?<=[.!?。！？])\s+")
+_WORD = re.compile(r"[^\W_]+")
 
 
 def recall(
@@ -59,3 +64,67 @@ def recall(
         },
     )
     return "".join(parts)
+
+
+def recall_passages(
+    store: MemoryStore, ollama: Ollama, query: str, min_score: float, budget: int
+) -> list[str]:
+    started = perf_counter()
+    passages = [
+        (note, passage)
+        for note in store.notes()
+        for section in _PASSAGE_BREAK.split(note.text)
+        for offset in range(0, len(section.strip()), 240)
+        if (passage := section.strip()[offset : offset + 240].strip())
+    ]
+    if not passages:
+        return []
+    words = {
+        word
+        for word in _WORD.findall(query.casefold())
+        if len(word) >= (3 if word.isascii() else 2)
+    }
+    literal = [sum(word in text.casefold() for word in words) for _, text in passages]
+    try:
+        semantic = store.score_passages(ollama, query, passages)
+    except OllamaError:
+        ollama.debug("memory.embedding_unavailable")
+        semantic = [float("-inf")] * len(passages)
+
+    ranked = sorted(
+        range(len(passages)),
+        key=lambda i: (literal[i], semantic[i]),
+        reverse=True,
+    )
+    has_literal = any(literal)
+    selected: list[str] = []
+    included: list[int] = []
+    used = 0
+    for i in ranked:
+        if has_literal:
+            if literal[i] < literal[ranked[0]]:
+                break
+        elif semantic[i] < min_score:
+            break
+        note, text = passages[i]
+        size = len(json.dumps(text, ensure_ascii=False).encode()) + 2
+        if text in selected or used + size > budget:
+            continue
+        selected.append(text)
+        included.append(note.id)
+        used += size
+        if len(selected) == 2:
+            break
+
+    ollama.debug(
+        "memory.search",
+        status="completed",
+        decision="retrieved" if selected else "no_candidates",
+        included=list(dict.fromkeys(included)),
+        candidate_count=len(passages),
+        min_score=min_score,
+        bytes_used=used,
+        elapsed_ms=round((perf_counter() - started) * 1000, 1),
+        detail={"query": query, "passages": selected},
+    )
+    return selected
