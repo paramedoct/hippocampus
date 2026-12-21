@@ -96,12 +96,6 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE memory_queue ADD COLUMN conversation_id INTEGER"
                 )
-            connection.execute("""CREATE TABLE IF NOT EXISTS archived_turns (
-                id INTEGER PRIMARY KEY, text TEXT NOT NULL, spoken_at TEXT NOT NULL,
-                assistant_text TEXT)""")
-            connection.execute("""INSERT OR IGNORE INTO archived_turns
-                SELECT id, user_text, spoken_at, assistant_text FROM conversation_turns
-                WHERE spoken_at IS NOT NULL""")
             connection.execute("""INSERT OR IGNORE INTO archived_turns
                 SELECT id, text, spoken_at, assistant_text FROM memory_queue""")
             consolidate_entity_records(connection)

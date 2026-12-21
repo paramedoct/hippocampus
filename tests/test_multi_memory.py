@@ -154,6 +154,8 @@ class EntityMemoryTest(unittest.TestCase):
                     kind TEXT, profile_subject_id INTEGER, event_date TEXT);
                 CREATE TABLE memory_subjects (id INTEGER PRIMARY KEY, name TEXT);
                 CREATE TABLE memory_subject_links (subject_id INTEGER, memory_id INTEGER);
+                CREATE TABLE conversation_boundary (id INTEGER, last_turn INTEGER);
+                INSERT INTO conversation_boundary VALUES (1, 2);
                 CREATE TABLE profile_progress (id INTEGER, last_turn INTEGER);
                 CREATE TABLE episode_candidates (turn_id INTEGER);
                 CREATE TABLE conversation_turns (id INTEGER PRIMARY KEY, user_text TEXT, assistant_text TEXT, spoken_at TEXT);
@@ -184,6 +186,7 @@ class EntityMemoryTest(unittest.TestCase):
             )
         store = MemoryStore(legacy)
         self.assertEqual(store.memory_inventory(), {"John": 1, "User": 1})
+        self.assertEqual(len(store.archived_turns([1, 2, 3, 4])), 4)
         self.assertEqual(store.notes("John")[0].event_date, "2026-12-10")
         self.assertEqual({note.id for note in store.notes()}, {1, 2})
         with closing(sqlite3.connect(legacy)) as db:
