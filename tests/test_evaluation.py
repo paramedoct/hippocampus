@@ -77,3 +77,15 @@ class EvaluationTest(unittest.TestCase):
         for request in chat_requests:
             self.assertIs(request["think"], False)
             self.assertEqual(request["options"], chat_requests[0]["options"])
+
+
+class ReplayTests(unittest.TestCase):
+    def test_isolated_run(self):
+        from tests.evaluation.compaction import run_case
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as d:
+            before = list(Path(d).iterdir())
+            report = run_case({"dialogue": [], "questions": []}, "unused")
+            self.assertEqual(before, list(Path(d).iterdir()))
+            self.assertEqual(report["turns"], 0)
