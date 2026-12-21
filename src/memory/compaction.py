@@ -9,7 +9,7 @@ from memory.temporal import DATE_PATTERN, event_time_from_excerpt
 from memory.types import Match, MemoryEdit, SourceTurn
 from ollama_client import Ollama, OllamaError
 
-_PROMPT = "다음 대화를 위해 내 기억을 압축한다."
+_PROMPT = "너는 지금 대화를 마치고 기억을 정리하고 있어."
 _PERIOD = re.compile(
     r"(?<![가-힣])(지난|이번|다음)\s*(주|달)(?=$|[^가-힣]|[에은는이가지도부까의])"
 )
@@ -41,7 +41,8 @@ def _dated(text: str, spoken_at: str, zone: ZoneInfo) -> str:
 
 def _compact_context(ollama: Ollama, payload: str) -> str:
     payload = (
-        payload.rstrip("\n") + "\n\n지금까지의 내용을 종합해 핵심만 짧게 요약해 줘."
+        payload.rstrip("\n")
+        + "\n\n다음에 대화를 이어가는 데 필요한 핵심만 남겨 원문보다 훨씬 짧게 압축해 줘."
     )
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
