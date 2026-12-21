@@ -80,12 +80,41 @@ class EvaluationTest(unittest.TestCase):
 
 
 class ReplayTests(unittest.TestCase):
-    def test_isolated_run(self):
-        from tests.evaluation.compaction import run_case
-        from tempfile import TemporaryDirectory
+    def test_isolated_run(self) -> None:
         from pathlib import Path
-        with TemporaryDirectory() as d:
-            before = list(Path(d).iterdir())
-            report = run_case({"dialogue": [], "questions": []}, "unused")
-            self.assertEqual(before, list(Path(d).iterdir()))
-            self.assertEqual(report["turns"], 0)
+
+        from memory.store import MemoryStore
+        from tests.evaluation.compaction import run_case
+
+        databases: list[Path] = []
+
+        def isolated(path: Path) -> MemoryStore:
+            self.assertFalse(path.exists())
+            databases.append(path)
+            return MemoryStore(path)
+
+        replies = iter(["reply", "memory"])
+
+        def respond(*args: object, **kwargs: object) -> dict[str, object]:
+            return {"message": {"content": next(replies)}}
+
+        with (
+            patch("tests.evaluation.compaction.MemoryStore", side_effect=isolated),
+            patch("ollama_client.Ollama._post", side_effect=respond),
+        ):
+            report = run_case({"dialogue": ["hello"], "questions": []}, "unused")
+        self.assertEqual(len(databases), 1)
+        self.assertFalse(databases[0].exists())
+        self.assertEqual(report["turns"], 1)
+        self.assertEqual(report["notes"][0]["text"], "memory")
+        self.assertIn("revision", report)
+        self.assertIn("peak_client_kib", report)
+
+    def test_compare_ten_rounds(self) -> None:
+        from tests.evaluation.compaction import compare_runs
+
+        rounds = [{"drift": i >= 4} for i in range(1, 11)]
+        self.assertEqual(compare_runs({}, {"rounds": rounds})["first_drift"], 4)
+        self.assertIsNone(
+            compare_runs({}, {"rounds": [{"drift": False}]})["first_drift"]
+        )

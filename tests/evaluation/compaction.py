@@ -1,72 +1,193 @@
 """Local replay with synthetic conversations only."""
+
 import argparse
 import json
+import resource
+import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 import config
 from conversation.context import DEFAULT_SYSTEM_PROMPT
+from events import Trace
 from memory.extraction import consolidate_conversation
 from memory.recall.retrieval import respond_with_retrieval
 from memory.store import MemoryStore
-from ollama_client import Ollama
+from ollama_client import Message, Ollama
 
 CASES = [
-    dict(dialogue=["나는 도예를 배워. 저녁 수업이 좋아.", "친구 지현은 부산으로 이사할 예정이고 나는 수원에 계속 살아."],
-         questions=["내가 선호하는 수업 시간은 언제야?", "지현은 어디로 이사해?", "난 어디 살아?", "안녕!"]),
-    dict(dialogue=["오늘 무릎이 아파서 병원에 갔어. 과사용일 수도 있대.", "물리치료만 받았어. 약이나 주사는 안 받았어."],
-         questions=["나 병원에서 어떤 치료를 받았지?", "원인이 확정됐다고 했나?", "구름은 왜 하얘?"]),
-    dict(dialogue=["독서 모임은 은하서점에서 내일 오후 세 시야.", "아, 오후 다섯 시로 바뀌었어. 장소는 그대로야."],
-         questions=["우리 독서 모임 언제 어디서 하기로 했지?"]),
-    dict(dialogue=["첫 전시를 열면 너한테 먼저 알려주기로 하자. 기획은 동생이 맡았어."],
-         questions=["드디어 전시 날짜 잡혔어!", "전시 기획은 누가 맡았지?"]),
+    {
+        "dialogue": [
+            "나는 도예를 배워. 저녁 수업이 좋아.",
+            "친구 지현은 부산으로 이사할 예정이고 나는 수원에 계속 살아.",
+        ],
+        "questions": [
+            "내가 선호하는 수업 시간은 언제야?",
+            "지현은 어디로 이사해?",
+            "난 어디 살아?",
+            "안녕!",
+        ],
+    },
+    {
+        "dialogue": [
+            "오늘 무릎이 아파서 병원에 갔어. 과사용일 수도 있대.",
+            "물리치료만 받았어. 약이나 주사는 안 받았어.",
+        ],
+        "questions": [
+            "나 병원에서 어떤 치료를 받았지?",
+            "원인이 확정됐다고 했나?",
+            "구름은 왜 하얘?",
+        ],
+    },
+    {
+        "dialogue": [
+            "독서 모임은 은하서점에서 내일 오후 세 시야.",
+            "아, 오후 다섯 시로 바뀌었어. 장소는 그대로야.",
+        ],
+        "questions": ["우리 독서 모임 언제 어디서 하기로 했지?"],
+    },
+    {
+        "dialogue": [
+            "첫 전시를 열면 너한테 먼저 알려주기로 하자. 기획은 동생이 맡았어."
+        ],
+        "questions": ["드디어 전시 날짜 잡혔어!", "전시 기획은 누가 맡았지?"],
+    },
 ]
 
 
-class Log:
-    context = True
-    def __init__(self):
-        self.events = []
-
-    def emit(self, event, **fields):
-        self.events.append(dict(event=event, **fields))
+Record = dict[str, Any]
 
 
-def run_case(case: dict, model: str) -> dict:
-    trace = Log()
-    o = Ollama(config.OLLAMA_URL, model, config.EMBEDDING_MODEL, timeout=180, trace=trace)
-    report = dict(model=model, embedding=o.embedding_model, prompt=DEFAULT_SYSTEM_PROMPT,
-                  turns=len(case["dialogue"]), events=trace.events, answers=[])
+def run_case(case: Record, model: str) -> Record:
+    events: list[Record] = []
+    trace = Trace(listener=events.append, context=True)
+    o = Ollama(
+        config.OLLAMA_URL, model, config.EMBEDDING_MODEL, timeout=300, trace=trace
+    )
+    report: Record = {
+        "revision": subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+        ).stdout.strip(),
+        "model": model,
+        "min_score": 0.20,
+        "initial_memories": [],
+        "embedding": o.embedding_model,
+        "prompt": DEFAULT_SYSTEM_PROMPT,
+        "turns": len(case["dialogue"]),
+        "events": events,
+        "answers": [],
+    }
     with TemporaryDirectory() as d:
         db = MemoryStore(Path(d) / "case.db")
-        history = []
-        def ask(q, h):
+        history: list[Message] = []
+
+        def ask(q: str, h: list[Message]) -> str:
             start = time.monotonic()
-            answer = respond_with_retrieval(o, db, h, q, min_score=0.20, system_prompt=DEFAULT_SYSTEM_PROMPT)
-            report["answers"].append((q, answer.text, time.monotonic()-start))
+            answer = respond_with_retrieval(
+                o, db, h, q, min_score=0.20, system_prompt=DEFAULT_SYSTEM_PROMPT
+            )
+            report["answers"].append((q, answer.text, time.monotonic() - start))
             return answer.text
 
         for q in case["dialogue"]:
             a = ask(q, history)
-            db.save_turn(q,a)
-            history.extend([dict(role="user",content=q),dict(role="assistant",content=a)])
+            db.save_turn(q, a)
+            history.extend(
+                [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
+            )
         if history:
             db.start_conversation()
-            turns,_ = db.pending_conversation()
+            turns, _ = db.pending_conversation()
             start = time.monotonic()
-            edits = consolidate_conversation(o,turns,db)
-            assert db.finish_turns([t for t,_ in turns],[],edits)
-            report["seconds"] = time.monotonic()-start
+            edits = consolidate_conversation(o, turns, db)
+            if not db.finish_turns([t for t, _ in turns], [], edits):
+                raise RuntimeError("Unexpected snapshot conflict")
+            report["seconds"] = time.monotonic() - start
             report["notes"] = db.memory_records()
         for q in case["questions"]:
-            ask(q,[])
+            ask(q, [])
+    report["peak_client_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return report
+
+
+def compare_runs(baseline: Record, candidate: Record) -> Record:
+    def metrics(run: Record) -> Record:
+        events = run.get("events", [])
+        searches = [e for e in events if e["event"] == "memory.search"]
+        return {
+            "searches": len(searches),
+            "delivered": sum(bool(e.get("included")) for e in searches),
+            "latency": [round(t, 2) for _, _, t in run.get("answers", [])],
+            "seconds": run.get("seconds"),
+            "calls": sum(e["event"] == "ollama.request" for e in events),
+            "tokens": [
+                (e.get("prompt_tokens"), e.get("output_tokens"))
+                for e in events
+                if e["event"] == "ollama.response"
+            ],
+        }
+
+    return {
+        "baseline": metrics(baseline),
+        "candidate": metrics(candidate),
+        "first_drift": next(
+            (i for i, r in enumerate(candidate.get("rounds", []), 1) if r.get("drift")),
+            None,
+        ),
+    }
+
+
+def repeat_merge() -> Iterator[Record]:
+    """Evaluate selection and cumulative compression independently."""
+    from memory.compaction import _compact_context, plan_merge
+    from memory.types import Match, Memory
+
+    o = Ollama(
+        config.OLLAMA_URL, config.CHAT_MODEL, config.EMBEDDING_MODEL, timeout=300
+    )
+    old = "사용자는 친구 민지와 매주 토요일 숲길을 걷는다. 비가 오면 쉬기로 했다."
+    for i in range(1, 11):
+        fresh = (
+            f"민지와 걷는 토요일 숲길 산책의 출발 시각을 오전 {i + 6}시로 변경했다."
+            if i < 6
+            else f"민지와 걷는 토요일 숲길 산책의 출발 시각을 오후 {i - 5}시로 변경했다."
+        )
+        start = time.monotonic()
+        edit = plan_merge(
+            o, fresh, [Match(Memory(1, "user", "2026-12-01", old), 0.8)], i
+        )
+        output = (
+            edit.text if edit.replaced_ids else _compact_context(o, f"{old}\n{fresh}")
+        )
+        yield {
+            "step": i,
+            "selected": bool(edit.replaced_ids),
+            "fresh": fresh,
+            "result": output,
+            "seconds": time.monotonic() - start,
+        }
+        old = output
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--phase", choices=["baseline","candidate"], required=True)
+    parser.add_argument(
+        "--phase", choices=["baseline", "candidate", "repeat"], required=True
+    )
     phase = parser.parse_args().phase
-    for case in CASES:
-        print(json.dumps(dict(phase=phase, **run_case(case,config.CHAT_MODEL)), ensure_ascii=False, default=str), flush=True)
+    if phase == "repeat":
+        for row in repeat_merge():
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+    else:
+        for case in CASES:
+            print(
+                json.dumps(
+                    dict(phase=phase, **run_case(case, config.CHAT_MODEL)),
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                flush=True,
+            )

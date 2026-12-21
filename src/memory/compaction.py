@@ -42,7 +42,9 @@ def _dated(text: str, turn: SourceTurn, zone: ZoneInfo) -> str:
 
 
 def _compact_context(ollama: Ollama, payload: str) -> str:
-    payload = payload.rstrip("\n") + "\n\n지금까지의 내용을 종합해 핵심만 짧게 요약해 줘."
+    payload = (
+        payload.rstrip("\n") + "\n\n지금까지의 내용을 종합해 핵심만 짧게 요약해 줘."
+    )
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,
