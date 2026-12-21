@@ -43,6 +43,8 @@ def _compact_context(ollama: Ollama, payload: str) -> str:
     payload = (
         payload.rstrip("\n")
         + "\n\n다음에 대화를 이어가는 데 필요한 핵심만 남겨 원문보다 훨씬 짧게 압축해 줘."
+        " 기억 본문은 일반 텍스트 문장으로 써. 원문에 서식이 있어도 뜻만 남겨."
+        " 굵게 표시, 제목 기호, 목록 기호, 코드 블록 등 마크다운 문법은 쓰지 마."
     )
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
