@@ -311,7 +311,7 @@ function consume(event) {
 const consolidationStages = [
   ["source", "Original conversation"],
   ["summary", "1st compact"],
-  ["entities", "Entity extraction"],
+  ["candidates", "Related memories"],
   ["merge", "2nd compact"],
 ];
 
@@ -399,7 +399,7 @@ function startConsolidation(event) {
   byId("consolidation-empty").hidden = true;
   log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
-  return { id, stages, status, active: null, records: new Map() };
+  return { id, stages, status, active: null };
 }
 
 function updateConsolidationStage(job, event) {
@@ -414,38 +414,19 @@ function updateConsolidationStage(job, event) {
   let label = "Complete";
   if (event.stage === "summary" && event.context) {
     showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
-  } else if (event.stage === "entities" && event.context) {
+  } else if (event.stage === "candidates" && event.context) {
     const memories = event.context.memories;
-    label = memories.length ? `${memories.length} ${memories.length === 1 ? "entity" : "entities"}` : "No memories extracted";
-    for (const { entity, text } of memories) {
-      showStageContent(stage, consolidationText(entity, text || "Forget this memory"));
+    label = String(memories.length);
+    for (const { id, score, text } of memories) {
+      showStageContent(stage, consolidationText(`#${id} · ${score.toFixed(3)}`, text));
     }
-  } else if (event.stage === "merge") {
-    label = job.records.size ? "Complete" : "No memories to merge";
+  } else if (event.stage === "merge" && event.context) {
+    const { selected, text } = event.context;
+    label = selected.length ? `Update · ${selected.map(id => "#" + id).join(", ")}` : "Add";
+    showStageContent(stage, consolidationText("Result", text));
     job.status.textContent = "Awaiting save";
   }
   setStage(stage, "complete", label);
-}
-
-function updateConsolidationRecord(job, event) {
-  const stage = job.stages.get("merge");
-  const { entity, context } = event;
-  if (event.status === "running" && context) {
-    const record = make("div", "consolidation-record");
-    const inputs = make("div", "consolidation-inputs");
-    inputs.append(
-      consolidationText("Existing memory", context.existing ?? "No existing memory"),
-      consolidationText("New memory", context.new || "Forget this memory"),
-    );
-    record.append(make("h4", "", entity), inputs);
-    showStageContent(stage, record);
-    job.records.set(entity, record);
-    setStage(stage, "running", event.compact ? `Compacting ${entity}` : `Reviewing ${entity}`);
-  } else if (event.status === "complete" && context) {
-    const actions = { add: "Add", replace: "Update", remove: "Remove", unchanged: "No change" };
-    const label = `Result · ${actions[event.action]}`;
-    job.records.get(entity)?.append(consolidationText(label, context.text || "No memory remains"));
-  }
 }
 
 function consumeConsolidation(event) {
@@ -454,8 +435,6 @@ function consumeConsolidation(event) {
     consolidation = startConsolidation(event);
   } else if (consolidation && event.event === "memory.consolidation_stage") {
     updateConsolidationStage(consolidation, event);
-  } else if (consolidation && event.event === "memory.consolidation_record") {
-    updateConsolidationRecord(consolidation, event);
   } else if (consolidation && event.turn_id === consolidation.id) {
     if (event.event === "memory.extraction_finished") {
       const count = event.changes;

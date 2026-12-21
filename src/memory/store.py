@@ -348,6 +348,22 @@ class MemoryStore:
         )
         if prior is not None:
             previous = snapshots[prior]
+            for other in edit.replaced_ids:
+                if other == prior:
+                    continue
+                connection.execute(
+                    "INSERT OR IGNORE INTO note_sources SELECT ?, turn_id FROM note_sources WHERE note_id=?",
+                    (prior, other),
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO note_mentions SELECT ?, spoken_at FROM note_mentions WHERE note_id=?",
+                    (prior, other),
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
+                    (prior, snapshots[other].spoken_at),
+                )
+                connection.execute("DELETE FROM memory_notes WHERE id=?", (other,))
             if entity and edit.entities != previous.entities:
                 raise ValueError("An entity record cannot be reassigned")
             connection.execute(

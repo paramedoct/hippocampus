@@ -97,7 +97,9 @@ class WebSessionTest(unittest.TestCase):
                 thread = Thread(target=server.serve_forever)
                 thread.start()
                 try:
-                    with closing(HTTPConnection("127.0.0.1", server.server_port)) as client:
+                    with closing(
+                        HTTPConnection("127.0.0.1", server.server_port)
+                    ) as client:
                         client.request("GET", "/profile-cat.png")
                         response = client.getresponse()
                         self.assertEqual(response.status, 200)
@@ -107,7 +109,11 @@ class WebSessionTest(unittest.TestCase):
                         reset = {"display_name": "Nova", "photo_base64": None}
                         for payload, status, expected in (
                             (None, None, default),
-                            ({"photo_base64": photo}, 200, {**default, "photo_base64": photo}),
+                            (
+                                {"photo_base64": photo},
+                                200,
+                                {**default, "photo_base64": photo},
+                            ),
                             ({"display_name": "Nova"}, 200, saved),
                             ({**saved, "display_name": " "}, 400, saved),
                             ({**saved, "photo_base64": "aW52YWxpZA=="}, 400, saved),
@@ -115,13 +121,19 @@ class WebSessionTest(unittest.TestCase):
                         ):
                             if status is not None:
                                 client.request(
-                                    "POST", "/api/profile", json.dumps(payload),
+                                    "POST",
+                                    "/api/profile",
+                                    json.dumps(payload),
                                     {"Content-Type": "application/json"},
                                 )
                                 response = client.getresponse()
-                                self.assertEqual(response.status, status, response.read())
+                                self.assertEqual(
+                                    response.status, status, response.read()
+                                )
                             client.request("GET", "/api/profile")
-                            self.assertEqual(json.loads(client.getresponse().read()), expected)
+                            self.assertEqual(
+                                json.loads(client.getresponse().read()), expected
+                            )
                             reopened = WebSession(database, ollama)
                             self.assertEqual(reopened.profile.current, expected)
                 finally:
@@ -327,7 +339,6 @@ class WebSessionTest(unittest.TestCase):
         user_memory = f"{previous}\n{new_memory}"
         facts = (*user_facts, summary)
         compacted_conversation = " ".join(facts)
-        numbered = "\n".join(f"{i}. {fact}" for i, fact in enumerate(facts, 1))
         stages: list[str] = []
 
         def respond(
@@ -338,40 +349,30 @@ class WebSessionTest(unittest.TestCase):
             assert path == "/api/chat"
             messages = payload["messages"]
             assert isinstance(messages, list)
-            if payload.get("format"):
-                self.assertIs(payload["think"], True)
-                options = payload["options"]
-                assert isinstance(options, dict)
-                self.assertEqual(options["num_predict"], -1)
-                content = messages[-1]["content"]
-                if content.startswith("사용자 발화"):
-                    self.assertIn(fact, content)
-                    self.assertIn(followup, content)
-                    self.assertNotIn("Okay.", content)
-                    stages.append("compact conversation")
-                    return {
-                        "message": {"content": json.dumps({"text": compacted_conversation})}
+            content = messages[-1]["content"]
+            if (
+                payload.get("tools")
+                and payload["tools"][0]["function"]["name"] == "merge"
+            ):
+                stages.append("select")
+                return {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {"function": {"name": "merge", "arguments": {"ids": [1]}}}
+                        ],
                     }
-                if not content.startswith(numbered):
-                    data = json.loads(content)
-                    self.assertEqual(
-                        data,
-                        {
-                            "entity": "User",
-                            "existing_record": previous,
-                            "new_memory": new_memory,
-                        },
-                    )
-                    stages.append("compact entity")
-                    return {"message": {"content": json.dumps({"text": user_memory})}}
-                stages.append("extract")
-                proposal = {
-                    str(i): {"entity": "User"} for i in range(1, 5)
                 }
-                proposal["5"] = {"entity": "Cedar Studio"}
-                return {"message": {"content": json.dumps(proposal)}}
-            self.assertIs(payload["think"], False)
-            self.assertNotIn("tools", payload)
+            if content.startswith("상대:"):
+                self.assertIn(fact, content)
+                self.assertIn(followup, content)
+                self.assertIn("Okay.", content)
+                stages.append("compact conversation")
+                return {"message": {"content": compacted_conversation}}
+            if content.startswith("기존 기억"):
+                self.assertIn(previous, content)
+                stages.append("compact memories")
+                return {"message": {"content": user_memory}}
             if messages[-1]["content"] == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_memory, messages[0]["content"])
@@ -422,25 +423,10 @@ class WebSessionTest(unittest.TestCase):
                     self.wait_for_event(second, "memory.extraction_finished")[
                         "changes"
                     ],
-                    2,
+                    1,
                 )
                 self.assertEqual(
-                    stages, ["compact conversation", "extract", "compact entity"]
-                )
-                self.assertEqual(
-                    [
-                        (event["stage"], event["status"])
-                        for event in second.events
-                        if event["event"] == "memory.consolidation_stage"
-                    ],
-                    [
-                        ("summary", "running"),
-                        ("summary", "complete"),
-                        ("entities", "running"),
-                        ("entities", "complete"),
-                        ("merge", "running"),
-                        ("merge", "complete"),
-                    ],
+                    stages, ["compact conversation", "select", "compact memories"]
                 )
                 started = self.wait_for_event(second, "memory.extraction_started")
                 source = started["context"]
@@ -454,39 +440,11 @@ class WebSessionTest(unittest.TestCase):
                     for event in second.events
                     if event["event"] == "memory.consolidation_stage"
                     and event["status"] == "complete"
-                    and event["stage"] != "merge"
                 ]
-                self.assertEqual(
-                    results,
-                    [
-                        {"text": compacted_conversation},
-                        {
-                            "memories": [
-                                {"entity": "User", "text": new_memory},
-                                {"entity": "Cedar Studio", "text": summary},
-                            ]
-                        },
-                    ],
-                )
-                records = [
-                    (event["entity"], event.get("action"), event["context"])
-                    for event in second.events
-                    if event["event"] == "memory.consolidation_record"
-                ]
-                self.assertEqual(
-                    records,
-                    [
-                        ("User", None, {"existing": previous, "new": new_memory}),
-                        ("User", "replace", {"text": user_memory}),
-                        ("Cedar Studio", None, {"existing": None, "new": summary}),
-                        ("Cedar Studio", "add", {"text": summary}),
-                    ],
-                )
-                self.assertEqual(
-                    second.store.memory_inventory(), {"Cedar Studio": 1, "User": 1}
-                )
-                self.assertEqual(second.store.notes("User")[0].text, user_memory)
-                self.assertEqual(second.store.notes("Cedar Studio")[0].text, summary)
+                self.assertEqual(results[0]["text"], compacted_conversation)
+                self.assertEqual(results[1]["memories"][0]["text"], previous)
+                self.assertEqual(results[2]["selected"], [1])
+                self.assertEqual(second.store.notes()[0].text, user_memory)
                 self.assertTrue(second.submit(question))
                 self.assertEqual(
                     self.wait_for_event(second, "turn.finished")["context"],
@@ -496,7 +454,7 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(search["decision"], "retrieved")
                 included = search["included"]
                 assert isinstance(included, list)
-                self.assertEqual(len(included), 2)
+                self.assertEqual(len(included), 1)
                 cursor = second.snapshot(0)["cursor"]
                 assert isinstance(cursor, int)
                 second.save_system_prompt("")

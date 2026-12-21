@@ -37,3 +37,25 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(MemoryStore(self.db.database).notes(), expected)
         self.assertEqual(len(expected), 2)
         self.assertEqual(expected[0].entities, ())
+
+    def test_retry_merge_once(self):
+        for i in range(2):
+            turn = self.queue()[0][0]
+            self.db.finish_turns(
+                [turn], self.db.notes(), [MemoryEdit("add", turn.id, text=str(i))]
+            )
+        turn = self.queue()[0][0]
+        old = self.db.notes()
+        ids = tuple(n.id for n in old)
+        edit = MemoryEdit("replace", turn.id, ids[0], "merged", replaced_ids=ids)
+        self.assertFalse(self.db.finish_turns([turn], [], [edit]))
+        with self.assertRaises(KeyError):
+            self.db.finish_turns(
+                [turn], old, [edit, MemoryEdit("replace", turn.id, 999, "bad")]
+            )
+        self.db = MemoryStore(self.db.database)
+        self.assertEqual(self.db.notes(), old)
+        self.assertTrue(self.db.finish_turns([turn], old, [edit]))
+        self.assertFalse(self.db.finish_turns([turn], old, [edit]))
+        self.assertEqual(len(self.db.notes()), 1)
+        self.assertEqual(self.db.source_ids(ids[0]), (1, 2, 3))

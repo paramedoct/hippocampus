@@ -55,7 +55,7 @@ def run_case(case: dict, model: str) -> dict:
             db.start_conversation()
             turns,_ = db.pending_conversation()
             start = time.monotonic()
-            edits = consolidate_conversation(o,turns,[],db.zone)
+            edits = consolidate_conversation(o,turns,db)
             assert db.finish_turns([t for t,_ in turns],[],edits)
             report["seconds"] = time.monotonic()-start
             report["notes"] = db.memory_records()
