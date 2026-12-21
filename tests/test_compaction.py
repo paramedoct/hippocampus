@@ -61,6 +61,9 @@ class CompactTests(unittest.TestCase):
         edit = plan_merge(o, "fresh", matches, 1)
         self.assertEqual(edit.replaced_ids, (3, 8))
         self.assertNotIn("unrelated", str(o.chat.call_args))
+        body = o.chat.call_args.args[0][-1]["content"]
+        self.assertTrue(body.startswith("first\nlast\nfresh"))
+        self.assertTrue(body.endswith("요약해 줘."))
         self.assertEqual(edit.text, "result")
 
     def test_independent(self) -> None:

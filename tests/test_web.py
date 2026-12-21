@@ -363,13 +363,13 @@ class WebSessionTest(unittest.TestCase):
                         ],
                     }
                 }
-            if content.startswith("상대:"):
+            if content.startswith("사용자:"):
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
                 self.assertIn("Okay.", content)
                 stages.append("compact conversation")
                 return {"message": {"content": compacted_conversation}}
-            if content.startswith("기존 기억"):
+            if content.startswith(previous):
                 self.assertIn(previous, content)
                 stages.append("compact memories")
                 return {"message": {"content": user_memory}}

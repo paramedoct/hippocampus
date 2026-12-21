@@ -9,7 +9,7 @@ from memory.temporal import DATE_PATTERN, event_time_from_excerpt
 from memory.types import Match, MemoryEdit, SourceTurn
 from ollama_client import Ollama, OllamaError
 
-_PROMPT = "다음에 대화를 이어갈 수 있도록, 네가 나눈 대화에서 기억할 내용을 간결하게 정리해 둬."
+_PROMPT = "다음 대화를 위해 내 기억을 압축한다."
 _PERIOD = re.compile(
     r"(?<![가-힣])(지난|이번|다음)\s*(주|달)(?=$|[^가-힣]|[에은는이가지도부까의])"
 )
@@ -42,6 +42,7 @@ def _dated(text: str, turn: SourceTurn, zone: ZoneInfo) -> str:
 
 
 def _compact_context(ollama: Ollama, payload: str) -> str:
+    payload = payload.rstrip("\n") + "\n\n지금까지의 내용을 종합해 핵심만 짧게 요약해 줘."
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,
@@ -57,7 +58,7 @@ def compact_dialogue(
 ) -> str:
     lines = []
     for turn, answer in turns:
-        lines.append("상대: " + _dated(turn.text, turn, zone))
+        lines.append("사용자: " + _dated(turn.text, turn, zone))
         if answer:
             lines.append("나: " + _dated(answer, turn, zone))
     chunks = []
@@ -129,5 +130,5 @@ def plan_merge(
     if not selected:
         return independent
     old = "\n".join(notes[i] for i in selected)
-    result = _compact_context(ollama, f"기존 기억\n{old}\n\n새 기억\n{fresh}")
+    result = _compact_context(ollama, f"{old}\n{fresh}")
     return MemoryEdit("replace", turn_id, selected[0], result, replaced_ids=selected)
