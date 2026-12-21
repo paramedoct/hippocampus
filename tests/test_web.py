@@ -327,7 +327,7 @@ class WebSessionTest(unittest.TestCase):
         user_memory = f"{previous}\n{new_memory}"
         facts = (*user_facts, summary)
         compacted_conversation = " ".join(facts)
-        numbered = {str(i): fact for i, fact in enumerate(facts, 1)}
+        numbered = "\n".join(f"{i}. {fact}" for i, fact in enumerate(facts, 1))
         stages: list[str] = []
 
         def respond(
@@ -344,13 +344,16 @@ class WebSessionTest(unittest.TestCase):
                 assert isinstance(options, dict)
                 self.assertEqual(options["num_predict"], -1)
                 content = messages[-1]["content"]
-                if json.loads(content) != numbered:
+                if content.startswith("사용자 발화"):
+                    self.assertIn(fact, content)
+                    self.assertIn(followup, content)
+                    self.assertNotIn("Okay.", content)
+                    stages.append("compact conversation")
+                    return {
+                        "message": {"content": json.dumps({"text": compacted_conversation})}
+                    }
+                if not content.startswith(numbered):
                     data = json.loads(content)
-                    if data == {"1": fact, "2": followup}:
-                        stages.append("compact conversation")
-                        return {
-                            "message": {"content": json.dumps({"1": facts, "2": []})}
-                        }
                     self.assertEqual(
                         data,
                         {
@@ -363,9 +366,9 @@ class WebSessionTest(unittest.TestCase):
                     return {"message": {"content": json.dumps({"text": user_memory})}}
                 stages.append("extract")
                 proposal = {
-                    str(i): {"kind": "User", "name": "User"} for i in range(1, 5)
+                    str(i): {"entity": "User"} for i in range(1, 5)
                 }
-                proposal["5"] = {"kind": "organization", "name": "Cedar Studio"}
+                proposal["5"] = {"entity": "Cedar Studio"}
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
             self.assertNotIn("tools", payload)

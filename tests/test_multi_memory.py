@@ -67,12 +67,12 @@ class EntityMemoryTest(unittest.TestCase):
             1, "기차 여행을 계획 중이야. 지현은 주말에 부산으로 이사해.", "2026-12-21T10:00:00+09:00"
         )
         proposal = {
-            "3": {"kind": "person", "name": "지현"},
-            "1": {"kind": "User", "name": "User"},
-            "2": {"kind": "User", "name": "User"},
+            "3": {"entity": "지현"},
+            "1": {"entity": "User"},
+            "2": {"entity": "User"},
         }
         replies = [
-            Reply(json.dumps({"1": facts}), None),
+            Reply(json.dumps({"text": " ".join(facts)}), None),
             Reply(json.dumps(proposal), None),
         ]
         with patch.object(Ollama, "chat", side_effect=replies):
@@ -90,12 +90,13 @@ class EntityMemoryTest(unittest.TestCase):
             (SourceTurn(2, "안녕", "2026-12-22T10:00:00+09:00"), None),
         ]
         replies = [
-            Reply(json.dumps({"1": ["사용자는 오늘 공연을 봤다."], "2": []}), None),
-            Reply(json.dumps({"1": {"kind": "User", "name": "User"}}), None),
+            Reply(json.dumps({"text": "사용자는 2026-12-21 공연을 봤다."}), None),
+            Reply(json.dumps({"1": {"entity": "User"}}), None),
         ]
         with patch.object(Ollama, "chat", side_effect=replies) as chat:
             edits = consolidate_conversation(self.ollama, turns, [], self.store.zone)
         self.assertEqual(edits[0].text, "사용자는 2026-12-21 공연을 봤다.")
+        self.assertIn("2026-12-21", chat.call_args_list[0].args[0][-1]["content"])
         self.assertNotIn("Paris", str(chat.call_args_list))
 
     def test_time_expressions_cannot_be_entity_names(self) -> None:
@@ -103,59 +104,60 @@ class EntityMemoryTest(unittest.TestCase):
             fact = f"{name} 공연이 열린다."
             turn = SourceTurn(1, fact, "2026-12-21T10:00:00+09:00")
             replies = [
-                Reply(json.dumps({"1": [fact]}), None),
-                Reply(json.dumps({"1": {"kind": "object", "name": name}}), None),
+                Reply(json.dumps({"text": fact}), None),
+                Reply(json.dumps({"1": {"entity": name}}), None),
             ]
             with self.subTest(name=name), patch.object(
                 Ollama, "chat", side_effect=replies
             ):
-                with self.assertRaisesRegex(OllamaError, "Invalid memory entity"):
-                    consolidate_conversation(
-                        self.ollama, [(turn, None)], [], self.store.zone
-                    )
+                edits = consolidate_conversation(
+                    self.ollama, [(turn, None)], [], self.store.zone
+                )
+                self.assertEqual(edits[0].entities, ("User",))
+                self.assertIn("공연이 열린다.", edits[0].text)
 
     def test_empty_facts_do_not_trigger_classification(self) -> None:
         turn = SourceTurn(1, "Hello!", "2026-12-21T10:00:00+09:00")
-        with patch.object(Ollama, "chat", return_value=Reply('{"1": []}', None)) as chat:
+        with patch.object(Ollama, "chat", return_value=Reply('{"text": ""}', None)) as chat:
             edits = consolidate_conversation(
                 self.ollama, [(turn, None)], [], self.store.zone
             )
         self.assertEqual(edits, [])
         chat.assert_called_once()
 
-    def test_protocol_fields_are_not_memory_prose(self) -> None:
-        turn = SourceTurn(1, "I like pottery.", "2026-12-21T10:00:00+09:00")
-        for field in ("other_output", "trace", "debug_info"):
-            fact = f"The user enjoys pottery.{field}: unrelated data"
-            reply = Reply(json.dumps({"1": [fact]}), None)
-            with patch.object(Ollama, "chat", return_value=reply):
-                with self.assertRaisesRegex(OllamaError, "Structured data"):
-                    consolidate_conversation(
-                        self.ollama, [(turn, None)], [], self.store.zone
-                    )
+    def test_missing_label_preserves_facts_and_legitimate_punctuation(self) -> None:
+        text = "Project: Cedar meets at 10:30."
+        turn = SourceTurn(1, text, "2026-12-21T10:00:00+09:00")
+        replies = [Reply(json.dumps({"text": text}), None), Reply("{}", None)]
+        with patch.object(Ollama, "chat", side_effect=replies):
+            edits = consolidate_conversation(
+                self.ollama, [(turn, None)], [], self.store.zone
+            )
+        self.assertEqual(edits[0].text, text)
 
     def test_invalid_selection_cannot_remove_an_existing_record(self) -> None:
         turn = SourceTurn(1, "I like tea.", "2026-12-21T10:00:00+09:00")
         prior = Memory(7, "user", turn.spoken_at, "The user likes tea.", entities=("User",))
-        name = {"kind": "User", "name": "User"}
+        name = {"entity": "User"}
         for proposal in (
             {},
             {"2": name},
             {"1": name, "2": name},
-            {"1": {"kind": "person", "name": "Nobody"}},
+            {"1": {"entity": "Nobody"}},
             {"1": {"entity": "User", "forget": "false"}},
         ):
             replies = [
-                Reply(json.dumps({"1": [prior.text]}), None),
+                Reply(json.dumps({"text": prior.text}), None),
                 Reply(json.dumps(proposal), None),
+                Reply(json.dumps({"text": prior.text}), None),
             ]
             with self.subTest(proposal=proposal), patch.object(
                 Ollama, "chat", side_effect=replies
             ):
-                with self.assertRaises(OllamaError):
-                    consolidate_conversation(
-                        self.ollama, [(turn, None)], [prior], self.store.zone
-                    )
+                edits = consolidate_conversation(
+                    self.ollama, [(turn, None)], [prior], self.store.zone
+                )
+                self.assertEqual(edits, [])
 
     def test_ten_details_update_only_one_record_per_entity(self) -> None:
         residence = "The user lives in Suwon."
