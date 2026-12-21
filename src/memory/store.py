@@ -96,6 +96,14 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE memory_queue ADD COLUMN conversation_id INTEGER"
                 )
+            connection.execute("""CREATE TABLE IF NOT EXISTS archived_turns (
+                id INTEGER PRIMARY KEY, text TEXT NOT NULL, spoken_at TEXT NOT NULL,
+                assistant_text TEXT)""")
+            connection.execute("""INSERT OR IGNORE INTO archived_turns
+                SELECT id, user_text, spoken_at, assistant_text FROM conversation_turns
+                WHERE spoken_at IS NOT NULL""")
+            connection.execute("""INSERT OR IGNORE INTO archived_turns
+                SELECT id, text, spoken_at, assistant_text FROM memory_queue""")
             consolidate_entity_records(connection)
             self._prune_history(connection)
 
@@ -140,7 +148,16 @@ class MemoryStore:
                 VALUES (?, ?, ?, ?, ?)""",
                 (queued.lastrowid, user_text, assistant_text, spoken_at, recalled),
             )
+            connection.execute("INSERT INTO archived_turns VALUES (?, ?, ?, ?)",
+                (queued.lastrowid, user_text, spoken_at, assistant_text))
             self._prune_history(connection)
+
+    def archived_turns(self, ids: Sequence[int]) -> list[tuple[SourceTurn, str | None]]:
+        with self._connection() as connection:
+            rows = connection.execute("""SELECT id, text, spoken_at, assistant_text
+                FROM archived_turns WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id""",
+                (json.dumps(list(ids)),))
+            return [(SourceTurn(*row[:3]), row[3]) for row in rows]
 
     def start_conversation(self) -> None:
         with self._connection(write=True) as connection:
