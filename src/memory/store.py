@@ -105,6 +105,10 @@ class MemoryStore:
             connection.execute("""INSERT OR IGNORE INTO archived_turns
                 SELECT id, text, spoken_at, assistant_text FROM memory_queue""")
             consolidate_entity_records(connection)
+            connection.execute("""CREATE TABLE IF NOT EXISTS note_sources (
+                note_id INTEGER NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
+                turn_id INTEGER NOT NULL REFERENCES archived_turns(id),
+                PRIMARY KEY(note_id, turn_id))""")
             self._prune_history(connection)
 
     @contextmanager
@@ -148,15 +152,19 @@ class MemoryStore:
                 VALUES (?, ?, ?, ?, ?)""",
                 (queued.lastrowid, user_text, assistant_text, spoken_at, recalled),
             )
-            connection.execute("INSERT INTO archived_turns VALUES (?, ?, ?, ?)",
-                (queued.lastrowid, user_text, spoken_at, assistant_text))
+            connection.execute(
+                "INSERT INTO archived_turns VALUES (?, ?, ?, ?)",
+                (queued.lastrowid, user_text, spoken_at, assistant_text),
+            )
             self._prune_history(connection)
 
     def archived_turns(self, ids: Sequence[int]) -> list[tuple[SourceTurn, str | None]]:
         with self._connection() as connection:
-            rows = connection.execute("""SELECT id, text, spoken_at, assistant_text
+            rows = connection.execute(
+                """SELECT id, text, spoken_at, assistant_text
                 FROM archived_turns WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id""",
-                (json.dumps(list(ids)),))
+                (json.dumps(list(ids)),),
+            )
             return [(SourceTurn(*row[:3]), row[3]) for row in rows]
 
     def start_conversation(self) -> None:
@@ -261,6 +269,16 @@ class MemoryStore:
         )
         connection.execute("INSERT INTO entity_notes VALUES (?, ?)", (key, note_id))
 
+    def source_ids(self, note_id: int) -> tuple[int, ...]:
+        with self._connection() as connection:
+            return tuple(
+                row[0]
+                for row in connection.execute(
+                    "SELECT turn_id FROM note_sources WHERE note_id=? ORDER BY turn_id",
+                    (note_id,),
+                )
+            )
+
     def finish_turns(
         self,
         batch: Sequence[SourceTurn],
@@ -278,8 +296,20 @@ class MemoryStore:
                 return False
             if list(existing) != self._notes(connection):
                 return False
+            connection.executemany(
+                """INSERT OR IGNORE INTO archived_turns
+                SELECT id, text, spoken_at, assistant_text FROM memory_queue WHERE id=?""",
+                ((i,) for i in turns),
+            )
             for edit in edits:
-                self._apply_edit(connection, turns[edit.turn_id], edit, snapshots)
+                note_id = self._apply_edit(
+                    connection, turns[edit.turn_id], edit, snapshots
+                )
+                if note_id is not None:
+                    connection.executemany(
+                        "INSERT OR IGNORE INTO note_sources VALUES (?, ?)",
+                        ((note_id, turn_id) for turn_id in turns),
+                    )
             connection.executemany(
                 "DELETE FROM memory_queue WHERE id = ?", ((id_,) for id_ in turns)
             )
@@ -294,15 +324,15 @@ class MemoryStore:
         turn: SourceTurn,
         edit: MemoryEdit,
         snapshots: dict[int, Memory],
-    ) -> None:
+    ) -> int | None:
         if edit.action == "remove":
             connection.execute(
                 "DELETE FROM memory_notes WHERE id = ?", (edit.memory_id,)
             )
             return
-        (entity,) = edit.entities
+        entity = edit.entities[0] if edit.entities else None
         prior = edit.memory_id if edit.action == "replace" else None
-        if prior is None:
+        if prior is None and entity:
             link = connection.execute(
                 "SELECT note_id FROM entity_notes WHERE entity_key = ?",
                 (entity_key(entity),),
@@ -318,7 +348,7 @@ class MemoryStore:
         )
         if prior is not None:
             previous = snapshots[prior]
-            if entity_key(entity) != entity_key(previous.entities[0]):
+            if entity and edit.entities != previous.entities:
                 raise ValueError("An entity record cannot be reassigned")
             connection.execute(
                 """UPDATE memory_notes SET spoken_at = ?, text = ?, event_date = ?,
@@ -333,14 +363,16 @@ class MemoryStore:
                 "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
                 (prior, previous.spoken_at),
             )
-            return
+            return prior
         inserted = connection.execute(
             """INSERT INTO memory_notes (speaker, spoken_at, text, event_date, event_time, event_timezone)
             VALUES ('user', ?, ?, ?, ?, ?)""",
             fields,
         )
         assert inserted.lastrowid is not None
-        self._link(connection, inserted.lastrowid, entity)
+        if entity:
+            self._link(connection, inserted.lastrowid, entity)
+        return inserted.lastrowid
 
     def memory_inventory(self) -> dict[str, int]:
         with self._connection() as connection:

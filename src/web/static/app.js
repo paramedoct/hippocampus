@@ -650,14 +650,18 @@ function renderTurn(events) {
   replacePanel(byId("turn-details"), nodes);
 }
 
+function memoryTitle(record) {
+  return record.entities[0] || `#${record.id} · ${record.spoken_at.slice(0, 10)}`;
+}
+
 function renderMemory() {
   const search = byId("memory-filter").value.trim().toLowerCase();
   const records = memory.records
-    .filter((record) => [record.entities[0], record.text, record.id, record.spoken_at, record.event_date, record.event_time]
+    .filter((record) => [memoryTitle(record), record.text, record.id, record.spoken_at, record.event_date, record.event_time]
       .join(" ").toLowerCase().includes(search))
-    .sort((a, b) => a.entities[0].localeCompare(b.entities[0]));
+    .sort((a, b) => b.spoken_at.localeCompare(a.spoken_at) || b.id - a.id);
   const nodes = records.map((record) => {
-    const entity = record.entities[0];
+    const entity = memoryTitle(record);
     const card = make("article", "memory-record");
     const heading = make("div", "memory-head");
     const remove = make("button", "pill follow memory-delete", "Delete");
@@ -684,7 +688,7 @@ function renderMemory() {
 
 function openMemoryEditor(record) {
   editedMemory = record;
-  byId("memory-editor-title").textContent = `Edit memory for ${record.entities[0]}`;
+  byId("memory-editor-title").textContent = `Edit memory for ${memoryTitle(record)}`;
   byId("memory-edit-text").value = record.text;
   byId("memory-edit-status").hidden = true;
   memoryEditor.showModal();
@@ -727,7 +731,7 @@ byId("memory-edit-form").addEventListener("submit", async (event) => {
     memory.records = memory.records.map((item) => item.id === record.id ? payload.record : item);
     memoryEditor.close();
     const status = byId("memory-action-status");
-    status.textContent = `Saved memory for ${record.entities[0]}.`;
+    status.textContent = `Saved memory for ${memoryTitle(record)}.`;
     status.hidden = false;
     renderMemory();
   } catch (error) {
