@@ -3,12 +3,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
-from memory.store import MemoryStore
 from memory.recall.search import recall
+from memory.store import MemoryStore
 
 
 class SearchTests(unittest.TestCase):
-    def test_hybrid_recall(self):
+    def test_hybrid_recall(self) -> None:
         with TemporaryDirectory() as d:
             store = MemoryStore(Path(d) / "test.db")
             o = Mock(embedding_model="model")
@@ -29,8 +29,9 @@ class SearchTests(unittest.TestCase):
 
 
 class RecallTests(unittest.TestCase):
-    def test_invalid_or_failed_call(self):
+    def test_invalid_or_failed_call(self) -> None:
         import sqlite3
+
         from memory.recall.retrieval import respond_with_retrieval
         from ollama_client import Reply, ToolCall
 

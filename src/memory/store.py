@@ -330,7 +330,7 @@ class MemoryStore:
             connection.execute(
                 "DELETE FROM memory_notes WHERE id = ?", (edit.memory_id,)
             )
-            return
+            return None
         entity = edit.entities[0] if edit.entities else None
         prior = edit.memory_id if edit.action == "replace" else None
         if prior is None and entity:

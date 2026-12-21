@@ -1,5 +1,5 @@
-from datetime import datetime
 import sqlite3
+from datetime import datetime
 
 from conversation.context import build_messages
 from memory.recall.search import recall
@@ -8,7 +8,7 @@ from ollama_client import Message, Ollama, OllamaError, Reply
 
 MEMORY_CONTEXT_BYTES = 3000
 
-_RECALL = {
+_RECALL: dict[str, object] = {
     "type": "function",
     "function": {
         "name": "recall",

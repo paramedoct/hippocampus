@@ -351,8 +351,8 @@ class WebSessionTest(unittest.TestCase):
             assert isinstance(messages, list)
             content = messages[-1]["content"]
             if (
-                payload.get("tools")
-                and payload["tools"][0]["function"]["name"] == "merge"
+                isinstance(tools := payload.get("tools"), list)
+                and tools[0]["function"]["name"] == "merge"
             ):
                 stages.append("select")
                 return {
@@ -453,6 +453,7 @@ class WebSessionTest(unittest.TestCase):
                     event["context"]
                     for event in second.events
                     if event["event"] == "memory.consolidation_stage"
+                    and isinstance(event["context"], dict)
                     and event["status"] == "complete"
                 ]
                 self.assertEqual(results[0]["text"], compacted_conversation)

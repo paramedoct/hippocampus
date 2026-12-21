@@ -3,12 +3,12 @@ from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 from memory.compaction import compact_dialogue, plan_merge
-from memory.types import SourceTurn, Match, Memory
+from memory.types import Match, Memory, SourceTurn
 from ollama_client import Reply, ToolCall
 
 
 class CompactTests(unittest.TestCase):
-    def test_compact_both_speakers(self):
+    def test_compact_both_speakers(self) -> None:
         o = Mock()
         o.chat.return_value = Reply("Two speakers.", None)
         turns = [
@@ -29,7 +29,7 @@ class CompactTests(unittest.TestCase):
         ]:
             self.assertIn(value, o.chat.call_args.args[0][-1]["content"])
 
-    def test_long_turn(self):
+    def test_long_turn(self) -> None:
         o = Mock()
         o.chat.return_value = Reply("summary", None)
         compact_dialogue(
@@ -48,7 +48,7 @@ class CompactTests(unittest.TestCase):
         self.assertIn("start", str(o.chat.call_args_list))
         self.assertIn("end", str(o.chat.call_args_list))
 
-    def test_merge_only_selected(self):
+    def test_merge_only_selected(self) -> None:
         o = Mock()
         matches = [
             Match(Memory(i, "user", "2026-12-01", text), 0.8)
@@ -63,7 +63,7 @@ class CompactTests(unittest.TestCase):
         self.assertNotIn("unrelated", str(o.chat.call_args))
         self.assertEqual(edit.text, "result")
 
-    def test_independent(self):
+    def test_independent(self) -> None:
         o = Mock()
         self.assertEqual(plan_merge(o, "fresh", [], 1).text, "fresh")
         o.chat.assert_not_called()

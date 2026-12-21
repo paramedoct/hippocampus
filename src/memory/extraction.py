@@ -29,7 +29,8 @@ def consolidate_conversation(
     stage(
         "candidates",
         memories=[
-            dict(id=m.memory.id, text=m.memory.text, score=m.score) for m in candidates
+            {"id": m.memory.id, "text": m.memory.text, "score": m.score}
+            for m in candidates
         ],
     )
     stage("merge")

@@ -3,30 +3,30 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from memory.store import MemoryStore
-from memory.types import MemoryEdit
+from memory.types import MemoryEdit, SourceTurn
 
 
 class ArchiveTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.db = MemoryStore(Path(temp.name) / "test.db")
 
-    def queue(self, n=1):
+    def queue(self, n: int = 1) -> list[tuple[SourceTurn, str | None]]:
         for i in range(n):
             self.db.save_turn(str(i), "answer")
         self.assertFalse(self.db.pending_conversation()[0])
         self.db.start_conversation()
         return self.db.pending_conversation()[0]
 
-    def test_archive_survives_reset(self):
+    def test_archive_survives_reset(self) -> None:
         turns = self.queue(12)
         ids = [t.id for t, _ in turns]
         self.assertTrue(self.db.finish_turns([t for t, _ in turns], [], []))
         self.assertEqual(self.db.archived_turns(ids), turns)
         self.assertEqual(MemoryStore(self.db.database).archived_turns(ids), turns)
 
-    def test_entity_free_reopen(self):
+    def test_entity_free_reopen(self) -> None:
         for i in range(2):
             turn = self.queue()[0][0]
             edit = MemoryEdit("add", turn.id, text=str(i))
@@ -38,7 +38,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(len(expected), 2)
         self.assertEqual(expected[0].entities, ())
 
-    def test_retry_merge_once(self):
+    def test_retry_merge_once(self) -> None:
         for i in range(2):
             turn = self.queue()[0][0]
             self.db.finish_turns(

@@ -89,7 +89,7 @@ def plan_merge(
         return independent
     notes = {m.memory.id: m.memory.text for m in candidates}
     catalog = "\n".join(f"[{key}] {text}" for key, text in notes.items())
-    tool = {
+    tool: dict[str, object] = {
         "type": "function",
         "function": {
             "name": "merge",

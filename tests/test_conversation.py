@@ -263,6 +263,7 @@ class ConversationTest(unittest.TestCase):
         for current, payload in zip(inputs, payloads, strict=True):
             expected.append({"role": "user", "content": current})
             self.assertEqual(payload["messages"], expected)
+            assert isinstance(payload["tools"], list)
             self.assertEqual(payload["tools"][0]["function"]["name"], "recall")
             expected.append({"role": "assistant", "content": "Okay."})
 
