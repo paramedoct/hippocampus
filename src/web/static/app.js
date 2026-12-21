@@ -490,6 +490,7 @@ function eventSummary(event) {
     case "tool.none": return "The model made no tool call";
     case "tool.rejected": return event.reason.replaceAll("_", " ");
     case "tool.followup": return `${event.tool} · ${event.memory_included ? "memory included" : "no memory included"}`;
+    case "memory.recall": return event.decision;
     case "memory.search": {
       const candidates = (event.candidates || []).map(({ id, score }) => `#${id} ${score.toFixed(3)}`).join(" · ");
       const decision = event.selected == null ? event.decision.replaceAll("_", " ") : `Selected #${event.selected}`;
@@ -578,6 +579,12 @@ function renderTurn(events) {
     const recall = make("div", "recall-details");
     if (followup) recall.append(make("p", "memory-meta", followup.memory_included ? "Sent to model" : "No memory sent"));
     for (const lookup of searches) {
+      if (lookup.context?.literal) {
+        const ids = list => list.map(id => "#" + id).join(", ") || "—";
+        recall.append(make("p", "memory-meta", lookup.context.query),
+          make("p", "memory-meta", `Text · ${ids(lookup.context.literal)} · Semantic · ${ids(lookup.context.semantic)}`),
+          make("p", "memory-meta", `Sent · ${ids(lookup.included)} · ${lookup.bytes_used} bytes`));
+      }
       if (searches.length > 1) {
         recall.append(make("h4", "score-label", lookup.context?.query ?? eventSummary(lookup)));
       }

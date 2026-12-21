@@ -148,7 +148,7 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(finished["context"], {"reply": reply})
         self.assertIs(finished["output_limit_reached"], True)
 
-    def test_retrieval_context_is_bounded_and_stays_in_one_request(self) -> None:
+    def test_recall_only_on_call(self) -> None:
         first = Memory(1, "user", "2026-12-01", "첫 기억" * 1000, entities=("Mira",))
         second = Memory(
             2, "user", "2026-12-02", "Mira teaches music.", entities=("Mira",)
@@ -169,38 +169,33 @@ class ConversationTest(unittest.TestCase):
                     [Match(second, 0.55), Match(low_score, 0.54)],
                 ],
             ) as search,
-            patch.object(Ollama, "chat", return_value=Reply("Okay.", None)) as chat,
+            patch.object(
+                Ollama,
+                "chat",
+                side_effect=[
+                    Reply("Hello", None),
+                    Reply("", None, ToolCall("recall", {"query": "first"})),
+                    Reply("Okay.", None),
+                    Reply("", None, ToolCall("recall", {"query": "work"})),
+                    Reply("Music.", None),
+                ],
+            ) as chat,
         ):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
             turns = iter(
-                [TurnInput(current, 0.55, 0.04), TurnInput(followup, 0.55, 0.04)]
+                [TurnInput(q, 0.55, 0.04) for q in ("hello", current, followup)]
             )
             run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
-        self.assertEqual(
-            [call.args[1] for call in search.call_args_list],
-            [current, f"{current}\n{followup}"],
-        )
-        self.assertEqual(chat.call_count, 2)
-        for call in chat.call_args_list:
-            self.assertNotIn("tools", call.kwargs)
-        first_prompt = chat.call_args_list[0].args[0][0]["content"]
-        notes = first_prompt.split("<saved_notes>", 1)[1].rsplit("\n</saved_notes>", 1)[
-            0
-        ]
-        self.assertIn("첫 기억", notes)
-        self.assertLessEqual(len(notes.encode()), MEMORY_CONTEXT_BYTES)
-        next_request = chat.call_args_list[1].args[0]
-        self.assertNotIn("첫 기억", str(next_request))
-        self.assertIn(second.text, next_request[0]["content"])
-        self.assertNotIn(low_score.text, str(next_request))
-        self.assertEqual(
-            next_request[1:],
-            [
-                {"role": "user", "content": current},
-                {"role": "assistant", "content": "Okay."},
-                {"role": "user", "content": followup},
-            ],
-        )
+            self.assertEqual(
+                [c.args[1] for c in search.call_args_list], ["first", "work"]
+            )
+            notes = chat.call_args_list[2].kwargs["tool_result"][1]
+            self.assertLessEqual(len(notes.encode()), MEMORY_CONTEXT_BYTES)
+            self.assertIn("첫 기억", notes)
+            self.assertNotIn("첫 기억", str(chat.call_args))
+            self.assertIn(second.text, chat.call_args.kwargs["tool_result"][1])
+            self.assertNotIn(low_score.text, str(chat.call_args))
+            self.assertEqual(store.load_recent_messages(3)[-1]["content"], "Music.")
 
     def test_model_events_include_context_only_when_enabled(self) -> None:
         private_message = "A distinctive private test message."
@@ -263,12 +258,12 @@ class ConversationTest(unittest.TestCase):
         assert isinstance(messages, list)
         system_prompt = messages[0]
         self.assertEqual(system_prompt["role"], "system")
-        self.assertIn("한두 문장", system_prompt["content"])
+        self.assertNotIn("한두 문장", system_prompt["content"])
         expected = [system_prompt]
         for current, payload in zip(inputs, payloads, strict=True):
             expected.append({"role": "user", "content": current})
             self.assertEqual(payload["messages"], expected)
-            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["tools"][0]["function"]["name"], "recall")
             expected.append({"role": "assistant", "content": "Okay."})
 
     def test_selection_rejects_weak_and_ambiguous_matches(self) -> None:

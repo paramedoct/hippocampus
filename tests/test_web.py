@@ -319,7 +319,7 @@ class WebSessionTest(unittest.TestCase):
             sleep(0.01)
         self.fail(f"Missing web event {name}: {session.snapshot(after)}")
 
-    def test_web_restarts_and_retrieves_memories_without_a_tool_call(
+    def test_web_restarts_and_retrieves_memories_on_tool_call(
         self,
     ) -> None:
         fact = "My pottery class starts at Cedar Studio."
@@ -375,7 +375,21 @@ class WebSessionTest(unittest.TestCase):
                 return {"message": {"content": user_memory}}
             if messages[-1]["content"] == question:
                 self.assertIn(prompt, messages[0]["content"])
-                self.assertIn(user_memory, messages[0]["content"])
+                return {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "recall",
+                                    "arguments": {"query": "pottery"},
+                                }
+                            }
+                        ],
+                    }
+                }
+            if messages[-1]["role"] == "tool":
+                self.assertIn(user_memory, content)
                 self.assertNotIn(fact, str(messages))
                 return {"message": {"content": "Cedar Studio."}}
             if messages[-1]["content"] == control:
@@ -460,10 +474,10 @@ class WebSessionTest(unittest.TestCase):
                 second.save_system_prompt("")
                 self.assertTrue(second.submit(control))
                 self.assertEqual(
-                    self.wait_for_event(second, "memory.search", after=cursor)[
+                    self.wait_for_event(second, "memory.recall", after=cursor)[
                         "decision"
                     ],
-                    "retrieved",
+                    "skipped",
                 )
                 self.wait_for_event(second, "turn.finished", after=cursor)
             finally:
