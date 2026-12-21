@@ -263,7 +263,7 @@ class ConversationTest(unittest.TestCase):
         assert isinstance(messages, list)
         system_prompt = messages[0]
         self.assertEqual(system_prompt["role"], "system")
-        self.assertIn("one or two sentences", system_prompt["content"])
+        self.assertIn("한두 문장", system_prompt["content"])
         expected = [system_prompt]
         for current, payload in zip(inputs, payloads, strict=True):
             expected.append({"role": "user", "content": current})
