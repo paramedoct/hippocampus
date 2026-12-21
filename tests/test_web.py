@@ -311,7 +311,7 @@ class WebSessionTest(unittest.TestCase):
         summary = "The rehearsal is scheduled to take place at Cedar Studio."
         followup = "That's the one I'm attending."
         user_facts = (
-            summary,
+            "The user attends classes at Cedar Studio.",
             "The user studies ceramics.",
             "The user is learning to use a pottery wheel.",
             "The user prefers evening classes.",
@@ -319,7 +319,9 @@ class WebSessionTest(unittest.TestCase):
         previous = "The user enjoys sketching."
         new_memory = "\n".join(user_facts)
         user_memory = f"{previous}\n{new_memory}"
-        compacted_conversation = "The user discussed a pottery class at Cedar Studio."
+        facts = (*user_facts, summary)
+        compacted_conversation = " ".join(facts)
+        numbered = {str(i): fact for i, fact in enumerate(facts, 1)}
         stages: list[str] = []
 
         def respond(
@@ -336,22 +338,12 @@ class WebSessionTest(unittest.TestCase):
                 assert isinstance(options, dict)
                 self.assertEqual(options["num_predict"], -1)
                 content = messages[-1]["content"]
-                if content != compacted_conversation:
+                if json.loads(content) != numbered:
                     data = json.loads(content)
-                    if "conversation" in data:
-                        conversation = data["conversation"]
-                        self.assertEqual(
-                            [turn["user"] for turn in conversation], [fact, followup]
-                        )
-                        self.assertEqual(
-                            [turn["assistant"] for turn in conversation],
-                            ["Okay.", "Okay."],
-                        )
+                    if data == {"1": fact, "2": followup}:
                         stages.append("compact conversation")
                         return {
-                            "message": {
-                                "content": json.dumps({"text": compacted_conversation})
-                            }
+                            "message": {"content": json.dumps({"1": facts, "2": []})}
                         }
                     self.assertEqual(
                         data,
@@ -365,11 +357,9 @@ class WebSessionTest(unittest.TestCase):
                     return {"message": {"content": json.dumps({"text": user_memory})}}
                 stages.append("extract")
                 proposal = {
-                    "memories": [
-                        *({"entity": "User", "text": text} for text in user_facts),
-                        {"entity": "Cedar Studio", "text": summary},
-                    ]
+                    str(i): {"kind": "User", "name": "User"} for i in range(1, 5)
                 }
+                proposal["5"] = {"kind": "organization", "name": "Cedar Studio"}
                 return {"message": {"content": json.dumps(proposal)}}
             self.assertIs(payload["think"], False)
             self.assertNotIn("tools", payload)
