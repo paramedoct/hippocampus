@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from memory.temporal import DATE_PATTERN, event_time_from_excerpt
-from memory.types import SourceTurn
+from memory.types import Match, MemoryEdit, SourceTurn
 from ollama_client import Ollama, OllamaError
 
 _PROMPT = "다음에 대화를 이어갈 수 있도록, 네가 나눈 대화에서 기억할 내용을 간결하게 정리해 둬."
@@ -79,3 +79,55 @@ def compact_dialogue(
             for i in range(0, len(results), 2)
         ]
     return results[0]
+
+
+def plan_merge(
+    ollama: Ollama, fresh: str, candidates: Sequence[Match], turn_id: int
+) -> MemoryEdit:
+    independent = MemoryEdit("add", turn_id, text=fresh)
+    if not candidates:
+        return independent
+    notes = {m.memory.id: m.memory.text for m in candidates}
+    catalog = "\n".join(f"[{key}] {text}" for key, text in notes.items())
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "merge",
+            "description": "새 기억과 함께 압축할 기존 기억을 선택한다.",
+            "parameters": {
+                "type": "object",
+                "properties": {"ids": {"type": "array", "items": {"type": "integer"}}},
+                "required": ["ids"],
+            },
+        },
+    }
+    payload = f"기존 기억\n{catalog}\n\n새 기억\n{fresh}"
+    reply = ollama.chat(
+        [
+            {
+                "role": "system",
+                "content": "같은 경험을 이어가는 기억이 있으면 merge를 호출해. 독립된 경험이면 그대로 둬.",
+            },
+            {"role": "user", "content": payload},
+        ],
+        temperature=0,
+        tools=[tool],
+        context_tokens=max(4096, len(payload.encode()) + 1024),
+    )
+    call = reply.tool_call
+    if call is None:
+        return independent
+    ids = call.arguments.get("ids")
+    if (
+        call.name != "merge"
+        or not isinstance(ids, list)
+        or not all(type(i) is int and i in notes for i in ids)
+    ):
+        ollama.debug("memory.invalid_selection")
+        return independent
+    selected = tuple(dict.fromkeys(ids))
+    if not selected:
+        return independent
+    old = "\n".join(notes[i] for i in selected)
+    result = _compact_context(ollama, f"기존 기억\n{old}\n\n새 기억\n{fresh}")
+    return MemoryEdit("replace", turn_id, selected[0], result, replaced_ids=selected)

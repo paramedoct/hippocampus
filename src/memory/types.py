@@ -47,3 +47,4 @@ class MemoryEdit:
     text: str = ""
     entities: tuple[str, ...] = ()
     schedule: EventTime = field(default_factory=EventTime)
+    replaced_ids: tuple[int, ...] = ()

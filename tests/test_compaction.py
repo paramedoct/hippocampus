@@ -2,9 +2,9 @@ import unittest
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
-from memory.compaction import compact_dialogue
-from memory.types import SourceTurn
-from ollama_client import Reply
+from memory.compaction import compact_dialogue, plan_merge
+from memory.types import SourceTurn, Match, Memory
+from ollama_client import Reply, ToolCall
 
 
 class CompactTests(unittest.TestCase):
@@ -47,3 +47,31 @@ class CompactTests(unittest.TestCase):
         self.assertGreater(o.chat.call_count, 2)
         self.assertIn("start", str(o.chat.call_args_list))
         self.assertIn("end", str(o.chat.call_args_list))
+
+    def test_merge_only_selected(self):
+        o = Mock()
+        matches = [
+            Match(Memory(i, "user", "2026-12-01", text), 0.8)
+            for i, text in [(3, "first"), (7, "unrelated"), (8, "last")]
+        ]
+        o.chat.side_effect = [
+            Reply("", None, ToolCall("merge", {"ids": [3, 8]})),
+            Reply("result", None),
+        ]
+        edit = plan_merge(o, "fresh", matches, 1)
+        self.assertEqual(edit.replaced_ids, (3, 8))
+        self.assertNotIn("unrelated", str(o.chat.call_args))
+        self.assertEqual(edit.text, "result")
+
+    def test_independent(self):
+        o = Mock()
+        self.assertEqual(plan_merge(o, "fresh", [], 1).text, "fresh")
+        o.chat.assert_not_called()
+        for call in (None, ToolCall("merge", {"ids": [9]})):
+            o.chat.return_value = Reply("", None, call)
+            self.assertEqual(
+                plan_merge(
+                    o, "fresh", [Match(Memory(1, "user", "now", "a"), 1)], 1
+                ).action,
+                "add",
+            )
