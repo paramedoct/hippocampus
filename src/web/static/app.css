@@ -70,10 +70,6 @@ pre, code { font-family: inherit; }
 .bubble code { color: var(--accent); }
 .bubble .limit { display: block; color: var(--amber); font-size: .875rem; margin-top: .6rem; }
 textarea, input[type="search"] { resize: vertical; width: 100%; background: #11161d; color: var(--text); border: 1px solid #414d5e; border-radius: 4px; padding: .65rem .75rem; }
-#memory-filter {
-  display: block; margin-bottom: .65rem; padding: .3rem .65rem;
-  font-size: .875rem; line-height: 1.5; border-color: var(--line);
-}
 textarea { min-width: 0; min-height: 3rem; max-height: 12rem; display: block; }
 textarea::placeholder, input::placeholder { color: var(--muted); }
 .chat-error { color: var(--red); border-top: 1px solid var(--line); padding: .6rem 1.25rem; }
@@ -235,7 +231,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 }
 .memory-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .5rem; }
 .memory-meta { font-size: .78rem; }
-.memory-summary { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-summary { overflow-wrap: anywhere; }
 .memory-delete { padding: .2rem .5rem; font-size: .78rem; }
 .memory-delete:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
 .memory-delete:disabled { opacity: .5; cursor: default; }

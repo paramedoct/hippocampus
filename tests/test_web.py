@@ -335,10 +335,9 @@ class WebSessionTest(unittest.TestCase):
             "The user prefers evening classes.",
         )
         previous = "The user enjoys sketching."
-        new_memory = "\n".join(user_facts)
-        user_memory = f"{previous}\n{new_memory}"
         facts = (*user_facts, summary)
         compacted_conversation = " ".join(facts)
+        user_memory = f"{compacted_conversation}\n\n{previous}"
         stages: list[str] = []
 
         def respond(
@@ -358,29 +357,12 @@ class WebSessionTest(unittest.TestCase):
             messages = payload["messages"]
             assert isinstance(messages, list)
             content = messages[-1]["content"]
-            if (
-                isinstance(tools := payload.get("tools"), list)
-                and tools[0]["function"]["name"] == "merge"
-            ):
-                stages.append("select")
-                return {
-                    "message": {
-                        "content": "",
-                        "tool_calls": [
-                            {"function": {"name": "merge", "arguments": {"ids": [1]}}}
-                        ],
-                    }
-                }
             if content.startswith("사용자:"):
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
                 self.assertIn("Okay.", content)
                 stages.append("compact conversation")
                 return {"message": {"content": compacted_conversation}}
-            if content.startswith(previous):
-                self.assertIn(previous, content)
-                stages.append("compact memories")
-                return {"message": {"content": user_memory}}
             if content == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_facts[0], messages[0]["content"])
@@ -436,9 +418,7 @@ class WebSessionTest(unittest.TestCase):
                     ],
                     1,
                 )
-                self.assertEqual(
-                    stages, ["compact conversation", "select", "compact memories"]
-                )
+                self.assertEqual(stages, ["compact conversation"])
                 started = self.wait_for_event(second, "memory.extraction_started")
                 source = started["context"]
                 assert isinstance(source, dict)
@@ -450,13 +430,14 @@ class WebSessionTest(unittest.TestCase):
                     event["context"]
                     for event in second.events
                     if event["event"] == "memory.consolidation_stage"
-                    and isinstance(event["context"], dict)
                     and event["status"] == "complete"
+                    and isinstance(event.get("context"), dict)
                 ]
                 self.assertEqual(results[0]["text"], compacted_conversation)
-                self.assertEqual(results[1]["memories"][0]["text"], previous)
-                self.assertEqual(results[2]["selected"], [1])
-                self.assertEqual(second.store.notes()[0].text, user_memory)
+                self.assertEqual(results[1]["id"], 1)
+                self.assertEqual(
+                    [note.text for note in second.store.notes()], [user_memory]
+                )
                 self.assertTrue(second.submit(question))
                 self.assertEqual(
                     self.wait_for_event(second, "turn.finished")["context"],

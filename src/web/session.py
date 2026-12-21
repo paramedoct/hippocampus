@@ -61,6 +61,7 @@ class WebSession:
         run: ConversationRunner = run_conversation,
     ) -> None:
         self.store = MemoryStore(database)
+        self.store.combine_memory_documents()
         self.profile = ProfileStore(database)
         self.lock = Lock()
         self.settings_path = database.with_suffix(database.suffix + ".recall.json")

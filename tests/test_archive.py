@@ -38,6 +38,22 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(len(expected), 2)
         self.assertEqual(expected[0].entities, ())
 
+    def test_combines_existing_documents_without_losing_sources(self) -> None:
+        for text in ("old", "new"):
+            turn = self.queue()[0][0]
+            self.assertTrue(
+                self.db.finish_turns(
+                    [turn], self.db.notes(), [MemoryEdit("add", turn.id, text=text)]
+                )
+            )
+        original_id = self.db.notes()[0].id
+        for _ in range(2):
+            self.db.combine_memory_documents()
+            (note,) = self.db.notes()
+            self.assertEqual(note.id, original_id)
+            self.assertEqual(note.text, "new\n\nold")
+            self.assertEqual(self.db.source_ids(note.id), (1, 2))
+
     def test_retry_merge_once(self) -> None:
         for i in range(2):
             turn = self.queue()[0][0]
@@ -74,7 +90,8 @@ class ArchiveTests(unittest.TestCase):
         o.embed.side_effect = OllamaError("embedding service offline")
         edits = consolidate_conversation(o, turns, self.db)
         self.assertTrue(self.db.finish_turns([turns[0][0]], self.db.notes(), edits))
-        self.assertEqual([n.text for n in self.db.notes()], ["fresh", "old"])
+        self.assertEqual([n.text for n in self.db.notes()], ["fresh\n\nold"])
+        o.embed.assert_not_called()
 
     def test_midnight_within_one_exchange(self) -> None:
         from datetime import datetime

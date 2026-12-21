@@ -15,6 +15,7 @@ from memory.migration import consolidate_entity_records, migrate_memories
 from memory.temporal import (
     DATE_PATTERN,
     DateFilter,
+    EventTime,
     date_from_match,
     event_time_from_excerpt,
     memory_timezone,
@@ -64,10 +65,6 @@ class MemoryStore:
                     model TEXT NOT NULL, text TEXT NOT NULL, vector TEXT NOT NULL,
                     PRIMARY KEY (note_id, model, text)
                 )""",
-                """CREATE TRIGGER IF NOT EXISTS clear_passage_vectors
-                    AFTER UPDATE OF text ON memory_notes
-                    WHEN old.text != new.text
-                    BEGIN DELETE FROM passage_vectors WHERE note_id = old.id; END""",
                 """CREATE TABLE IF NOT EXISTS memory_queue (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
                     spoken_at TEXT NOT NULL, context TEXT NOT NULL
@@ -82,6 +79,13 @@ class MemoryStore:
                 )""",
             ):
                 connection.execute(statement)
+            connection.execute("DROP TRIGGER IF EXISTS clear_passage_vectors")
+            connection.execute(
+                """CREATE TRIGGER IF NOT EXISTS clear_rewritten_passage_vectors
+                   AFTER UPDATE OF text ON memory_notes
+                   WHEN old.text != new.text AND instr(new.text, old.text) = 0
+                   BEGIN DELETE FROM passage_vectors WHERE note_id = old.id; END"""
+            )
             migrate_memories(connection, RECENT_TURNS)
             queue_columns = {
                 column[1]
@@ -294,6 +298,34 @@ class MemoryStore:
                 )
             )
 
+    def combine_memory_documents(self) -> None:
+        with self._connection(write=True) as connection:
+            notes = self._notes(connection)
+            if len(notes) > 1:
+                newest = notes[0]
+                edit = MemoryEdit(
+                    "replace",
+                    0,
+                    newest.id,
+                    "\n\n".join(note.text for note in notes),
+                    schedule=EventTime(
+                        newest.event_date, newest.event_time, newest.event_timezone
+                    ),
+                    replaced_ids=tuple(note.id for note in notes),
+                )
+                self._apply_edit(
+                    connection,
+                    SourceTurn(0, "", newest.spoken_at),
+                    edit,
+                    {note.id: note for note in notes},
+                )
+            connection.execute(
+                """CREATE TRIGGER IF NOT EXISTS one_memory_document
+                   BEFORE INSERT ON memory_notes
+                   WHEN EXISTS (SELECT 1 FROM memory_notes)
+                   BEGIN SELECT RAISE(ABORT, 'Memory document already exists'); END"""
+            )
+
     def finish_turns(
         self,
         batch: Sequence[SourceTurn],
@@ -377,6 +409,10 @@ class MemoryStore:
                 connection.execute(
                     "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
                     (prior, snapshots[other].spoken_at),
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO entity_notes SELECT entity_key, ? FROM entity_notes WHERE note_id = ?",
+                    (prior, other),
                 )
                 connection.execute("DELETE FROM memory_notes WHERE id=?", (other,))
             if entity and edit.entities != previous.entities:

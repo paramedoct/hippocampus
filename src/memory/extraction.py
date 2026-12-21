@@ -1,49 +1,43 @@
-"""Consolidate one closed conversation against a snapshot of local memories."""
+"""Add a closed conversation's compressed text to the memory document."""
 
 from collections.abc import Sequence
-from dataclasses import replace
 
-from memory.compaction import compact_dialogue, plan_merge
+from memory.compaction import compact_dialogue
 from memory.store import MemoryStore
-from memory.temporal import event_time_from_excerpt
-from memory.types import MemoryEdit, SourceTurn
-from ollama_client import Ollama, OllamaError
+from memory.types import Memory, MemoryEdit, SourceTurn
+from ollama_client import Ollama
 
 
 def consolidate_conversation(
-    ollama: Ollama, turns: Sequence[tuple[SourceTurn, str | None]], store: MemoryStore
+    ollama: Ollama,
+    turns: Sequence[tuple[SourceTurn, str | None]],
+    store: MemoryStore,
+    *,
+    existing: Sequence[Memory] | None = None,
 ) -> list[MemoryEdit]:
-    def stage(name: str, **detail: object) -> None:
-        ollama.debug(
-            "memory.consolidation_stage",
-            stage=name,
-            status="complete" if detail else "running",
-            detail=detail,
-        )
-
-    stage("summary")
+    if existing is None:
+        existing = store.notes()
+    ollama.debug("memory.consolidation_stage", stage="summary", status="running")
     fresh = compact_dialogue(ollama, turns, store.zone)
-    stage("summary", text=fresh)
-    stage("candidates")
-    try:
-        candidates = store.search(ollama, fresh)[:3]
-    except OllamaError:
-        ollama.debug("memory.embedding_unavailable")
-        candidates = []
-    stage(
-        "candidates",
-        memories=[
-            {"id": m.memory.id, "text": m.memory.text, "score": m.score}
-            for m in candidates
-        ],
+    ollama.debug(
+        "memory.consolidation_stage",
+        stage="summary",
+        status="complete",
+        detail={"text": fresh},
     )
-    stage("merge")
-    last = turns[-1][0]
-    edit = plan_merge(ollama, fresh, candidates, last.id)
-    stage("merge", selected=list(edit.replaced_ids), action=edit.action, text=edit.text)
-    return [
-        replace(
-            edit,
-            schedule=event_time_from_excerpt(edit.text, last.spoken_at, store.zone),
-        )
-    ]
+
+    ids = tuple(note.id for note in existing)
+    text = "\n\n".join([fresh, *(note.text for note in existing)])
+    turn_id = turns[-1][0].id
+    edit = (
+        MemoryEdit("replace", turn_id, ids[0], text, replaced_ids=ids)
+        if ids
+        else MemoryEdit("add", turn_id, text=text)
+    )
+    ollama.debug(
+        "memory.consolidation_stage",
+        stage="document",
+        status="complete",
+        detail={"id": ids[0] if ids else None},
+    )
+    return [edit]

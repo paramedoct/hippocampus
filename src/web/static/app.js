@@ -310,9 +310,8 @@ function consume(event) {
 
 const consolidationStages = [
   ["source", "Original conversation"],
-  ["summary", "1st compact"],
-  ["candidates", "Related memories"],
-  ["merge", "2nd compact"],
+  ["summary", "Compact conversation"],
+  ["document", "Memory document"],
 ];
 
 const consolidationClock = new Intl.DateTimeFormat("sv-SE", {
@@ -414,16 +413,8 @@ function updateConsolidationStage(job, event) {
   let label = "Complete";
   if (event.stage === "summary" && event.context) {
     showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
-  } else if (event.stage === "candidates" && event.context) {
-    const memories = event.context.memories;
-    label = String(memories.length);
-    for (const { id, score, text } of memories) {
-      showStageContent(stage, consolidationText(`#${id} · ${score.toFixed(3)}`, text));
-    }
-  } else if (event.stage === "merge" && event.context) {
-    const { selected, text } = event.context;
-    label = selected.length ? `Update · ${selected.map(id => "#" + id).join(", ")}` : "Add";
-    showStageContent(stage, consolidationText("Result", text));
+  } else if (event.stage === "document" && event.context) {
+    label = event.context.id === null ? "Create document" : "Update document";
     job.status.textContent = "Awaiting save";
   }
   setStage(stage, "complete", label);
@@ -437,10 +428,10 @@ function consumeConsolidation(event) {
     updateConsolidationStage(consolidation, event);
   } else if (consolidation && event.turn_id === consolidation.id) {
     if (event.event === "memory.extraction_finished") {
-      const count = event.changes;
-      consolidation.status.textContent = count ? `${count} ${count === 1 ? "change" : "changes"} saved` : "No changes";
+      consolidation.status.textContent = event.changes ? "Document saved" : "No changes";
       consolidation.status.dataset.state = "complete";
       consolidation = null;
+      if (view === "memory") refreshMemory().catch(() => {});
     } else if (event.event === "memory.extraction_postponed") {
       consolidation.status.textContent = `Retry pending · ${event.error_type}`;
       consolidation.status.dataset.state = "error";
@@ -636,45 +627,38 @@ function renderTurn(events) {
   replacePanel(byId("turn-details"), nodes);
 }
 
-function memoryTitle(record) {
-  return record.entities[0] || `#${record.id} · ${record.spoken_at.slice(0, 10)}`;
-}
-
 function renderMemory() {
-  const search = byId("memory-filter").value.trim().toLowerCase();
-  const records = memory.records
-    .filter((record) => [memoryTitle(record), record.text, record.id, record.spoken_at, record.event_date, record.event_time]
-      .join(" ").toLowerCase().includes(search))
-    .sort((a, b) => b.spoken_at.localeCompare(a.spoken_at) || b.id - a.id);
-  const nodes = records.map((record) => {
-    const entity = memoryTitle(record);
-    const card = make("article", "memory-record");
-    const heading = make("div", "memory-head");
-    const remove = make("button", "pill follow memory-delete", "Delete");
-    remove.type = "button";
-    remove.disabled = deletingMemories.has(record.id);
-    remove.setAttribute("aria-label", `Delete memory for ${entity}`);
-    remove.addEventListener("click", () => deleteMemory(record.id, entity, remove));
-    const edit = make("button", "pill follow memory-edit", "Edit");
-    edit.type = "button";
-    edit.disabled = remove.disabled;
-    edit.setAttribute("aria-label", `Edit memory for ${entity}`);
-    edit.addEventListener("click", () => openMemoryEditor(record));
-    const actions = make("div", "memory-actions");
-    actions.append(edit, remove);
-    heading.append(make("h3", "memory-subject-title", entity), actions);
-    card.append(heading, make("p", "memory-summary", record.text));
-    return card;
-  });
-  if (!nodes.length) {
-    nodes.push(make("p", "empty-state", search ? "No matching memories." : "No memories yet."));
+  const [record] = memory.records;
+  if (!record) {
+    byId("memory-list").replaceChildren(make("p", "empty-state", "No memory document yet."));
+    return;
   }
-  byId("memory-list").replaceChildren(...nodes);
+  const card = make("article", "memory-record");
+  const heading = make("div", "memory-head");
+  const remove = make("button", "pill follow memory-delete", "Delete");
+  remove.type = "button";
+  remove.disabled = deletingMemories.has(record.id);
+  remove.setAttribute("aria-label", "Delete memory document");
+  remove.addEventListener("click", () => deleteMemory(record.id, remove));
+  const edit = make("button", "pill follow memory-edit", "Edit");
+  edit.type = "button";
+  edit.disabled = remove.disabled;
+  edit.setAttribute("aria-label", "Edit memory document");
+  edit.addEventListener("click", () => openMemoryEditor(record));
+  const actions = make("div", "memory-actions");
+  actions.append(edit, remove);
+  const title = make("h3", "memory-subject-title", "Memory document");
+  heading.append(title, actions);
+  const meta = make("p", "memory-meta", "Latest conversation · ");
+  meta.append(consolidationTime(record.spoken_at, ""));
+  const body = make("div", "memory-summary");
+  renderResponse(body, record.text);
+  card.append(heading, meta, body);
+  byId("memory-list").replaceChildren(card);
 }
 
 function openMemoryEditor(record) {
   editedMemory = record;
-  byId("memory-editor-title").textContent = `Edit memory for ${memoryTitle(record)}`;
   byId("memory-edit-text").value = record.text;
   byId("memory-edit-status").hidden = true;
   memoryEditor.showModal();
@@ -717,7 +701,7 @@ byId("memory-edit-form").addEventListener("submit", async (event) => {
     memory.records = memory.records.map((item) => item.id === record.id ? payload.record : item);
     memoryEditor.close();
     const status = byId("memory-action-status");
-    status.textContent = `Saved memory for ${memoryTitle(record)}.`;
+    status.textContent = "Memory document saved.";
     status.hidden = false;
     renderMemory();
   } catch (error) {
@@ -734,20 +718,20 @@ async function refreshMemory() {
   const snapshot = response.ok ? await response.json() : null;
   if (request !== memoryRefresh) return;
   if (!snapshot) {
-    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read stored memories."));
+    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory document."));
     return;
   }
   memory = snapshot;
   renderMemory();
 }
 
-async function deleteMemory(id, label, button) {
-  if (deletingMemories.has(id) || !window.confirm(`Delete memory ${label}?`)) return;
+async function deleteMemory(id, button) {
+  if (deletingMemories.has(id) || !window.confirm("Delete the entire memory document?")) return;
   deletingMemories.add(id);
   button.disabled = true;
   const status = byId("memory-action-status");
   status.hidden = false;
-  status.textContent = `Deleting memory ${label}…`;
+  status.textContent = "Deleting the memory document…";
   try {
     const response = await fetch(`/api/memories/${id}`, { method: "DELETE" });
     if (!response.ok && response.status !== 404) {
@@ -755,7 +739,7 @@ async function deleteMemory(id, label, button) {
     }
     memoryRefresh += 1;
     memory.records = memory.records.filter((record) => record.id !== id);
-    status.textContent = response.ok ? `Deleted memory ${label}.` : `Memory ${label} was already removed.`;
+    status.textContent = response.ok ? "Memory document deleted." : "Memory document was already removed.";
   } catch (error) {
     status.textContent = error.message || "Unable to delete the memory.";
   } finally {
@@ -786,7 +770,7 @@ function selectTab(name, focus = false) {
     layoutDialogue();
   }
   if (name === "memory") refreshMemory().catch(() => {
-    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read stored memories."));
+    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory document."));
   });
 }
 
@@ -884,7 +868,6 @@ tabs.forEach((tab, index) => {
     selectTab(target.id.slice(4), true);
   });
 });
-byId("memory-filter").addEventListener("input", renderMemory);
 function resizeMessage() {
   const field = byId("message");
   if (!field.clientWidth) return;

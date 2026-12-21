@@ -65,7 +65,9 @@ class MemoryWorker:
                     },
                 )
                 snapshot = self.store.notes()
-                edits = consolidate_conversation(self.ollama, conversation, self.store)
+                edits = consolidate_conversation(
+                    self.ollama, conversation, self.store, existing=snapshot
+                )
                 self.idle.wait()
                 if self.closed.is_set():
                     return
