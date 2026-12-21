@@ -49,20 +49,20 @@ def memory_tools() -> list[dict[str, object]]:
     lookup_properties = {
         "query": {
             "type": "string",
-            "description": "Specific person, event, or topic to look up.",
+            "description": "검색할 구체적인 인물, 사건 또는 주제입니다.",
         },
         "entity": {
             "type": "string",
-            "description": "Exact entity name when known, or User for the speaker.",
+            "description": "알고 있다면 대상의 정확한 이름을 쓰세요. 발화자는 User 값으로 표시하세요.",
         },
         "when": {
             "type": "string",
-            "description": "Optional date mentioned in the question. Use YYYY-MM-DD or the user's expression for today, tomorrow, or yesterday.",
+            "description": "질문에 나온 날짜가 있으면 YYYY-MM-DD 형식이나 오늘, 내일, 어제 등 사용자의 표현으로 적으세요.",
         },
         "date_basis": {
             "type": "string",
             "enum": ["event", "spoken"],
-            "description": "Defaults to event. Set spoken if the user is asking when they mentioned something.",
+            "description": "기본값은 사건 날짜(event)입니다. 사용자가 언제 언급했는지 묻는 경우에는 발화 날짜(spoken)를 선택하세요.",
         },
     }
     return [
@@ -70,13 +70,13 @@ def memory_tools() -> list[dict[str, object]]:
             "type": "function",
             "function": {
                 "name": "search_memories",
-                "description": "Search saved memories for requested details or existing plans and facts the user refers to when giving an update.",
+                "description": "저장된 기억에서 사용자가 요청한 세부 정보나 변경하려는 기존 계획과 사실을 검색합니다.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "lookups": {
                             "type": "array",
-                            "description": "For multiple requested details, supply one lookup per detail.",
+                            "description": "요청한 정보가 여러 개라면 항목별로 검색 조건을 하나씩 작성하세요.",
                             "items": {
                                 "type": "object",
                                 "properties": lookup_properties,
@@ -115,31 +115,24 @@ def recall_messages(
     dialogue: list[Message], today: date, zone: ZoneInfo
 ) -> list[Message]:
     memory_guidance = (
-        "Call search_memories only when the user directly asks for a specific "
-        "fact they previously shared, decided, or experienced and the answer is "
-        "missing from this conversation, or when the user refers to a prior fact "
-        "or plan they are updating and its context is missing. For an update, "
-        "search for the existing fact or plan using the named person or topic. "
-        "For 'John will visit Suwon. The promised place changed.', use "
-        '{"lookups":[{"query":"John\'s planned visit and agreed meeting place",'
-        '"entity":"John"}]}. '
-        "Respond directly to greetings, casual "
-        "conversation, newly shared information, and general questions. Use the "
-        "current conversation first. In casual conversation, avoid bringing up "
-        "memory or asking the user to supply earlier conversation details. "
-        "Make one tool call with a lookups array containing one specific query "
-        "per missing detail. Include an entity name when identified. Use User "
-        "for the speaker. For example, to recall where I live and who is visiting, "
-        'use {"lookups":[{"query":"where the user lives","entity":"User"},'
-        '{"query":"planned visit to the user at home","entity":"User"}]}.'
+        "현재 대화를 먼저 확인하세요. 다음 두 경우에만 search_memories 도구를 호출하세요. "
+        "사용자가 전에 말하거나 결정하거나 경험한 구체적인 사실을 직접 물었는데 대화에 답이 없는 경우, "
+        "또는 기존 사실이나 계획의 변경을 알렸는데 앞선 맥락이 부족한 경우입니다. "
+        "변경 사항이 있으면 언급된 사람이나 주제로 기존 사실이나 계획을 검색하세요. "
+        "예를 들어 ‘민수가 수원에 온대. 약속 장소가 바뀌었어.’에는 다음 인자를 사용하세요. "
+        '{"lookups":[{"query":"민수의 방문 계획과 약속 장소","entity":"민수"}]} '
+        "인사, 잡담, 새 정보, 일반적인 질문에는 바로 답하세요. 잡담 중에 기억을 언급하거나 과거 대화를 다시 설명해 달라고 하지 마세요. "
+        "부족한 정보마다 구체적인 한국어 검색어를 하나씩 작성해 lookups 배열에 담고 도구를 한 번만 호출하세요. "
+        "대상을 알면 정확한 이름을 포함하고 발화자에게는 User 식별자를 사용하세요. "
+        "예를 들어 ‘내가 어디 살고 누가 우리 집에 오기로 했지?’에는 다음 인자를 사용하세요. "
+        '{"lookups":[{"query":"사용자의 거주지","entity":"User"},'
+        '{"query":"사용자의 집을 방문할 사람","entity":"User"}]}'
     )
     temporal_guidance = (
-        f"Today is {today.isoformat()} ({zone.key}). For a dated recall, "
-        "use when for the event date. For when it was mentioned, also set "
-        "date_basis=spoken. Saved memories contain the current value. Answer questions "
-        "about a superseded value from the conversation or ask for that detail. "
-        "Use the event_date and event_time "
-        "from the tool result when available."
+        f"오늘 날짜는 {today.isoformat()} ({zone.key})입니다. "
+        "날짜를 지정해 검색할 때는 when 필드에 사건 날짜를 넣으세요. 언급한 날짜가 기준이면 date_basis=spoken 설정도 추가하세요. "
+        "저장된 기억에는 최신 값이 있습니다. 변경 전 값을 물으면 대화에서 찾아 답하거나 사용자에게 확인하세요. "
+        "도구 결과에 event_date 및 event_time 값이 있으면 활용하세요."
     )
     prompt, messages = split_system_prompt(dialogue)
     system = f"{memory_guidance}\n{temporal_guidance}"
