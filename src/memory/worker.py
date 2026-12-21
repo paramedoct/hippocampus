@@ -48,6 +48,7 @@ class MemoryWorker:
                             {
                                 "id": turn.id,
                                 "spoken_at": turn.spoken_at,
+                                "assistant_spoken_at": turn.assistant_spoken_at,
                                 "user": turn.text,
                                 "assistant": answer,
                             }

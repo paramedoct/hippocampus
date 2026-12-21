@@ -37,6 +37,7 @@ class SourceTurn:
     id: int
     text: str
     spoken_at: str
+    assistant_spoken_at: str | None = None
 
 
 @dataclass(frozen=True)

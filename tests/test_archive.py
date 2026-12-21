@@ -75,3 +75,38 @@ class ArchiveTests(unittest.TestCase):
         edits = consolidate_conversation(o, turns, self.db)
         self.assertTrue(self.db.finish_turns([turns[0][0]], self.db.notes(), edits))
         self.assertEqual([n.text for n in self.db.notes()], ["fresh", "old"])
+
+    def test_midnight_within_one_exchange(self) -> None:
+        from datetime import datetime
+        from unittest.mock import Mock, patch
+        from zoneinfo import ZoneInfo
+
+        from conversation.session import TurnInput, run_conversation
+        from memory.compaction import compact_dialogue
+        from ollama_client import Ollama, Reply
+
+        start = datetime.fromisoformat("2026-12-21T14:59:00+00:00")
+        end = datetime.fromisoformat("2026-12-21T15:01:00+00:00")
+        with (
+            patch("conversation.session.datetime", create=True) as clock,
+            patch("memory.store.datetime") as done,
+            patch.object(Ollama, "chat", return_value=Reply("내일", None)),
+        ):
+            clock.now.return_value = start
+            done.now.return_value = end
+            inputs = iter([TurnInput("내일", 0.2, 0.04)])
+            run_conversation(
+                self.db,
+                Ollama("http://localhost", "test", "test", 1),
+                lambda: next(inputs, None),
+                (0.2, 0.04),
+            )
+        self.db.start_conversation()
+        turns = MemoryStore(self.db.database).pending_conversation()[0]
+        self.assertEqual(turns, self.db.archived_turns([1]))
+        o = Mock()
+        o.chat.return_value = Reply("result", None)
+        compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
+        body = o.chat.call_args.args[0][-1]["content"]
+        self.assertIn("2026-12-22", body)
+        self.assertIn("2026-12-23", body)

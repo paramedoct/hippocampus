@@ -15,11 +15,9 @@ _PERIOD = re.compile(
 )
 
 
-def _dated(text: str, turn: SourceTurn, zone: ZoneInfo) -> str:
+def _dated(text: str, spoken_at: str, zone: ZoneInfo) -> str:
     today = (
-        datetime.fromisoformat(turn.spoken_at.replace("Z", "+00:00"))
-        .astimezone(zone)
-        .date()
+        datetime.fromisoformat(spoken_at.replace("Z", "+00:00")).astimezone(zone).date()
     )
 
     def period(match: re.Match[str]) -> str:
@@ -34,7 +32,7 @@ def _dated(text: str, turn: SourceTurn, zone: ZoneInfo) -> str:
         if not match["relative"]:
             return match.group()
         return (
-            event_time_from_excerpt(match.group(), turn.spoken_at, zone).event_date
+            event_time_from_excerpt(match.group(), spoken_at, zone).event_date
             or match.group()
         )
 
@@ -60,9 +58,12 @@ def compact_dialogue(
 ) -> str:
     lines = []
     for turn, answer in turns:
-        lines.append("사용자: " + _dated(turn.text, turn, zone))
+        lines.append("사용자: " + _dated(turn.text, turn.spoken_at, zone))
         if answer:
-            lines.append("나: " + _dated(answer, turn, zone))
+            lines.append(
+                "나: "
+                + _dated(answer, turn.assistant_spoken_at or turn.spoken_at, zone)
+            )
     chunks = []
     current = ""
     for line in lines:

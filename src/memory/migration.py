@@ -43,7 +43,11 @@ def migrate_memories(connection: sqlite3.Connection, history_limit: int) -> None
     connection.execute("""CREATE TABLE IF NOT EXISTS archived_turns (
         id INTEGER PRIMARY KEY, text TEXT NOT NULL, spoken_at TEXT NOT NULL,
         assistant_text TEXT)""")
-    connection.execute("""INSERT OR IGNORE INTO archived_turns
+    if "assistant_spoken_at" not in _columns(connection, "archived_turns"):
+        connection.execute(
+            "ALTER TABLE archived_turns ADD COLUMN assistant_spoken_at TEXT"
+        )
+    connection.execute("""INSERT OR IGNORE INTO archived_turns(id,text,spoken_at,assistant_text)
         SELECT id, user_text, spoken_at, assistant_text FROM conversation_turns
         WHERE spoken_at IS NOT NULL""")
     if "memories" not in tables:

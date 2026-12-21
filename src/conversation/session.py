@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from enum import Enum, auto
 from time import perf_counter
 
@@ -27,6 +28,9 @@ class TurnInput:
     min_score: float
     min_gap: float
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    spoken_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
 
 
 class ConversationAction(Enum):
@@ -122,7 +126,7 @@ def run_conversation(
                     router=recall_router,
                     selector=recall_selector,
                 )
-            store.save_turn(current, answer.text)
+            store.save_turn(current, answer.text, spoken_at=request.spoken_at)
             history.extend(
                 (
                     {"role": "user", "content": current},

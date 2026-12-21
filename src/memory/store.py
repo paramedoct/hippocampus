@@ -96,7 +96,7 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE memory_queue ADD COLUMN conversation_id INTEGER"
                 )
-            connection.execute("""INSERT OR IGNORE INTO archived_turns
+            connection.execute("""INSERT OR IGNORE INTO archived_turns(id,text,spoken_at,assistant_text)
                 SELECT id, text, spoken_at, assistant_text FROM memory_queue""")
             consolidate_entity_records(connection)
             self._fts = self._init_search(connection)
@@ -128,9 +128,15 @@ class MemoryStore:
         )
 
     def save_turn(
-        self, user_text: str, assistant_text: str, *, recalled: bool = False
+        self,
+        user_text: str,
+        assistant_text: str,
+        *,
+        recalled: bool = False,
+        spoken_at: str | None = None,
     ) -> None:
-        spoken_at = datetime.now(timezone.utc).isoformat()
+        answered_at = datetime.now(timezone.utc).isoformat()
+        spoken_at = spoken_at or answered_at
         with self._connection(write=True) as connection:
             earlier = connection.execute(
                 """SELECT id, user_text, spoken_at FROM conversation_turns
@@ -148,19 +154,21 @@ class MemoryStore:
                 (queued.lastrowid, user_text, assistant_text, spoken_at, recalled),
             )
             connection.execute(
-                "INSERT INTO archived_turns VALUES (?, ?, ?, ?)",
-                (queued.lastrowid, user_text, spoken_at, assistant_text),
+                "INSERT INTO archived_turns VALUES (?, ?, ?, ?, ?)",
+                (queued.lastrowid, user_text, spoken_at, assistant_text, answered_at),
             )
             self._prune_history(connection)
 
     def archived_turns(self, ids: Sequence[int]) -> list[tuple[SourceTurn, str | None]]:
         with self._connection() as connection:
             rows = connection.execute(
-                """SELECT id, text, spoken_at, assistant_text
+                """SELECT id, text, spoken_at, assistant_text,assistant_spoken_at
                 FROM archived_turns WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id""",
                 (json.dumps(list(ids)),),
             )
-            return [(SourceTurn(*row[:3]), row[3]) for row in rows]
+            return [
+                (SourceTurn(row[0], row[1], row[2], row[-1]), row[3]) for row in rows
+            ]
 
     def start_conversation(self) -> None:
         with self._connection(write=True) as connection:
@@ -201,7 +209,8 @@ class MemoryStore:
     ) -> tuple[list[tuple[SourceTurn, str | None]], list[SourceTurn] | None]:
         with self._connection() as connection:
             rows = connection.execute(
-                """SELECT id, text, spoken_at, assistant_text, conversation_id, context
+                """SELECT id, text, spoken_at, assistant_text, conversation_id, context,
+                (SELECT assistant_spoken_at FROM archived_turns WHERE id=memory_queue.id)
                 FROM memory_queue
                 WHERE ready = 1 AND COALESCE(conversation_id, id) = (
                     SELECT COALESCE(conversation_id, id) FROM memory_queue
@@ -212,7 +221,9 @@ class MemoryStore:
         earlier = None
         if rows and rows[0][4] is None:
             earlier = [SourceTurn(*turn) for turn in json.loads(rows[0][5])]
-        return [(SourceTurn(*row[:3]), row[3]) for row in rows], earlier
+        return [
+            (SourceTurn(row[0], row[1], row[2], row[-1]), row[3]) for row in rows
+        ], earlier
 
     def notes(self, entity: str | None = None) -> list[Memory]:
         with self._connection() as connection:
@@ -292,7 +303,7 @@ class MemoryStore:
             if list(existing) != self._notes(connection):
                 return False
             connection.executemany(
-                """INSERT OR IGNORE INTO archived_turns
+                """INSERT OR IGNORE INTO archived_turns(id,text,spoken_at,assistant_text)
                 SELECT id, text, spoken_at, assistant_text FROM memory_queue WHERE id=?""",
                 ((i,) for i in turns),
             )
