@@ -105,6 +105,7 @@ class MemoryStore:
             connection.execute("""INSERT OR IGNORE INTO archived_turns
                 SELECT id, text, spoken_at, assistant_text FROM memory_queue""")
             consolidate_entity_records(connection)
+            self._fts = self._init_search(connection)
             connection.execute("""CREATE TABLE IF NOT EXISTS note_sources (
                 note_id INTEGER NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
                 turn_id INTEGER NOT NULL REFERENCES archived_turns(id),
@@ -504,6 +505,50 @@ class MemoryStore:
                 )
                 output.append(note)
             return output[0]
+
+    @staticmethod
+    def _init_search(connection: sqlite3.Connection) -> bool:
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='note_fts'"
+        ).fetchone():
+            return True
+        try:
+            connection.execute(
+                "CREATE VIRTUAL TABLE note_fts USING fts5(text, tokenize='trigram')"
+            )
+        except sqlite3.OperationalError as error:
+            if "tokenizer" in str(error) or "no such module" in str(error):
+                return False
+            raise
+        connection.execute(
+            "INSERT INTO note_fts(rowid,text) SELECT id,text FROM memory_notes"
+        )
+        for action, body in (
+            ("INSERT", "INSERT INTO note_fts(rowid,text) VALUES(new.id,new.text)"),
+            ("UPDATE OF text", "UPDATE note_fts SET text=new.text WHERE rowid=old.id"),
+            ("DELETE", "DELETE FROM note_fts WHERE rowid=old.id"),
+        ):
+            connection.execute(
+                f"CREATE TRIGGER note_fts_{action.split()[0]} AFTER {action} ON memory_notes BEGIN {body}; END"
+            )
+        return True
+
+    def text_matches(self, query: str) -> list[Memory]:
+        if not query.strip():
+            return []
+        with self._connection() as db:
+            if self._fts and len(query) >= 3:
+                literal = '"' + query.replace('"', '""') + '"'
+                rows = db.execute(
+                    f"SELECT {_COLUMNS} FROM memory_notes WHERE id IN (SELECT rowid FROM note_fts WHERE note_fts MATCH ?) ORDER BY spoken_at DESC,id DESC",
+                    (literal,),
+                )
+            else:
+                rows = db.execute(
+                    f"SELECT {_COLUMNS} FROM memory_notes WHERE instr(lower(text),lower(?)) ORDER BY spoken_at DESC,id DESC",
+                    (query,),
+                )
+            return [Memory(*row) for row in rows]
 
     def search(
         self,
