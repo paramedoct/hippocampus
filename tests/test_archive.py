@@ -59,3 +59,19 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(self.db.finish_turns([turn], old, [edit]))
         self.assertEqual(len(self.db.notes()), 1)
         self.assertEqual(self.db.source_ids(ids[0]), (1, 2, 3))
+
+    def test_vector_failure_does_not_block_new_memory(self) -> None:
+        from unittest.mock import Mock
+
+        from memory.extraction import consolidate_conversation
+        from ollama_client import OllamaError, Reply
+
+        first = self.queue()[0][0]
+        self.db.finish_turns([first], [], [MemoryEdit("add", first.id, text="old")])
+        turns = self.queue()
+        o = Mock(embedding_model="unavailable")
+        o.chat.return_value = Reply("fresh", None)
+        o.embed.side_effect = OllamaError("embedding service offline")
+        edits = consolidate_conversation(o, turns, self.db)
+        self.assertTrue(self.db.finish_turns([turns[0][0]], self.db.notes(), edits))
+        self.assertEqual([n.text for n in self.db.notes()], ["fresh", "old"])

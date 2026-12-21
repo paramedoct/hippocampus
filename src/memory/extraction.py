@@ -7,7 +7,7 @@ from memory.compaction import compact_dialogue, plan_merge
 from memory.store import MemoryStore
 from memory.temporal import event_time_from_excerpt
 from memory.types import MemoryEdit, SourceTurn
-from ollama_client import Ollama
+from ollama_client import Ollama, OllamaError
 
 
 def consolidate_conversation(
@@ -25,7 +25,11 @@ def consolidate_conversation(
     fresh = compact_dialogue(ollama, turns, store.zone)
     stage("summary", text=fresh)
     stage("candidates")
-    candidates = store.search(ollama, fresh)[:3]
+    try:
+        candidates = store.search(ollama, fresh)[:3]
+    except OllamaError:
+        ollama.debug("memory.embedding_unavailable")
+        candidates = []
     stage(
         "candidates",
         memories=[
