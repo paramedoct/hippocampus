@@ -321,3 +321,44 @@ def consolidate_entity_records(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE UNIQUE INDEX one_entity_per_record ON entity_notes(note_id)"
     )
+
+
+def migrate_passages(connection: sqlite3.Connection) -> None:
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='passage_schema'"
+    ).fetchone():
+        return
+    connection.execute("CREATE TABLE passage_schema(version INTEGER NOT NULL)")
+    connection.execute("INSERT INTO passage_schema VALUES(0)")
+    connection.execute("CREATE INDEX IF NOT EXISTS memory_text ON memory_notes(text)")
+    connection.execute("""CREATE TABLE IF NOT EXISTS memory_terms(
+        term TEXT NOT NULL, note_id INTEGER REFERENCES memory_notes(id) ON DELETE CASCADE,
+        PRIMARY KEY(term, note_id))""")
+    connection.execute("CREATE INDEX IF NOT EXISTS terms_by_note ON memory_terms(note_id)")
+    connection.execute("CREATE TABLE IF NOT EXISTS pending_terms(id INTEGER PRIMARY KEY)")
+    for action in ("INSERT", "UPDATE"):
+        connection.execute(f"""CREATE TRIGGER IF NOT EXISTS terms_{action}
+            AFTER {action} ON memory_notes BEGIN
+            INSERT OR IGNORE INTO pending_terms VALUES(new.id);
+            END""")
+    connection.execute("INSERT OR IGNORE INTO pending_terms SELECT id FROM memory_notes")
+    documents = connection.execute("SELECT id, text FROM memory_notes").fetchall()
+    for key, text in documents:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines or lines == [text]:
+            continue
+        connection.execute("UPDATE memory_notes SET text=? WHERE id=?", (lines[0], key))
+        for table in ("note_vectors", "passage_vectors"):
+            connection.execute(f"DELETE FROM {table} WHERE note_id=?", (key,))
+        for line in lines[1:]:
+            child = connection.execute(
+                """INSERT INTO memory_notes(speaker, spoken_at, text, event_date,
+                   event_time, event_timezone)
+                   SELECT speaker, spoken_at, ?, event_date, event_time, event_timezone
+                   FROM memory_notes WHERE id=?""", (line, key)
+            ).lastrowid
+            for table, column in (("note_sources", "turn_id"), ("note_mentions", "spoken_at")):
+                connection.execute(
+                    f"INSERT INTO {table} SELECT ?, {column} FROM {table} WHERE note_id=?",
+                    (child, key),
+                )

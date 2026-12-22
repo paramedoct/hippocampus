@@ -127,3 +127,20 @@ class ArchiveTests(unittest.TestCase):
         body = o.chat.call_args.args[0][-1]["content"]
         self.assertIn("2026-12-22", body)
         self.assertIn("2026-12-23", body)
+
+    def test_migrate_twice(self):
+        from memory.migration import migrate_passages
+
+        turn = self.queue()[0][0]
+        edit = MemoryEdit("add", turn.id, text="First.\n\nSecond.")
+        self.db.finish_turns([turn], [], [edit])
+        with self.db._connection(write=True) as db:
+            db.execute("DROP TABLE IF EXISTS passage_schema")
+            migrate_passages(db)
+            migrate_passages(db)
+        rows = sorted((n.text, self.db.source_ids(n.id)) for n in self.db.notes())
+        self.assertEqual(rows, [("First.", (turn.id,)), ("Second.", (turn.id,))])
+        note, = self.db.passage_candidates("First.")
+        self.db.edit_memory(note.id, "Changed.", note.text)
+        self.assertFalse(self.db.passage_candidates("First."))
+        self.assertEqual(self.db.passage_candidates("Changed.")[0].id, note.id)

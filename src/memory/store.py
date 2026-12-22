@@ -12,6 +12,7 @@ from typing import Literal
 
 from conversation.context import RECENT_TURNS
 from memory.migration import consolidate_entity_records, migrate_memories
+from memory.revision import _words
 from memory.temporal import (
     DATE_PATTERN,
     DateFilter,
@@ -128,8 +129,37 @@ class MemoryStore:
                 if write:
                     connection.execute("BEGIN IMMEDIATE")
                 yield connection
+                if write and connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='pending_terms'"
+                ).fetchone():
+                    self._index_changes(connection)
         finally:
             connection.close()
+
+    @staticmethod
+    def _index_changes(db: sqlite3.Connection) -> None:
+        for key, text in db.execute(
+            "SELECT id,text FROM memory_notes WHERE id IN (SELECT id FROM pending_terms)"
+        ):
+            db.execute("DELETE FROM memory_terms WHERE note_id=?", (key,))
+            db.executemany(
+                "INSERT INTO memory_terms VALUES (?,?)",
+                ((word, key) for word in _words(text)),
+            )
+        db.execute("DELETE FROM pending_terms")
+
+    def passage_candidates(self, text: str) -> list[Memory]:
+        with self._connection() as db:
+            rows = db.execute(
+                f"""SELECT {_COLUMNS} FROM memory_notes WHERE id IN (
+                    SELECT id FROM memory_notes WHERE text=?
+                    UNION SELECT note_id FROM memory_terms
+                    WHERE term IN (SELECT value FROM json_each(?))
+                    GROUP BY note_id HAVING count(*) >= 2)
+                    ORDER BY spoken_at DESC, id DESC""",
+                (text, json.dumps(sorted(_words(text)))),
+            )
+            return [Memory(*row) for row in rows]
 
     @staticmethod
     def _prune_history(connection: sqlite3.Connection) -> None:
