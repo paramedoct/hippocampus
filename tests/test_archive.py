@@ -38,22 +38,6 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(len(expected), 2)
         self.assertEqual(expected[0].entities, ())
 
-    def test_combines_existing_documents_without_losing_sources(self) -> None:
-        for text in ("old", "new"):
-            turn = self.queue()[0][0]
-            self.assertTrue(
-                self.db.finish_turns(
-                    [turn], self.db.notes(), [MemoryEdit("add", turn.id, text=text)]
-                )
-            )
-        original_id = self.db.notes()[0].id
-        for _ in range(2):
-            self.db.combine_memory_documents()
-            (note,) = self.db.notes()
-            self.assertEqual(note.id, original_id)
-            self.assertEqual(note.text, "new\n\nold")
-            self.assertEqual(self.db.source_ids(note.id), (1, 2))
-
     def test_retry_merge_once(self) -> None:
         for i in range(2):
             turn = self.queue()[0][0]
@@ -90,7 +74,7 @@ class ArchiveTests(unittest.TestCase):
         o.embed.side_effect = OllamaError("embedding service offline")
         edits = consolidate_conversation(o, turns, self.db)
         self.assertTrue(self.db.finish_turns([turns[0][0]], self.db.notes(), edits))
-        self.assertEqual([n.text for n in self.db.notes()], ["fresh\n\nold"])
+        self.assertEqual([n.text for n in self.db.notes()], ["fresh", "old"])
         o.embed.assert_not_called()
 
     def test_midnight_within_one_exchange(self) -> None:
@@ -128,7 +112,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("2026-12-22", body)
         self.assertIn("2026-12-23", body)
 
-    def test_migrate_twice(self):
+    def test_migrate_twice(self) -> None:
         from memory.migration import migrate_passages
 
         turn = self.queue()[0][0]
@@ -136,16 +120,18 @@ class ArchiveTests(unittest.TestCase):
         self.db.finish_turns([turn], [], [edit])
         with self.db._connection(write=True) as db:
             db.execute("DROP TABLE IF EXISTS passage_schema")
+            db.execute("""CREATE TRIGGER one_memory_document BEFORE INSERT ON memory_notes
+                        BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
             migrate_passages(db)
             migrate_passages(db)
         rows = sorted((n.text, self.db.source_ids(n.id)) for n in self.db.notes())
         self.assertEqual(rows, [("First.", (turn.id,)), ("Second.", (turn.id,))])
-        note, = self.db.passage_candidates("First.")
+        (note,) = self.db.passage_candidates("First.")
         self.db.edit_memory(note.id, "Changed.", note.text)
         self.assertFalse(self.db.passage_candidates("First."))
         self.assertEqual(self.db.passage_candidates("Changed.")[0].id, note.id)
 
-    def test_delete_during_review(self):
+    def test_delete_during_review(self) -> None:
         from memory.migration import migrate_passages
 
         with self.db._connection(write=True) as db:
@@ -163,3 +149,23 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(self.db.finish_passages(batch, version, []))
         self.assertFalse(self.db.finish_passages(batch, version, []))
         self.assertEqual(self.db.notes(), [])
+
+    def test_duplicate_links_sources_without_full_snapshot(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from memory.extraction import consolidate_conversation
+        from ollama_client import Reply
+
+        model = Mock()
+        model.chat.side_effect = [
+            Reply(text, None) for text in ("Same.", "Same.", "NO_MEMORY")
+        ]
+        for _ in range(3):
+            turns = self.queue()
+            version = self.db.memory_version()
+            with patch.object(self.db, "_notes", side_effect=AssertionError):
+                edits = consolidate_conversation(model, turns, self.db)
+                self.assertTrue(self.db.finish_passages([turns[0][0]], version, edits))
+        (note,) = self.db.notes()
+        self.assertEqual(self.db.source_ids(note.id), (1, 2))
+        self.assertEqual(self.db.pending_conversation(), ([], None))

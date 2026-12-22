@@ -11,12 +11,15 @@ from pathlib import Path
 from typing import Literal
 
 from conversation.context import RECENT_TURNS
-from memory.migration import consolidate_entity_records, migrate_memories
+from memory.migration import (
+    consolidate_entity_records,
+    migrate_memories,
+    migrate_passages,
+)
 from memory.revision import _words
 from memory.temporal import (
     DATE_PATTERN,
     DateFilter,
-    EventTime,
     date_from_match,
     event_time_from_excerpt,
     memory_timezone,
@@ -118,6 +121,7 @@ class MemoryStore:
                 note_id INTEGER NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
                 turn_id INTEGER NOT NULL REFERENCES archived_turns(id),
                 PRIMARY KEY(note_id, turn_id))""")
+            migrate_passages(connection)
             self._prune_history(connection)
 
     @contextmanager
@@ -129,9 +133,12 @@ class MemoryStore:
                 if write:
                     connection.execute("BEGIN IMMEDIATE")
                 yield connection
-                if write and connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='pending_terms'"
-                ).fetchone():
+                if (
+                    write
+                    and connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name='pending_terms'"
+                    ).fetchone()
+                ):
                     self._index_changes(connection)
         finally:
             connection.close()
@@ -328,37 +335,9 @@ class MemoryStore:
                 )
             )
 
-    def combine_memory_documents(self) -> None:
-        with self._connection(write=True) as connection:
-            notes = self._notes(connection)
-            if len(notes) > 1:
-                newest = notes[0]
-                edit = MemoryEdit(
-                    "replace",
-                    0,
-                    newest.id,
-                    "\n\n".join(note.text for note in notes),
-                    schedule=EventTime(
-                        newest.event_date, newest.event_time, newest.event_timezone
-                    ),
-                    replaced_ids=tuple(note.id for note in notes),
-                )
-                self._apply_edit(
-                    connection,
-                    SourceTurn(0, "", newest.spoken_at),
-                    edit,
-                    {note.id: note for note in notes},
-                )
-            connection.execute(
-                """CREATE TRIGGER IF NOT EXISTS one_memory_document
-                   BEFORE INSERT ON memory_notes
-                   WHEN EXISTS (SELECT 1 FROM memory_notes)
-                   BEGIN SELECT RAISE(ABORT, 'Memory document already exists'); END"""
-            )
-
     def memory_version(self) -> int:
         with self._connection() as db:
-            return db.execute("SELECT version FROM passage_schema").fetchone()[0]
+            return int(db.execute("SELECT version FROM passage_schema").fetchone()[0])
 
     def finish_passages(
         self, batch: Sequence[SourceTurn], version: int, edits: Sequence[MemoryEdit]
@@ -380,7 +359,9 @@ class MemoryStore:
             if [row[0] for row in queued] != list(turns):
                 return False
             if isinstance(existing, int):
-                version = connection.execute("SELECT version FROM passage_schema").fetchone()[0]
+                version = connection.execute(
+                    "SELECT version FROM passage_schema"
+                ).fetchone()[0]
                 if version != existing:
                     return False
                 targets = {key for edit in edits for key in edit.replaced_ids}

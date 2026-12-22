@@ -79,18 +79,24 @@ class CompactTests(unittest.TestCase):
                 "add",
             )
 
-    def test_single_pass(self):
+    def test_single_pass(self) -> None:
         from memory.compaction import compact_passages
         from ollama_client import OllamaError
 
         o = Mock()
         turns = [(SourceTurn(1, "x" * 7000, "2026-01-01T00:00:00Z"), None)]
         o.chat.side_effect = [Reply("First.", None), Reply("Second.", None)]
-        self.assertEqual(compact_passages(o, turns, ZoneInfo("UTC")), ["First.", "Second."])
+        self.assertEqual(
+            compact_passages(o, turns, ZoneInfo("UTC")), ["First.", "Second."]
+        )
         self.assertEqual(o.chat.call_count, 2)
         o.chat.side_effect = [Reply("NO_MEMORY", None), Reply("NO_MEMORY", None)]
         self.assertEqual(compact_passages(o, turns, ZoneInfo("UTC")), [])
-        for reply in (Reply(" ", None), Reply("abc", None, done_reason="length")):
+        for reply in (
+            Reply("NO_MEMORY\nExtra.", None),
+            Reply(" ", None),
+            Reply("abc", None, done_reason="length"),
+        ):
             o.chat.side_effect = [reply]
             with self.assertRaises(OllamaError):
                 compact_passages(o, turns, ZoneInfo("UTC"))

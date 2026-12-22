@@ -335,8 +335,12 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
     connection.execute("""CREATE TABLE IF NOT EXISTS memory_terms(
         term TEXT NOT NULL, note_id INTEGER REFERENCES memory_notes(id) ON DELETE CASCADE,
         PRIMARY KEY(term, note_id))""")
-    connection.execute("CREATE INDEX IF NOT EXISTS terms_by_note ON memory_terms(note_id)")
-    connection.execute("CREATE TABLE IF NOT EXISTS pending_terms(id INTEGER PRIMARY KEY)")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS terms_by_note ON memory_terms(note_id)"
+    )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS pending_terms(id INTEGER PRIMARY KEY)"
+    )
     for action in ("INSERT", "UPDATE", "DELETE"):
         connection.execute(f"""CREATE TRIGGER IF NOT EXISTS version_{action}
             AFTER {action} ON memory_notes BEGIN
@@ -347,7 +351,9 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
             AFTER {action} ON memory_notes BEGIN
             INSERT OR IGNORE INTO pending_terms VALUES(new.id);
             END""")
-    connection.execute("INSERT OR IGNORE INTO pending_terms SELECT id FROM memory_notes")
+    connection.execute(
+        "INSERT OR IGNORE INTO pending_terms SELECT id FROM memory_notes"
+    )
     documents = connection.execute("SELECT id, text FROM memory_notes").fetchall()
     for key, text in documents:
         lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -361,9 +367,13 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
                 """INSERT INTO memory_notes(speaker, spoken_at, text, event_date,
                    event_time, event_timezone)
                    SELECT speaker, spoken_at, ?, event_date, event_time, event_timezone
-                   FROM memory_notes WHERE id=?""", (line, key)
+                   FROM memory_notes WHERE id=?""",
+                (line, key),
             ).lastrowid
-            for table, column in (("note_sources", "turn_id"), ("note_mentions", "spoken_at")):
+            for table, column in (
+                ("note_sources", "turn_id"),
+                ("note_mentions", "spoken_at"),
+            ):
                 connection.execute(
                     f"INSERT INTO {table} SELECT ?, {column} FROM {table} WHERE note_id=?",
                     (child, key),

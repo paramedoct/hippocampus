@@ -102,8 +102,9 @@ def run_case(case: Record, model: str) -> Record:
             db.start_conversation()
             turns, _ = db.pending_conversation()
             start = time.monotonic()
+            version = db.memory_version()
             edits = consolidate_conversation(o, turns, db)
-            if not db.finish_turns([t for t, _ in turns], [], edits):
+            if not db.finish_passages([t for t, _ in turns], version, edits):
                 raise RuntimeError("Unexpected snapshot conflict")
             report["seconds"] = time.monotonic() - start
             report["notes"] = db.memory_records()

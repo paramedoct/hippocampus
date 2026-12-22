@@ -312,7 +312,7 @@ const consolidationStages = [
   ["source", "Original conversation"],
   ["summary", "Compact conversation"],
   ["revision", "Review overlapping passages"],
-  ["document", "Memory document"],
+  ["document", "Save passages"],
 ];
 
 const consolidationClock = new Intl.DateTimeFormat("sv-SE", {
@@ -415,11 +415,7 @@ function updateConsolidationStage(job, event) {
   if (event.stage === "summary" && event.context) {
     showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
   } else if (event.stage === "revision" && event.context) {
-    const { reviewed, removed } = event.context;
-    label = removed.length ? `Replaced ${removed.length}` : reviewed ? "Kept existing passages" : "No overlaps";
-    for (const text of removed) showStageContent(stage, consolidationText("Previous passage", text));
-  } else if (event.stage === "document" && event.context) {
-    label = event.context.id === null ? "Create document" : "Update document";
+    label = event.context.changes ? "Changes prepared" : "No changes";
     job.status.textContent = "Awaiting save";
   }
   setStage(stage, "complete", label);
@@ -433,7 +429,8 @@ function consumeConsolidation(event) {
     updateConsolidationStage(consolidation, event);
   } else if (consolidation && event.turn_id === consolidation.id) {
     if (event.event === "memory.extraction_finished") {
-      consolidation.status.textContent = event.changes ? "Document saved" : "No changes";
+      setStage(consolidation.stages.get("document"), "complete", event.changes ? "Saved" : "No changes");
+      consolidation.status.textContent = event.changes ? "Saved" : "No changes";
       consolidation.status.dataset.state = "complete";
       consolidation = null;
       if (view === "memory") refreshMemory().catch(() => {});
@@ -633,33 +630,36 @@ function renderTurn(events) {
 }
 
 function renderMemory() {
-  const [record] = memory.records;
-  if (!record) {
-    byId("memory-list").replaceChildren(make("p", "empty-state", "No memory document yet."));
+  if (!memory.records.length) {
+    byId("memory-list").replaceChildren(make("p", "empty-state", "No memory passage yet."));
     return;
   }
+  byId("memory-list").replaceChildren(...memory.records.map(memoryCard));
+}
+
+function memoryCard(record) {
   const card = make("article", "memory-record");
   const heading = make("div", "memory-head");
   const remove = make("button", "pill follow memory-delete", "Delete");
   remove.type = "button";
   remove.disabled = deletingMemories.has(record.id);
-  remove.setAttribute("aria-label", "Delete memory document");
+  remove.setAttribute("aria-label", "Delete memory passage");
   remove.addEventListener("click", () => deleteMemory(record.id, remove));
   const edit = make("button", "pill follow memory-edit", "Edit");
   edit.type = "button";
   edit.disabled = remove.disabled;
-  edit.setAttribute("aria-label", "Edit memory document");
+  edit.setAttribute("aria-label", "Edit memory passage");
   edit.addEventListener("click", () => openMemoryEditor(record));
   const actions = make("div", "memory-actions");
   actions.append(edit, remove);
-  const title = make("h3", "memory-subject-title", "Memory document");
+  const title = make("h3", "memory-subject-title", "Memory passage");
   heading.append(title, actions);
-  const meta = make("p", "memory-meta", "Latest conversation · ");
+  const meta = make("p", "memory-meta", "Conversation · ");
   meta.append(consolidationTime(record.spoken_at, ""));
   const body = make("div", "memory-summary");
   renderResponse(body, record.text);
   card.append(heading, meta, body);
-  byId("memory-list").replaceChildren(card);
+  return card;
 }
 
 function openMemoryEditor(record) {
@@ -706,7 +706,7 @@ byId("memory-edit-form").addEventListener("submit", async (event) => {
     memory.records = memory.records.map((item) => item.id === record.id ? payload.record : item);
     memoryEditor.close();
     const status = byId("memory-action-status");
-    status.textContent = "Memory document saved.";
+    status.textContent = "Memory passage saved.";
     status.hidden = false;
     renderMemory();
   } catch (error) {
@@ -723,7 +723,7 @@ async function refreshMemory() {
   const snapshot = response.ok ? await response.json() : null;
   if (request !== memoryRefresh) return;
   if (!snapshot) {
-    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory document."));
+    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory."));
     return;
   }
   memory = snapshot;
@@ -731,12 +731,12 @@ async function refreshMemory() {
 }
 
 async function deleteMemory(id, button) {
-  if (deletingMemories.has(id) || !window.confirm("Delete the entire memory document?")) return;
+  if (deletingMemories.has(id) || !window.confirm("Delete this passage?")) return;
   deletingMemories.add(id);
   button.disabled = true;
   const status = byId("memory-action-status");
   status.hidden = false;
-  status.textContent = "Deleting the memory document…";
+  status.textContent = "Deleting the memory…";
   try {
     const response = await fetch(`/api/memories/${id}`, { method: "DELETE" });
     if (!response.ok && response.status !== 404) {
@@ -744,7 +744,7 @@ async function deleteMemory(id, button) {
     }
     memoryRefresh += 1;
     memory.records = memory.records.filter((record) => record.id !== id);
-    status.textContent = response.ok ? "Memory document deleted." : "Memory document was already removed.";
+    status.textContent = response.ok ? "Memory passage deleted." : "Memory passage was already removed.";
   } catch (error) {
     status.textContent = error.message || "Unable to delete the memory.";
   } finally {
@@ -775,7 +775,7 @@ function selectTab(name, focus = false) {
     layoutDialogue();
   }
   if (name === "memory") refreshMemory().catch(() => {
-    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory document."));
+    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory."));
   });
 }
 

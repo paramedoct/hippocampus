@@ -188,7 +188,15 @@ class EntityMemoryTest(unittest.TestCase):
         self.assertEqual(store.memory_inventory(), {"John": 1, "User": 1})
         self.assertEqual(len(store.archived_turns([1, 2, 3, 4])), 4)
         self.assertEqual(store.notes("John")[0].event_date, "2026-12-10")
-        self.assertEqual({note.id for note in store.notes()}, {1, 2})
+        self.assertTrue({1, 2}.issubset({note.id for note in store.notes()}))
+        self.assertEqual(
+            {note.text for note in store.notes()},
+            {
+                "The user lives in Suwon.",
+                "John enjoys chess.",
+                "John will visit the user's house. (2026-12-10)",
+            },
+        )
         with closing(sqlite3.connect(legacy)) as db:
             self.assertEqual(
                 db.execute("SELECT id FROM memory_queue ORDER BY id").fetchall(),
@@ -199,4 +207,26 @@ class EntityMemoryTest(unittest.TestCase):
                     "SELECT 1 FROM sqlite_master WHERE name = 'memories'"
                 ).fetchone()
             )
-        self.assertEqual(len(MemoryStore(legacy).notes()), 2)
+        self.assertEqual(MemoryStore(legacy).notes(), store.notes())
+
+    def test_invalid_review_rolls_back(self) -> None:
+        from unittest.mock import Mock
+
+        from memory.extraction import consolidate_conversation
+        from ollama_client import OllamaError, ToolCall
+
+        store = self.store
+        store.save_turn("Change meeting", "Done")
+        self.assertFalse(store.pending_conversation()[0])
+        store.start_conversation()
+        pending, _ = store.pending_conversation()
+        before = store.notes()
+        model = Mock()
+        model.chat.side_effect = [
+            Reply("Meeting at four.\nMeeting at six.", None),
+            Reply("", None, ToolCall("replace_passages", {"ids": [99]})),
+        ]
+        with self.assertRaises(OllamaError):
+            consolidate_conversation(model, pending, store)
+        self.assertEqual(store.notes(), before)
+        self.assertEqual(store.pending_conversation()[0], pending)

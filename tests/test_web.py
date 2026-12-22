@@ -337,7 +337,6 @@ class WebSessionTest(unittest.TestCase):
         previous = "The user enjoys sketching."
         facts = (*user_facts, summary)
         compacted_conversation = " ".join(facts)
-        user_memory = f"{compacted_conversation}\n\n{previous}"
         stages: list[str] = []
 
         def respond(
@@ -363,6 +362,20 @@ class WebSessionTest(unittest.TestCase):
                 self.assertIn("Okay.", content)
                 stages.append("compact conversation")
                 return {"message": {"content": compacted_conversation}}
+            if payload.get("tools"):
+                return {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "replace_passages",
+                                    "arguments": {"ids": []},
+                                }
+                            }
+                        ],
+                    }
+                }
             if content == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_facts[0], messages[0]["content"])
@@ -433,10 +446,13 @@ class WebSessionTest(unittest.TestCase):
                     and event["status"] == "complete"
                     and isinstance(event.get("context"), dict)
                 ]
+                assert isinstance(results[0], dict)
+                assert isinstance(results[-1], dict)
                 self.assertEqual(results[0]["text"], compacted_conversation)
-                self.assertEqual(results[-1]["id"], 1)
+                self.assertEqual(results[-1]["changes"], 1)
                 self.assertEqual(
-                    [note.text for note in second.store.notes()], [user_memory]
+                    [note.text for note in second.store.notes()],
+                    [compacted_conversation, previous],
                 )
                 self.assertTrue(second.submit(question))
                 self.assertEqual(

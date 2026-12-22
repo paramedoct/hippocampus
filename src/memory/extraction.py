@@ -1,11 +1,11 @@
-"""Add a closed conversation's compressed text to the memory document."""
+"""Prepare edits for one closed conversation without rewriting existing notes."""
 
 from collections.abc import Sequence
 
-from memory.compaction import compact_dialogue
-from memory.revision import revise_document
+from memory.compaction import compact_passages
+from memory.revision import plan_passages
 from memory.store import MemoryStore
-from memory.types import Memory, MemoryEdit, SourceTurn
+from memory.types import MemoryEdit, SourceTurn
 from ollama_client import Ollama
 
 
@@ -13,33 +13,21 @@ def consolidate_conversation(
     ollama: Ollama,
     turns: Sequence[tuple[SourceTurn, str | None]],
     store: MemoryStore,
-    *,
-    existing: Sequence[Memory] | None = None,
 ) -> list[MemoryEdit]:
-    if existing is None:
-        existing = store.notes()
     ollama.debug("memory.consolidation_stage", stage="summary", status="running")
-    fresh = compact_dialogue(ollama, turns, store.zone)
+    passages = compact_passages(ollama, turns, store.zone)
     ollama.debug(
         "memory.consolidation_stage",
         stage="summary",
         status="complete",
-        detail={"text": fresh},
+        detail={"text": "\n".join(passages)},
     )
-
-    ids = tuple(note.id for note in existing)
-    document = "\n\n".join(note.text for note in existing)
-    text = revise_document(ollama, fresh, document)
-    turn_id = turns[-1][0].id
-    edit = (
-        MemoryEdit("replace", turn_id, ids[0], text, replaced_ids=ids)
-        if ids
-        else MemoryEdit("add", turn_id, text=text)
-    )
+    ollama.debug("memory.consolidation_stage", stage="revision", status="running")
+    edits = plan_passages(ollama, store, passages, turns[-1][0].id)
     ollama.debug(
         "memory.consolidation_stage",
-        stage="document",
+        stage="revision",
         status="complete",
-        detail={"id": ids[0] if ids else None},
+        detail={"changes": len(edits)},
     )
-    return [edit]
+    return edits

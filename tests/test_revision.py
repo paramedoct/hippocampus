@@ -5,7 +5,6 @@ from unittest.mock import Mock, patch
 
 from memory.extraction import consolidate_conversation
 from memory.recall.search import recall_passages
-from memory.revision import revise_document
 from memory.store import MemoryStore
 from memory.types import MemoryEdit
 from ollama_client import OllamaError, Reply, ToolCall
@@ -27,26 +26,31 @@ class RevisionTests(unittest.TestCase):
             old = queued[0][0]
             self.assertTrue(
                 store.finish_turns(
-                    [old], [], [MemoryEdit("add", old.id, text=original)]
+                    [old],
+                    [],
+                    [
+                        MemoryEdit("add", old.id, text=line)
+                        for line in original.splitlines()
+                    ],
                 )
             )
-            (document,) = store.notes()
+            other, document = store.notes()
             store.save_turn("New input", "")
             store.start_conversation()
             queued, _ = store.pending_conversation()
-            snapshot = store.notes()
-            with patch("memory.extraction.compact_dialogue", return_value=fresh):
-                edits = consolidate_conversation(
-                    ollama, queued, store, existing=snapshot
-                )
+            version = store.memory_version()
+            with patch(
+                "memory.extraction.compact_passages", return_value=fresh.splitlines()
+            ):
+                edits = consolidate_conversation(ollama, queued, store)
             self.assertTrue(
-                store.finish_turns([item[0] for item in queued], snapshot, edits)
+                store.finish_passages([item[0] for item in queued], version, edits)
             )
-            (result,) = store.notes()
-            self.assertEqual(result.id, document.id)
-            self.assertEqual(
-                result.text, fresh + "\n\n독서 모임은 은하서점에서 열린다."
-            )
+            rows = {note.text: note.id for note in store.notes()}
+            self.assertEqual(rows[fresh.splitlines()[0]], document.id)
+            self.assertIn(fresh.splitlines()[1], rows)
+            self.assertEqual(rows[other.text], other.id)
+            self.assertEqual(len(rows), 3)
             self.assertNotIn("은하서점", ollama.chat.call_args.args[0][-1]["content"])
             self.assertNotIn("서희", ollama.chat.call_args.args[0][-1]["content"])
             ollama.chat.assert_called_once()
@@ -55,29 +59,6 @@ class RevisionTests(unittest.TestCase):
                 recall_passages(store, ollama, "우편함 열쇠는 어디 있어?", 0.2, 1200),
                 ["우편함 열쇠는 식탁 옆 파란 서랍에 있다."],
             )
-
-    def test_same_line_is_kept_once_without_a_review(self) -> None:
-        ollama = Mock()
-        self.assertEqual(
-            revise_document(ollama, "Repeated fact.", "Repeated fact.\nOther fact."),
-            "Repeated fact.\n\nOther fact.",
-        )
-        ollama.chat.assert_not_called()
-
-    def test_uncertain_invalid_or_failed_review_keeps_both_passages(self) -> None:
-        fresh = "Key location now changed."
-        original = "Key location was the drawer.\nUnrelated record."
-        for response in (
-            Reply("", None),
-            Reply("", None, ToolCall("replace_passages", {"ids": [0, 1]})),
-            OllamaError("offline"),
-        ):
-            with self.subTest(response=response):
-                ollama = Mock()
-                ollama.chat.side_effect = [response]
-                self.assertEqual(
-                    revise_document(ollama, fresh, original), fresh + "\n\n" + original
-                )
 
     def test_recall_limits_passages_by_byte_budget(self) -> None:
         passages = ["key A", "key B", "key C", "key D"]
@@ -90,16 +71,38 @@ class RevisionTests(unittest.TestCase):
             passages[:3],
         )
 
-    def test_correction_chain(self):
+    def test_correction_chain(self) -> None:
         from memory.revision import plan_passages
 
         store = Mock()
         store.passage_candidates.return_value = []
         model = Mock()
-        model.chat.return_value = Reply("", None, ToolCall("replace_passages", {"ids": [0]}))
-        edits = plan_passages(model, store, ["Meeting at four.", "Meeting at five.",
-                                            "Meeting at six.", "Meeting at six."], 1)
-        self.assertEqual([(e.action, e.text) for e in edits], [("add", "Meeting at six.")])
+        model.chat.return_value = Reply(
+            "", None, ToolCall("replace_passages", {"ids": [0]})
+        )
+        edits = plan_passages(
+            model,
+            store,
+            [
+                "Meeting at four.",
+                "Meeting at five.",
+                "Meeting at six.",
+                "Meeting at six.",
+            ],
+            1,
+        )
+        self.assertEqual(
+            [(e.action, e.text) for e in edits], [("add", "Meeting at six.")]
+        )
         self.assertEqual(model.chat.call_count, 2)
-        model.chat.return_value = Reply("", None, ToolCall("replace_passages", {"ids": []}))
-        self.assertEqual(len(plan_passages(model, store, ["Meeting at four and dinner.", "Meeting at six."], 1)), 2)
+        model.chat.return_value = Reply(
+            "", None, ToolCall("replace_passages", {"ids": []})
+        )
+        self.assertEqual(
+            len(
+                plan_passages(
+                    model, store, ["Meeting at four and dinner.", "Meeting at six."], 1
+                )
+            ),
+            2,
+        )

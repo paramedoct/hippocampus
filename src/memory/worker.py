@@ -64,14 +64,12 @@ class MemoryWorker:
                         ],
                     },
                 )
-                snapshot = self.store.notes()
-                edits = consolidate_conversation(
-                    self.ollama, conversation, self.store, existing=snapshot
-                )
+                version = self.store.memory_version()
+                edits = consolidate_conversation(self.ollama, conversation, self.store)
                 self.idle.wait()
                 if self.closed.is_set():
                     return
-                if self.store.finish_turns(turns, snapshot, edits):
+                if self.store.finish_passages(turns, version, edits):
                     self.ollama.debug(
                         "memory.extraction_finished",
                         turn_id=turn_id,
