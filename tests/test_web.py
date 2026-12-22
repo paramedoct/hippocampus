@@ -361,21 +361,14 @@ class WebSessionTest(unittest.TestCase):
                 self.assertIn(followup, content)
                 self.assertIn("Okay.", content)
                 stages.append("compact conversation")
-                return {"message": {"content": compacted_conversation}}
-            if payload.get("tools"):
+                self.assertIn("format", payload)
                 return {
                     "message": {
-                        "content": "",
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": "replace_passages",
-                                    "arguments": {"ids": []},
-                                }
-                            }
-                        ],
+                        "content": json.dumps({"summary": compacted_conversation})
                     }
                 }
+            if payload.get("format"):
+                return {"message": {"content": "[]"}}
             if content == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_facts[0], messages[0]["content"])

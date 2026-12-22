@@ -70,7 +70,7 @@ class ArchiveTests(unittest.TestCase):
         self.db.finish_turns([first], [], [MemoryEdit("add", first.id, text="old")])
         turns = self.queue()
         o = Mock(embedding_model="unavailable")
-        o.chat.return_value = Reply("fresh", None)
+        o.chat.return_value = Reply('{"summary": "fresh"}', None)
         o.embed.side_effect = OllamaError("embedding service offline")
         edits = consolidate_conversation(o, turns, self.db)
         self.assertTrue(self.db.finish_turns([turns[0][0]], self.db.notes(), edits))
@@ -106,7 +106,7 @@ class ArchiveTests(unittest.TestCase):
         turns = MemoryStore(self.db.database).pending_conversation()[0]
         self.assertEqual(turns, self.db.archived_turns([1]))
         o = Mock()
-        o.chat.return_value = Reply("result", None)
+        o.chat.return_value = Reply('{"summary": "result"}', None)
         compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
         body = o.chat.call_args.args[0][-1]["content"]
         self.assertIn("2026-12-22", body)
@@ -143,7 +143,7 @@ class ArchiveTests(unittest.TestCase):
         pending = self.queue()
         batch = [pending[0][0]]
         model = Mock()
-        model.chat.return_value = Reply("First.\nIndependent.", None)
+        model.chat.return_value = Reply('{"summary": "First.\\nIndependent."}', None)
         version = self.db.memory_version()
         edits = consolidate_conversation(model, pending, self.db)
         self.db.delete_memory(self.db.notes()[0].id)
@@ -164,7 +164,12 @@ class ArchiveTests(unittest.TestCase):
 
         model = Mock()
         model.chat.side_effect = [
-            Reply(text, None) for text in ("Same.", "Same.", "NO_MEMORY")
+            Reply(text, None)
+            for text in (
+                '{"summary": "Same."}',
+                '{"summary": "Same."}',
+                '{"summary": ""}',
+            )
         ]
         for _ in range(3):
             turns = self.queue()

@@ -10,7 +10,7 @@ from ollama_client import Reply, ToolCall
 class CompactTests(unittest.TestCase):
     def test_compact_both_speakers(self) -> None:
         o = Mock()
-        o.chat.return_value = Reply("Two speakers.", None)
+        o.chat.return_value = Reply('{"summary": "Two speakers."}', None)
         turns = [
             (SourceTurn(1, "오늘 요즘 다음 주", "2026-12-21T14:59:00Z"), "answer"),
             (SourceTurn(2, "오늘 지난달", "2026-12-21T15:01:00Z"), None),
@@ -31,7 +31,7 @@ class CompactTests(unittest.TestCase):
 
     def test_long_turn(self) -> None:
         o = Mock()
-        o.chat.return_value = Reply("summary", None)
+        o.chat.return_value = Reply('{"summary": "summary"}', None)
         compact_dialogue(
             o,
             [
@@ -56,7 +56,7 @@ class CompactTests(unittest.TestCase):
         ]
         o.chat.side_effect = [
             Reply("", None, ToolCall("merge", {"ids": [3, 8]})),
-            Reply("result", None),
+            Reply('{"summary": "result"}', None),
         ]
         edit = plan_merge(o, "fresh", matches, 1)
         self.assertEqual(edit.replaced_ids, (3, 8))
@@ -85,12 +85,18 @@ class CompactTests(unittest.TestCase):
 
         o = Mock()
         turns = [(SourceTurn(1, "x" * 7000, "2026-01-01T00:00:00Z"), None)]
-        o.chat.side_effect = [Reply("First.", None), Reply("Second.", None)]
+        o.chat.side_effect = [
+            Reply('{"summary": "First."}', None),
+            Reply('{"summary": "Second."}', None),
+        ]
         self.assertEqual(
             compact_passages(o, turns, ZoneInfo("UTC")), ["First.", "Second."]
         )
         self.assertEqual(o.chat.call_count, 2)
-        o.chat.side_effect = [Reply("NO_MEMORY", None), Reply("NO_MEMORY", None)]
+        o.chat.side_effect = [
+            Reply('{"summary": ""}', None),
+            Reply('{"summary": ""}', None),
+        ]
         self.assertEqual(compact_passages(o, turns, ZoneInfo("UTC")), [])
         for reply in (
             Reply("Extra.\n  NO_MEMORY", None),

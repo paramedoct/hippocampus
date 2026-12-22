@@ -213,7 +213,7 @@ class EntityMemoryTest(unittest.TestCase):
         from unittest.mock import Mock
 
         from memory.extraction import consolidate_conversation
-        from ollama_client import OllamaError, ToolCall
+        from ollama_client import OllamaError
 
         store = self.store
         store.save_turn("Change meeting", "Done")
@@ -223,8 +223,8 @@ class EntityMemoryTest(unittest.TestCase):
         before = store.notes()
         model = Mock()
         model.chat.side_effect = [
-            Reply("Meeting at four.\nMeeting at six.", None),
-            Reply("", None, ToolCall("replace_passages", {"ids": [99]})),
+            Reply('{"summary": "Meeting at four.\\nMeeting at six."}', None),
+            Reply("[99]", None),
         ]
         with self.assertRaises(OllamaError):
             consolidate_conversation(model, pending, store)

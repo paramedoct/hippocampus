@@ -7,7 +7,7 @@ from memory.extraction import consolidate_conversation
 from memory.recall.search import recall_passages
 from memory.store import MemoryStore
 from memory.types import MemoryEdit
-from ollama_client import OllamaError, Reply, ToolCall
+from ollama_client import OllamaError, Reply
 
 
 class RevisionTests(unittest.TestCase):
@@ -15,9 +15,7 @@ class RevisionTests(unittest.TestCase):
         original = "우편함 열쇠는 신발장 윗칸에 있다.\n독서 모임은 은하서점에서 열린다."
         fresh = "우편함 열쇠는 식탁 옆 파란 서랍에 있다.\n서희는 여수로 이사한다."
         ollama = Mock(embedding_model="offline")
-        ollama.chat.return_value = Reply(
-            "", None, ToolCall("replace_passages", {"ids": [0]})
-        )
+        ollama.chat.return_value = Reply("[0]", None)
         with TemporaryDirectory() as directory:
             store = MemoryStore(Path(directory) / "memory.db")
             store.save_turn("Old input", "")
@@ -77,9 +75,7 @@ class RevisionTests(unittest.TestCase):
         store = Mock()
         store.passage_candidates.return_value = []
         model = Mock()
-        model.chat.return_value = Reply(
-            "", None, ToolCall("replace_passages", {"ids": [0]})
-        )
+        model.chat.return_value = Reply("[0]", None)
         edits = plan_passages(
             model,
             store,
@@ -95,9 +91,7 @@ class RevisionTests(unittest.TestCase):
             [(e.action, e.text) for e in edits], [("add", "Meeting at six.")]
         )
         self.assertEqual(model.chat.call_count, 2)
-        model.chat.return_value = Reply(
-            "", None, ToolCall("replace_passages", {"ids": []})
-        )
+        model.chat.return_value = Reply("[]", None)
         self.assertEqual(
             len(
                 plan_passages(
@@ -112,10 +106,7 @@ class RevisionTests(unittest.TestCase):
         from memory.types import Memory
 
         model = Mock()
-        model.chat.side_effect = [
-            Reply("", None, ToolCall("replace_passages", {"ids": ids}))
-            for ids in ([], [0])
-        ]
+        model.chat.side_effect = [Reply(str(ids), None) for ids in ([], [0])]
         store = Mock()
         store.passage_candidates.return_value = [
             Memory(1, "user", "2026-01-01", "Meeting at four.")

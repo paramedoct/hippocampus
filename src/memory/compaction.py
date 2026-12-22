@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -10,10 +11,12 @@ from memory.types import Match, MemoryEdit, SourceTurn
 from ollama_client import Ollama, OllamaError
 
 _PROMPT = (
-    "너는 장기 기억을 기록한다. 이미 아는 내용을 묻고 대답만 한 대화는 답변 성공 여부와 관계없이 NO_MEMORY 만 출력한다. "
-    "새로 생긴 경험과 정보만 기록한다. 같은 사실을 여러 사람이 언급해도 실제 주체를 밝혀 한 번만 쓴다. "
-    "예시 1. 사용자가 내 고향이 어디였지? 묻고 내가 제주라고 답함 → NO_MEMORY\n"
-    "예시 2. 사용자가 고향은 서울로 정정할게 하고 내가 동의함 → 사용자의 고향은 서울이다."
+    "너는 대화 기록을 정리한다. 대화에서 새로 나온 사실, 경험, 약속, 감정과 정정을 "
+    "주어가 있는 짧은 한국어 문장으로 요약한다. 이름, 장소, 시각을 정확하게 보존한다. "
+    "서로 다른 사건은 줄을 바꾼다. 단순 회상 질문과 그 답, 실패 안내, 요약 지시는 제외한다. "
+    "새 내용이 전혀 없는 경우에만 summary 값을 빈 문자열로 둔다. "
+    "예시 입력: 사용자: 오늘부터 금요일마다 도서관에서 영어 공부해. 나: 재밌겠네! "
+    '예시 출력: {"summary":"사용자는 금요일마다 도서관에서 영어를 공부한다."}'
 )
 _PERIOD = re.compile(
     r"(?<![가-힣])(지난|이번|다음)\s*(주|달)(?=$|[^가-힣]|[에은는이가지도부까의])"
@@ -45,21 +48,28 @@ def _dated(text: str, spoken_at: str, zone: ZoneInfo) -> str:
 
 
 def _compact_context(ollama: Ollama, payload: str) -> str:
-    payload = (
-        payload.rstrip("\n")
-        + "\n\n사용자와 내가 새로 나눈 경험, 감정, 약속과 사실을 원문보다 짧게 압축해."
-        " 발화자와 시점을 구분하고 독립적으로 갱신할 내용마다 한 줄씩 써."
-        " 질문과 단순 회상 답변, 기억 조회 실패, 요약 안내는 제외하되 새 정정은 남겨."
-        " 발화자 라벨, 제목, 목록 기호, 설명 없이 본문만 써. 새 내용이 없으면 NO_MEMORY 만 출력해."
-    )
+    payload = payload.rstrip() + "\n\n위 대화를 원문보다 짧게 요약해."
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,
+        response_format={
+            "type": "object",
+            "properties": {"summary": {"type": "string"}},
+            "required": ["summary"],
+            "additionalProperties": False,
+        },
         context_tokens=max(4096, len(payload.encode()) + 1536),
     )
     if not reply.text.strip() or reply.done_reason == "length":
         raise OllamaError("Incomplete memory response")
-    return reply.text
+    try:
+        result = json.loads(reply.text)
+    except ValueError as error:
+        raise OllamaError("Invalid memory summary") from error
+    if not isinstance(result, dict) or not isinstance(result.get("summary"), str):
+        raise OllamaError("Invalid memory summary")
+    summary: str = result["summary"]
+    return summary.strip()
 
 
 def compact_dialogue(
@@ -92,12 +102,7 @@ def compact_passages(
     passages: list[str] = []
     for chunk in chunks:
         result = _compact_context(ollama, chunk).strip()
-        if result == "NO_MEMORY":
-            continue
-        lines = [line.strip() for line in result.splitlines() if line.strip()]
-        if "NO_MEMORY" in lines:
-            raise OllamaError("Conflicting memory response")
-        passages.extend(lines)
+        passages.extend(line.strip() for line in result.splitlines() if line.strip())
     return passages
 
 
