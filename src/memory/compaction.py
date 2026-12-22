@@ -42,9 +42,10 @@ def _dated(text: str, spoken_at: str, zone: ZoneInfo) -> str:
 def _compact_context(ollama: Ollama, payload: str) -> str:
     payload = (
         payload.rstrip("\n")
-        + "\n\n다음에 대화를 이어가는 데 필요한 핵심만 남겨 원문보다 훨씬 짧게 압축해 줘."
-        " 기억 본문은 일반 텍스트 문장으로 써. 원문에 서식이 있어도 뜻만 남겨."
-        " 굵게 표시, 제목 기호, 목록 기호, 코드 블록 등 마크다운 문법은 쓰지 마."
+        + "\n\n사용자와 내가 새로 나눈 경험, 감정, 약속과 사실을 원문보다 짧게 압축해."
+        " 발화자와 시점을 구분하고 독립적으로 갱신할 내용마다 한 줄씩 써."
+        " 질문과 단순 회상 답변, 기억 조회 실패, 요약 안내는 제외하되 새 정정은 남겨."
+        " 제목, 목록 기호, 설명 없이 본문만 써. 새 내용이 없으면 NO_MEMORY 만 출력해."
     )
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
@@ -59,33 +60,36 @@ def _compact_context(ollama: Ollama, payload: str) -> str:
 def compact_dialogue(
     ollama: Ollama, turns: Sequence[tuple[SourceTurn, str | None]], zone: ZoneInfo
 ) -> str:
-    lines = []
-    for turn, answer in turns:
-        lines.append("사용자: " + _dated(turn.text, turn.spoken_at, zone))
-        if answer:
-            lines.append(
-                "나: "
-                + _dated(answer, turn.assistant_spoken_at or turn.spoken_at, zone)
-            )
-    chunks = []
+    return "\n".join(compact_passages(ollama, turns, zone))
+
+
+def compact_passages(
+    ollama: Ollama, turns: Sequence[tuple[SourceTurn, str | None]], zone: ZoneInfo
+) -> list[str]:
+    chunks: list[str] = []
     current = ""
-    for line in lines:
-        for pos in range(0, len(line), 2000):
-            part = line[pos : pos + 2000]
-            if current and len((current + part).encode()) > 6000:
-                chunks.append(current)
-                current = ""
-            current += part + "\n"
-    chunks.append(current)
-    results = [_compact_context(ollama, chunk) for chunk in chunks]
-    while len(results) > 1:
-        results = [
-            _compact_context(ollama, "\n".join(results[i : i + 2]))
-            if i + 1 < len(results)
-            else results[i]
-            for i in range(0, len(results), 2)
-        ]
-    return results[0]
+    for turn, answer in turns:
+        for role, text, stamp in (
+            ("사용자", turn.text, turn.spoken_at),
+            ("나", answer, turn.assistant_spoken_at or turn.spoken_at),
+        ):
+            if not text:
+                continue
+            dated = _dated(text, stamp, zone)
+            for pos in range(0, len(dated), 2000):
+                part = f"{role}: {dated[pos:pos + 2000]}\n"
+                if current and len((current + part).encode()) > 6000:
+                    chunks.append(current)
+                    current = ""
+                current += part
+    if current:
+        chunks.append(current)
+    passages = []
+    for chunk in chunks:
+        result = _compact_context(ollama, chunk).strip()
+        if result != "NO_MEMORY":
+            passages.extend(line.strip() for line in result.splitlines() if line.strip())
+    return passages
 
 
 def plan_merge(
