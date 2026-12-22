@@ -144,3 +144,22 @@ class ArchiveTests(unittest.TestCase):
         self.db.edit_memory(note.id, "Changed.", note.text)
         self.assertFalse(self.db.passage_candidates("First."))
         self.assertEqual(self.db.passage_candidates("Changed.")[0].id, note.id)
+
+    def test_delete_during_review(self):
+        from memory.migration import migrate_passages
+
+        with self.db._connection(write=True) as db:
+            migrate_passages(db)
+        turn = self.queue()[0][0]
+        edit = MemoryEdit("add", turn.id, text="First.")
+        self.db.finish_passages([turn], self.db.memory_version(), [edit])
+        pending = self.queue()
+        batch = [pending[0][0]]
+        version = self.db.memory_version()
+        self.db.delete_memory(self.db.notes()[0].id)
+        self.assertFalse(self.db.finish_passages(batch, version, []))
+        self.assertEqual(self.db.pending_conversation()[0], pending)
+        version = self.db.memory_version()
+        self.assertTrue(self.db.finish_passages(batch, version, []))
+        self.assertFalse(self.db.finish_passages(batch, version, []))
+        self.assertEqual(self.db.notes(), [])

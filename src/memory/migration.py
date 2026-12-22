@@ -328,6 +328,7 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='passage_schema'"
     ).fetchone():
         return
+    connection.execute("DROP TRIGGER IF EXISTS one_memory_document")
     connection.execute("CREATE TABLE passage_schema(version INTEGER NOT NULL)")
     connection.execute("INSERT INTO passage_schema VALUES(0)")
     connection.execute("CREATE INDEX IF NOT EXISTS memory_text ON memory_notes(text)")
@@ -336,6 +337,11 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
         PRIMARY KEY(term, note_id))""")
     connection.execute("CREATE INDEX IF NOT EXISTS terms_by_note ON memory_terms(note_id)")
     connection.execute("CREATE TABLE IF NOT EXISTS pending_terms(id INTEGER PRIMARY KEY)")
+    for action in ("INSERT", "UPDATE", "DELETE"):
+        connection.execute(f"""CREATE TRIGGER IF NOT EXISTS version_{action}
+            AFTER {action} ON memory_notes BEGIN
+            UPDATE passage_schema SET version=version+1;
+            END""")
     for action in ("INSERT", "UPDATE"):
         connection.execute(f"""CREATE TRIGGER IF NOT EXISTS terms_{action}
             AFTER {action} ON memory_notes BEGIN

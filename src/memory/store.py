@@ -356,14 +356,22 @@ class MemoryStore:
                    BEGIN SELECT RAISE(ABORT, 'Memory document already exists'); END"""
             )
 
+    def memory_version(self) -> int:
+        with self._connection() as db:
+            return db.execute("SELECT version FROM passage_schema").fetchone()[0]
+
+    def finish_passages(
+        self, batch: Sequence[SourceTurn], version: int, edits: Sequence[MemoryEdit]
+    ) -> bool:
+        return self.finish_turns(batch, version, edits)
+
     def finish_turns(
         self,
         batch: Sequence[SourceTurn],
-        existing: Sequence[Memory],
+        existing: Sequence[Memory] | int,
         edits: Sequence[MemoryEdit],
     ) -> bool:
         turns = {turn.id: turn for turn in batch}
-        snapshots = {note.id: note for note in existing}
         with self._connection(write=True) as connection:
             queued = connection.execute(
                 "SELECT id FROM memory_queue WHERE ready = 1 ORDER BY id LIMIT ?",
@@ -371,8 +379,21 @@ class MemoryStore:
             ).fetchall()
             if [row[0] for row in queued] != list(turns):
                 return False
-            if list(existing) != self._notes(connection):
-                return False
+            if isinstance(existing, int):
+                version = connection.execute("SELECT version FROM passage_schema").fetchone()[0]
+                if version != existing:
+                    return False
+                targets = {key for edit in edits for key in edit.replaced_ids}
+                targets.update(edit.memory_id for edit in edits if edit.memory_id)
+                rows = connection.execute(
+                    f"SELECT {_COLUMNS} FROM memory_notes WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(targets)),),
+                )
+                snapshots = {row[0]: Memory(*row) for row in rows}
+            else:
+                if list(existing) != self._notes(connection):
+                    return False
+                snapshots = {note.id: note for note in existing}
             connection.executemany(
                 """INSERT OR IGNORE INTO archived_turns(id,text,spoken_at,assistant_text)
                 SELECT id, text, spoken_at, assistant_text FROM memory_queue WHERE id=?""",
@@ -402,6 +423,8 @@ class MemoryStore:
         edit: MemoryEdit,
         snapshots: dict[int, Memory],
     ) -> int | None:
+        if edit.action == "link":
+            return snapshots[edit.memory_id].id
         if edit.action == "remove":
             connection.execute(
                 "DELETE FROM memory_notes WHERE id = ?", (edit.memory_id,)
