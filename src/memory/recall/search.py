@@ -113,8 +113,6 @@ def recall_passages(
         selected[text] = i
         included.append(note.id)
         used += size
-        if len(selected) == 2:
-            break
 
     ordered = sorted(selected, key=selected.__getitem__)
     ollama.debug(

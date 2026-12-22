@@ -78,3 +78,14 @@ class RevisionTests(unittest.TestCase):
                 self.assertEqual(
                     revise_document(ollama, fresh, original), fresh + "\n\n" + original
                 )
+
+    def test_recall_limits_passages_by_byte_budget(self) -> None:
+        passages = ["key A", "key B", "key C", "key D"]
+        store = Mock()
+        store.notes.return_value = [Mock(id=1, text="\n".join(passages))]
+        store.score_passages.return_value = [0.9, 0.8, 0.7, 0.6]
+
+        self.assertEqual(
+            recall_passages(store, Mock(), "key", 0.2, budget=27),
+            passages[:3],
+        )
