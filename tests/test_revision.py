@@ -106,3 +106,19 @@ class RevisionTests(unittest.TestCase):
             ),
             2,
         )
+
+    def test_return_to_original_after_pending_correction(self) -> None:
+        from memory.revision import plan_passages
+        from memory.types import Memory
+
+        model = Mock()
+        model.chat.side_effect = [
+            Reply("", None, ToolCall("replace_passages", {"ids": ids}))
+            for ids in ([], [0])
+        ]
+        store = Mock()
+        store.passage_candidates.return_value = [
+            Memory(1, "user", "2026-01-01", "Meeting at four.")
+        ]
+        edits = plan_passages(model, store, ["Meeting at five.", "Meeting at four."], 2)
+        self.assertEqual([(e.action, e.memory_id) for e in edits], [("link", 1)])

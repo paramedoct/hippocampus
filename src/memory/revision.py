@@ -84,18 +84,17 @@ def plan_passages(
     pending: list[MemoryEdit] = []
     covered: set[int] = set()
     for text in passages:
-        if any(edit.text == text for edit in pending):
-            continue
         saved = [
             MemoryEdit("link", turn_id, note.id, note.text, replaced_ids=(note.id,))
             for note in store.passage_candidates(text)
             if note.id not in covered
         ]
-        duplicate = next((edit for edit in saved if edit.text == text), None)
+        duplicate = next((e for e in [*pending, *saved] if e.text == text), None)
         if duplicate:
-            pending.append(duplicate)
-            covered.add(duplicate.memory_id)
-            continue
+            # Repeating a saved value may undo a correction in this batch.
+            saved = []
+            if duplicate in pending:
+                pending.remove(duplicate)
 
         words = _words(text)
         ranked = []
@@ -114,8 +113,14 @@ def plan_passages(
         selected = _choose_replacements(ollama, review) if review else set()
         replaced = [candidates[i] for i in sorted(selected)]
         ids = tuple(key for edit in replaced for key in edit.replaced_ids)
-        covered.update(ids)
         pending = [edit for edit in pending if edit not in replaced]
+        if duplicate:
+            covered.update(duplicate.replaced_ids)
+            if not ids:
+                pending.append(duplicate)
+                continue
+            ids = duplicate.replaced_ids + ids
+        covered.update(ids)
         if ids:
             pending.append(
                 MemoryEdit("replace", turn_id, ids[0], text, replaced_ids=ids)

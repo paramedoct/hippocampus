@@ -93,7 +93,7 @@ class CompactTests(unittest.TestCase):
         o.chat.side_effect = [Reply("NO_MEMORY", None), Reply("NO_MEMORY", None)]
         self.assertEqual(compact_passages(o, turns, ZoneInfo("UTC")), [])
         for reply in (
-            Reply("NO_MEMORY\nExtra.", None),
+            Reply("Extra.\n  NO_MEMORY", None),
             Reply(" ", None),
             Reply("abc", None, done_reason="length"),
         ):

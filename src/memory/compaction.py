@@ -92,12 +92,12 @@ def compact_passages(
     passages: list[str] = []
     for chunk in chunks:
         result = _compact_context(ollama, chunk).strip()
-        if result != "NO_MEMORY" and "NO_MEMORY" in result.splitlines():
+        if result == "NO_MEMORY":
+            continue
+        lines = [line.strip() for line in result.splitlines() if line.strip()]
+        if "NO_MEMORY" in lines:
             raise OllamaError("Conflicting memory response")
-        if result != "NO_MEMORY":
-            passages.extend(
-                line.strip() for line in result.splitlines() if line.strip()
-            )
+        passages.extend(lines)
     return passages
 
 
