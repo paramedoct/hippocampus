@@ -42,7 +42,7 @@ class SourceTurn:
 
 @dataclass(frozen=True)
 class MemoryEdit:
-    action: Literal["add", "replace", "remove"]
+    action: Literal["add", "replace", "remove", "link"]
     turn_id: int
     memory_id: int = 0
     text: str = ""

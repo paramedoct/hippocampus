@@ -89,3 +89,17 @@ class RevisionTests(unittest.TestCase):
             recall_passages(store, Mock(), "key", 0.2, budget=27),
             passages[:3],
         )
+
+    def test_correction_chain(self):
+        from memory.revision import plan_passages
+
+        store = Mock()
+        store.passage_candidates.return_value = []
+        model = Mock()
+        model.chat.return_value = Reply("", None, ToolCall("replace_passages", {"ids": [0]}))
+        edits = plan_passages(model, store, ["Meeting at four.", "Meeting at five.",
+                                            "Meeting at six.", "Meeting at six."], 1)
+        self.assertEqual([(e.action, e.text) for e in edits], [("add", "Meeting at six.")])
+        self.assertEqual(model.chat.call_count, 2)
+        model.chat.return_value = Reply("", None, ToolCall("replace_passages", {"ids": []}))
+        self.assertEqual(len(plan_passages(model, store, ["Meeting at four and dinner.", "Meeting at six."], 1)), 2)
