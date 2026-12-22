@@ -124,7 +124,7 @@ class ArchiveTests(unittest.TestCase):
                         BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
             migrate_passages(db)
             migrate_passages(db)
-        rows = sorted((n.text, self.db.source_ids(n.id)) for n in self.db.notes())
+        rows = [(n.text, self.db.source_ids(n.id)) for n in self.db.notes()]
         self.assertEqual(rows, [("First.", (turn.id,)), ("Second.", (turn.id,))])
         (note,) = self.db.passage_candidates("First.")
         self.db.edit_memory(note.id, "Changed.", note.text)
@@ -132,23 +132,29 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.db.passage_candidates("Changed.")[0].id, note.id)
 
     def test_delete_during_review(self) -> None:
-        from memory.migration import migrate_passages
+        from unittest.mock import Mock
 
-        with self.db._connection(write=True) as db:
-            migrate_passages(db)
+        from memory.extraction import consolidate_conversation
+        from ollama_client import Reply
+
         turn = self.queue()[0][0]
         edit = MemoryEdit("add", turn.id, text="First.")
         self.db.finish_passages([turn], self.db.memory_version(), [edit])
         pending = self.queue()
         batch = [pending[0][0]]
+        model = Mock()
+        model.chat.return_value = Reply("First.\nIndependent.", None)
         version = self.db.memory_version()
+        edits = consolidate_conversation(model, pending, self.db)
         self.db.delete_memory(self.db.notes()[0].id)
-        self.assertFalse(self.db.finish_passages(batch, version, []))
+        self.assertFalse(self.db.finish_passages(batch, version, edits))
         self.assertEqual(self.db.pending_conversation()[0], pending)
+        self.db = MemoryStore(self.db.database)
         version = self.db.memory_version()
-        self.assertTrue(self.db.finish_passages(batch, version, []))
-        self.assertFalse(self.db.finish_passages(batch, version, []))
-        self.assertEqual(self.db.notes(), [])
+        edits = consolidate_conversation(model, pending, self.db)
+        self.assertTrue(self.db.finish_passages(batch, version, edits))
+        self.assertFalse(self.db.finish_passages(batch, version, edits))
+        self.assertEqual([n.text for n in self.db.notes()], ["Independent."])
 
     def test_duplicate_links_sources_without_full_snapshot(self) -> None:
         from unittest.mock import Mock, patch

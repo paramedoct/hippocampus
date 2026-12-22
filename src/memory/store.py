@@ -7,6 +7,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
@@ -293,8 +294,9 @@ class MemoryStore:
             associations.setdefault(note_id, []).append(name)
         rows = connection.execute(
             f"""SELECT {_COLUMNS} FROM memory_notes
+                LEFT JOIN passage_origin ON note_id=id
                 WHERE ? IS NULL OR id IN (SELECT note_id FROM entity_notes WHERE entity_key = ?)
-                ORDER BY spoken_at DESC, id DESC""",
+                ORDER BY spoken_at DESC, coalesce(document_id,id) DESC, id ASC""",
             (entity, entity_key(entity) if entity else None),
         )
         return [
@@ -487,6 +489,30 @@ class MemoryStore:
     def memory_records(self) -> list[dict[str, object]]:
         return [asdict(note) for note in self.notes()]
 
+    @staticmethod
+    def _exclude_pending(db: sqlite3.Connection, text: str) -> None:
+        # Do not restore a manually changed passage on a stale batch retry.
+        db.execute(
+            """INSERT OR IGNORE INTO excluded_passages
+               SELECT max(id), ? FROM memory_queue WHERE ready=1
+               GROUP BY coalesce(conversation_id,id)""",
+            (sha256(text.encode()).digest(),),
+        )
+
+    def filter_pending(self, turn_id: int, passages: list[str]) -> list[str]:
+        with self._connection() as db:
+            blocked = {
+                row[0]
+                for row in db.execute(
+                    "SELECT digest FROM excluded_passages WHERE turn_id=?", (turn_id,)
+                )
+            }
+        if not blocked:
+            return passages
+        return [
+            text for text in passages if sha256(text.encode()).digest() not in blocked
+        ]
+
     def edit_memory(
         self, memory_id: int, text: str, original: str
     ) -> Memory | Literal["missing", "conflict"]:
@@ -502,6 +528,7 @@ class MemoryStore:
             if row[0] != original:
                 return "conflict"
             if row[0] != text:
+                self._exclude_pending(connection, row[0])
                 timing = event_time_from_excerpt(text, row[1], self.zone)
                 connection.execute(
                     """UPDATE memory_notes SET text = ?, event_date = ?, event_time = ?,
@@ -523,6 +550,12 @@ class MemoryStore:
 
     def delete_memory(self, memory_id: int) -> bool:
         with self._connection(write=True) as connection:
+            row = connection.execute(
+                "SELECT text FROM memory_notes WHERE id=?", (memory_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            self._exclude_pending(connection, row[0])
             result = connection.execute(
                 "DELETE FROM memory_notes WHERE id = ?", (memory_id,)
             )

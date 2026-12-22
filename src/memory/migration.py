@@ -329,6 +329,12 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
     ).fetchone():
         return
     connection.execute("DROP TRIGGER IF EXISTS one_memory_document")
+    connection.execute("""CREATE TABLE IF NOT EXISTS passage_origin(
+        note_id INTEGER PRIMARY KEY REFERENCES memory_notes(id) ON DELETE CASCADE,
+        document_id INTEGER NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS excluded_passages(
+        turn_id INTEGER REFERENCES memory_queue(id) ON DELETE CASCADE,
+        digest BLOB NOT NULL, PRIMARY KEY(turn_id, digest))""")
     connection.execute("CREATE TABLE passage_schema(version INTEGER NOT NULL)")
     connection.execute("INSERT INTO passage_schema VALUES(0)")
     connection.execute("CREATE INDEX IF NOT EXISTS memory_text ON memory_notes(text)")
@@ -370,6 +376,7 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
                    FROM memory_notes WHERE id=?""",
                 (line, key),
             ).lastrowid
+            connection.execute("INSERT INTO passage_origin VALUES(?,?)", (child, key))
             for table, column in (
                 ("note_sources", "turn_id"),
                 ("note_mentions", "spoken_at"),
