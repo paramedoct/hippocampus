@@ -13,6 +13,112 @@ from ollama_client import Reply
 
 
 class RevisionTests(unittest.TestCase):
+    def test_ranked_candidate_limit(self):
+        self.store.notes.return_value = [
+            Memory(i, "user", "", str(i)) for i in range(1, 7)
+        ]
+        self.store.score_passages.side_effect = lambda *_: [
+            0.1,
+            0.4,
+            0.6,
+            0.5,
+            0.8,
+            0.7,
+        ]
+        self.model.chat.return_value = Reply(
+            '{"groups":[{"source_ids":[],"text":"new"}]}', None
+        )
+        plan_passages(self.model, self.store, ["new"], 9)
+        data = json.loads(self.model.chat.call_args.args[0][-1]["content"])
+        self.assertEqual([n["id"] for n in data["existing_memories"]], [5, 6, 3, 4])
+
+    def test_invalid_groups_cannot_replace_candidates(self):
+        from ollama_client import OllamaError
+
+        self.store.notes.return_value = [Memory(1, "user", "", "old")]
+        self.store.score_passages.side_effect = lambda *_: [0.8]
+        for groups in [
+            [],
+            [None],
+            [{"source_ids": [99], "text": "bad"}],
+            [{"source_ids": [True], "text": "bad"}],
+        ]:
+            self.model.chat.return_value = Reply(json.dumps({"groups": groups}), None)
+            with self.assertRaises(OllamaError):
+                plan_passages(self.model, self.store, ["new"], 2)
+
+    def test_split_merge_and_correct_atomically(self):
+        with TemporaryDirectory() as directory:
+            db = MemoryStore(Path(directory) / "db")
+
+            def close():
+                db.save_turn("input", "reply")
+                db.start_conversation()
+                return db.pending_conversation()[0][0][0]
+
+            turn = close()
+            db.finish_passages(
+                [turn],
+                db.memory_version(),
+                [
+                    MemoryEdit("add", turn.id, text=t)
+                    for t in ("Monday and film", "ticket", "unrelated")
+                ],
+            )
+            turn = close()
+            self.model.embed.return_value = (1.0,)
+            self.model.embed_many.side_effect = lambda xs: [(1.0,)] * len(xs)
+            self.model.chat.return_value = Reply(
+                '{"groups":[{"source_ids":[1,2],"text":"Tuesday ticket"},{"source_ids":[1],"text":"film"}]}',
+                None,
+            )
+            edits = plan_passages(self.model, db, ["Tuesday", "film"], turn.id)
+            self.model.chat.assert_called_once()
+            self.assertTrue(db.finish_passages([turn], db.memory_version(), edits))
+            self.assertCountEqual(
+                [n.text for n in db.notes()], ["Tuesday ticket", "film", "unrelated"]
+            )
+
+    def test_new_summary_consolidates_multiple_embedding_candidates(self) -> None:
+        self.store.notes.return_value = [
+            Memory(11, "user", "", "사용자는 기타를 배우고 있다."),
+            Memory(12, "user", "", "사용자는 주말에 영화를 본다."),
+        ]
+        self.store.score_passages.return_value = [0.81, 0.77]
+        self.store.score_passages.side_effect = None
+        self.model.chat.return_value = Reply(
+            json.dumps(
+                {
+                    "groups": [
+                        {
+                            "source_ids": [11],
+                            "text": "사용자는 기타를 배우며 저녁마다 연습한다.",
+                        },
+                        {
+                            "source_ids": [12],
+                            "text": "사용자는 주말에 영화를 본다.",
+                        },
+                    ]
+                }
+            ),
+            None,
+        )
+        edits = plan_passages(
+            self.model, self.store, ["사용자는 기타 연습 후 영화를 봤다."], 9
+        )
+        self.assertEqual(
+            edits,
+            [
+                MemoryEdit(
+                    "replace",
+                    9,
+                    11,
+                    "사용자는 기타를 배우며 저녁마다 연습한다.",
+                    replaced_ids=(11,),
+                ),
+            ],
+        )
+
     def test_one_experience_survives_extraction_and_storage(self) -> None:
         with TemporaryDirectory() as directory:
             store = MemoryStore(Path(directory) / "notes.db")
@@ -25,9 +131,7 @@ class RevisionTests(unittest.TestCase):
             store.start_conversation()
             turns, _ = store.pending_conversation()
             passage = "The user enjoyed warm bread at Cedar Bakery. They plan to return on Monday."
-            self.model.chat.return_value = Reply(
-                json.dumps({"기억": [passage]}), None
-            )
+            self.model.chat.return_value = Reply(json.dumps({"기억": [passage]}), None)
             version = store.memory_version()
             edits = consolidate_conversation(self.model, turns, store)
             self.assertTrue(

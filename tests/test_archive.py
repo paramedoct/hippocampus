@@ -226,7 +226,11 @@ class ArchiveTests(unittest.TestCase):
         model = Mock(embedding_model="offline")
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
-        model.chat.return_value = Reply('{"기억":["First.","Independent."]}', None)
+        model.chat.side_effect = [
+            Reply('{"기억":["First.","Independent."]}', None),
+            Reply('{"groups":[{"source_ids":[],"text":"Independent."}]}', None),
+            Reply('{"기억":["First.","Independent."]}', None),
+        ]
         version = self.db.memory_version()
         edits = consolidate_conversation(model, pending, self.db)
         self.db.delete_memory(self.db.notes()[0].id)

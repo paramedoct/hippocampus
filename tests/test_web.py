@@ -351,12 +351,27 @@ class WebSessionTest(unittest.TestCase):
                             for text in texts
                         ]
                     }
+                if texts == previous:
+                    return {"embeddings": [[0, 1]]}
                 return {"embeddings": [[-1, 0] if texts == control else [1, 0]]}
             assert path == "/api/chat"
             messages = payload["messages"]
             assert isinstance(messages, list)
             content = messages[-1]["content"]
             if payload.get("format"):
+                if "groups" in payload["format"]["properties"]:
+                    return {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "groups": [
+                                        {"source_ids": [], "text": t}
+                                        for t in json.loads(content)["new_summary"]
+                                    ]
+                                }
+                            )
+                        }
+                    }
                 self.assertIn("기억", payload["format"]["properties"])
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
