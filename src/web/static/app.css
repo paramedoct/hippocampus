@@ -389,6 +389,11 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   border-radius: clamp(15px, 2.6cqw, 21px);
   box-shadow: 0 6px 24px #080b1826, inset 0 1px #ffffff08;
   font-family: Pre, system-ui, sans-serif;
+  transition: transform .45s ease;
+}
+#view-chat:not(.conversation-started) #transcript {
+  transform: translateY(calc(100% + var(--edge)));
+  pointer-events: none;
 }
 
 #display-name {

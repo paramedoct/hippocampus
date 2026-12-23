@@ -54,6 +54,12 @@ const transcript = byId("transcript");
 const waiting = byId("waiting");
 let requestSequence = 0;
 let awaitingReply = false;
+let conversationStarted = false;
+
+function setConversationStarted(started) {
+  conversationStarted = started;
+  byId("view-chat").classList.toggle("conversation-started", started);
+}
 
 function beginWait() {
   lastDraft = "";
@@ -266,6 +272,7 @@ function setDialogue(text, draft, limited, preserve) {
 
 function renderDraft(text) {
   if (!text.trim() || text === lastDraft) return;
+  setConversationStarted(true);
   awaitingReply = false;
   endWait(false);
   setDialogue(text, true, false, Boolean(lastDraft));
@@ -287,6 +294,7 @@ function showError(text = "") {
 
 function consume(event) {
   if (event.event === "context.reset") {
+    setConversationStarted(false);
     showReply("");
     turns.clear();
     selection = null;
@@ -296,6 +304,7 @@ function consume(event) {
   }
   if (event.event === "context.restored") {
     const latest = event.context?.history?.findLast(message => message.role === "assistant");
+    setConversationStarted(Boolean(latest?.content));
     lastDraft = "";
     showReply(latest?.content || "");
   }
@@ -997,6 +1006,7 @@ function resizeMessage() {
 }
 
 byId("message").addEventListener("input", () => {
+  if (byId("message").value.trim()) setConversationStarted(true);
   resizeMessage();
   renderConnection();
 });
@@ -1012,7 +1022,10 @@ async function submitChatAction(path, payload) {
   const input = byId("message");
   requestSequence++;
   sending = true;
-  if (payload.message) beginWait();
+  if (payload.message) {
+    setConversationStarted(true);
+    beginWait();
+  }
   showError();
   renderConnection();
   try {
