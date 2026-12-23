@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from heapq import nlargest
 
 from memory.store import MemoryStore
-from memory.temporal import CLOCK_PATTERN, DATE_PATTERN
+from memory.temporal import CLOCK_PATTERN, DATE_PATTERN, date_from_match
 from memory.types import MAX_MEMORY_BYTES, MemoryEdit, split_passages
 from ollama_client import Ollama, OllamaError
 
@@ -18,6 +18,7 @@ _PROMPT = """기존 문장과 신규 문장을 비교해 관계를 분류한다.
 기존: 축구 경기는 토요일이다. 신규: 축구 경기는 운동장에서 열린다. → extend
 기존: 지수는 매일 요가를 한다. 신규: 지수는 매일 피아노를 친다. → separate
 기존: 약속은 2시다. 신규: 약속은 4시다. → update
+기존: 여권은 가방 안에 있다. 신규: 여권은 책상 위에 있다. → update
 기존: 수지는 제주에 산다. 신규: 민호는 제주에 산다. → separate
 기존: 그림 수업은 화요일이다. 신규: 그림 수업 준비물은 연필이다. → extend"""
 
@@ -102,6 +103,11 @@ def _match(
     parts: dict[int, list[str]],
 ) -> tuple[int, int, str] | None:
     features = _features(fresh)
+    fresh_dates = {
+        day
+        for match in DATE_PATTERN.finditer(fresh)
+        if (day := date_from_match(match, None)) is not None
+    }
     scores: dict[tuple[int, int], float] = {}
     for ref, grams in index.items():
         key, pos = ref
@@ -112,8 +118,16 @@ def _match(
         if common < 2 or max(len(old.encode()), len(fresh.encode())) > MAX_MEMORY_BYTES:
             continue
         score = 2 * common / (len(features) + len(grams))
-        if score >= 0.18:
-            scores[ref] = score
+        if score < 0.18:
+            continue
+        old_dates = {
+            day
+            for match in DATE_PATTERN.finditer(old)
+            if (day := date_from_match(match, None)) is not None
+        }
+        if fresh_dates and old_dates and fresh_dates.isdisjoint(old_dates):
+            continue
+        scores[ref] = score
     for key, pos in nlargest(3, scores, key=scores.__getitem__):
         old = parts[key][pos]
         # An explicit reschedule with an otherwise identical sentence needs

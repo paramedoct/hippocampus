@@ -183,7 +183,7 @@ class RevisionTests(unittest.TestCase):
         first = "독서 모임은 2026-12-21 오후 3시에 열린다."
         later = "독서 모임은 2026-12-28 오후 5시에 열린다."
         store.notes.return_value = [Memory(1, "user", "", first)]
-        model.chat.return_value = relation("update")
         self.assertEqual(
             plan_passages(model, store, [later], 2), [MemoryEdit("add", 2, text=later)]
         )
+        model.chat.assert_not_called()
