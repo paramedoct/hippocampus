@@ -40,16 +40,6 @@ def migrate_memories(connection: sqlite3.Connection, history_limit: int) -> None
         connection.execute(
             "ALTER TABLE conversation_turns ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0"
         )
-    connection.execute("""CREATE TABLE IF NOT EXISTS archived_turns (
-        id INTEGER PRIMARY KEY, text TEXT NOT NULL, spoken_at TEXT NOT NULL,
-        assistant_text TEXT)""")
-    if "assistant_spoken_at" not in _columns(connection, "archived_turns"):
-        connection.execute(
-            "ALTER TABLE archived_turns ADD COLUMN assistant_spoken_at TEXT"
-        )
-    connection.execute("""INSERT OR IGNORE INTO archived_turns(id,text,spoken_at,assistant_text)
-        SELECT id, user_text, spoken_at, assistant_text FROM conversation_turns
-        WHERE spoken_at IS NOT NULL""")
     if "memories" not in tables:
         return
 
@@ -65,34 +55,26 @@ def migrate_memories(connection: sqlite3.Connection, history_limit: int) -> None
                 if subject_id in subjects:
                     names_by_note.setdefault(note_id, []).append(subjects[subject_id])
     _copy_notes(connection, subjects, names_by_note)
-    _copy_mentions(connection, tables)
     _queue_pending(connection, tables, history_limit)
     for table in _LEGACY_TABLES:
         if table in tables:
             connection.execute(f"DROP TABLE {table}")
 
 
-def _copy_mentions(connection: sqlite3.Connection, tables: set[str]) -> None:
-    if "episode_mentions" in tables:
+def retire_memory_sources(connection: sqlite3.Connection) -> None:
+    if "assistant_spoken_at" not in _columns(connection, "memory_queue"):
         connection.execute(
-            """INSERT OR IGNORE INTO note_mentions
-            SELECT mention.memory_id, mention.spoken_at FROM episode_mentions AS mention
-            JOIN memory_notes AS note ON note.id = mention.memory_id"""
+            "ALTER TABLE memory_queue ADD COLUMN assistant_spoken_at TEXT"
         )
-    if "merged_into" in _columns(connection, "memories"):
-        connection.execute(
-            """INSERT OR IGNORE INTO note_mentions
-            SELECT retained.id, old.spoken_at FROM memories AS old
-            JOIN memory_notes AS retained ON retained.id = old.merged_into
-            WHERE old.spoken_at IS NOT NULL"""
-        )
-        if "episode_mentions" in tables:
+        if "assistant_spoken_at" in _columns(connection, "archived_turns"):
             connection.execute(
-                """INSERT OR IGNORE INTO note_mentions
-                SELECT retained.id, mention.spoken_at FROM episode_mentions AS mention
-                JOIN memories AS old ON old.id = mention.memory_id
-                JOIN memory_notes AS retained ON retained.id = old.merged_into"""
+                """UPDATE memory_queue SET assistant_spoken_at = (
+                    SELECT assistant_spoken_at FROM archived_turns
+                    WHERE archived_turns.id = memory_queue.id
+                )"""
             )
+    for table in ("note_sources", "archived_turns", "note_mentions", "passage_origin"):
+        connection.execute(f"DROP TABLE IF EXISTS {table}")
 
 
 def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
@@ -263,12 +245,6 @@ def consolidate_entity_records(connection: sqlite3.Connection) -> None:
         by_entity.setdefault(key, []).append(note_id)
         text_by_id[note_id] = text
     details = {row[1]: row[2:] for row in rows}
-    mentions: dict[int, list[str]] = {}
-    for note_id, spoken_at in connection.execute(
-        "SELECT note_id, spoken_at FROM note_mentions"
-    ):
-        mentions.setdefault(note_id, []).append(spoken_at)
-
     connection.execute("DELETE FROM entity_notes")
     used: set[int] = set()
     for key, ids in by_entity.items():
@@ -303,14 +279,6 @@ def consolidate_entity_records(connection: sqlite3.Connection) -> None:
                 )
         used.add(primary)
         connection.execute("INSERT INTO entity_notes VALUES (?, ?)", (key, primary))
-        connection.executemany(
-            "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
-            (
-                (primary, stamp)
-                for note_id in ids
-                for stamp in [details[note_id][1], *mentions.get(note_id, ())]
-            ),
-        )
 
     connection.execute(
         "DELETE FROM memory_notes WHERE id NOT IN (SELECT note_id FROM entity_notes)"
@@ -333,9 +301,6 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
     ).fetchone():
         return
     connection.execute("DROP TRIGGER IF EXISTS one_memory_document")
-    connection.execute("""CREATE TABLE IF NOT EXISTS passage_origin(
-        note_id INTEGER PRIMARY KEY REFERENCES memory_notes(id) ON DELETE CASCADE,
-        document_id INTEGER NOT NULL)""")
     connection.execute("""CREATE TABLE IF NOT EXISTS excluded_passages(
         turn_id INTEGER REFERENCES memory_queue(id) ON DELETE CASCADE,
         digest BLOB NOT NULL, PRIMARY KEY(turn_id, digest))""")
@@ -356,19 +321,16 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
         for table in ("note_vectors", "passage_vectors"):
             connection.execute(f"DELETE FROM {table} WHERE note_id=?", (key,))
         for line in lines[1:]:
-            child = connection.execute(
-                """INSERT INTO memory_notes(speaker, spoken_at, text, event_date,
-                   event_time, event_timezone)
-                   SELECT speaker, spoken_at, ?, event_date, event_time, event_timezone
-                   FROM memory_notes WHERE id=?""",
-                (line, key),
-            ).lastrowid
-            connection.execute("INSERT INTO passage_origin VALUES(?,?)", (child, key))
-            for table, column in (
-                ("note_sources", "turn_id"),
-                ("note_mentions", "spoken_at"),
-            ):
-                connection.execute(
-                    f"INSERT INTO {table} SELECT ?, {column} FROM {table} WHERE note_id=?",
-                    (child, key),
-                )
+            copy_passage(connection, key, line)
+
+
+def copy_passage(connection: sqlite3.Connection, key: int, line: str) -> int:
+    child = connection.execute(
+        """INSERT INTO memory_notes(speaker, spoken_at, text, event_date,
+           event_time, event_timezone)
+           SELECT speaker, spoken_at, ?, event_date, event_time, event_timezone
+           FROM memory_notes WHERE id=?""",
+        (line, key),
+    ).lastrowid
+    assert child is not None
+    return child

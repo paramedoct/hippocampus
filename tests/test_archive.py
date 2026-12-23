@@ -19,19 +19,69 @@ class ArchiveTests(unittest.TestCase):
         self.db.start_conversation()
         return self.db.pending_conversation()[0]
 
-    def test_archive_survives_reset(self) -> None:
+    def test_consolidated_dialogue_is_discarded(self) -> None:
         turns = self.queue(12)
-        ids = [t.id for t, _ in turns]
-        self.assertTrue(self.db.finish_turns([t for t, _ in turns], [], []))
-        self.assertEqual(self.db.archived_turns(ids), turns)
-        self.assertEqual(MemoryStore(self.db.database).archived_turns(ids), turns)
+        reopened = MemoryStore(self.db.database)
+        self.assertEqual(reopened.pending_conversation()[0], turns)
+        batch = [turn for turn, _ in turns]
+        edit = MemoryEdit("add", batch[-1].id, text="Summary.")
+        self.assertTrue(reopened.finish_turns(batch, [], [edit]))
+        reopened = MemoryStore(reopened.database)
+        self.assertEqual([note.text for note in reopened.notes()], ["Summary."])
+        self.assertEqual(reopened.pending_conversation(), ([], None))
+        with reopened._connection() as db:
+            self.assertEqual(db.execute("SELECT * FROM memory_queue").fetchall(), [])
+            self.assertEqual(
+                db.execute("SELECT * FROM conversation_turns").fetchall(), []
+            )
+            self.assertIsNone(
+                db.execute(
+                    "SELECT name FROM sqlite_master WHERE name='archived_turns'"
+                ).fetchone()
+            )
+
+    def test_upgrade_discards_sources_and_preserves_pending_timestamp(self) -> None:
+        turn = self.queue()[0][0]
+        self.db.finish_turns([turn], [], [MemoryEdit("add", turn.id, text="Saved.")])
+        expected = self.db.notes()
+        self.db.save_turn("Pending.", "Answer.")
+        self.db.start_conversation()
+        pending = self.db.pending_conversation()
+        with self.db._connection(write=True) as db:
+            db.execute("""CREATE TABLE archived_turns (
+                id INTEGER PRIMARY KEY, text TEXT, spoken_at TEXT, assistant_text TEXT,
+                assistant_spoken_at TEXT)""")
+            db.execute(
+                "INSERT INTO archived_turns VALUES (1, 'Original.', ?, 'Reply.', ?)",
+                (turn.spoken_at, turn.assistant_spoken_at),
+            )
+            db.execute("""INSERT INTO archived_turns
+                SELECT id, text, spoken_at, assistant_text, assistant_spoken_at FROM memory_queue""")
+            db.execute("ALTER TABLE memory_queue DROP COLUMN assistant_spoken_at")
+            db.execute("""CREATE TABLE note_sources (
+                note_id INTEGER REFERENCES memory_notes(id) ON DELETE CASCADE,
+                turn_id INTEGER REFERENCES archived_turns(id))""")
+            db.execute("INSERT INTO note_sources VALUES (?, 1)", (expected[0].id,))
+            db.execute("CREATE TABLE note_mentions (note_id INTEGER, spoken_at TEXT)")
+            db.execute(
+                "CREATE TABLE passage_origin (note_id INTEGER, document_id INTEGER)"
+            )
+        for _ in range(2):
+            reopened = MemoryStore(self.db.database)
+            self.assertEqual(reopened.notes(), expected)
+            self.assertEqual(reopened.pending_conversation(), pending)
+            with reopened._connection() as db:
+                self.assertEqual(
+                    db.execute("""SELECT name FROM sqlite_master
+                    WHERE name IN ('archived_turns', 'note_sources', 'note_mentions', 'passage_origin')""").fetchall(),
+                    [],
+                )
 
     def test_entity_free_reopen(self) -> None:
         for i in range(2):
             turn = self.queue()[0][0]
             edit = MemoryEdit("add", turn.id, text=str(i))
             self.assertTrue(self.db.finish_turns([turn], self.db.notes(), [edit]))
-            self.assertEqual(self.db.source_ids(self.db.notes()[0].id), (turn.id,))
         expected = self.db.notes()
         for _ in range(2):
             self.assertEqual(MemoryStore(self.db.database).notes(), expected)
@@ -58,7 +108,6 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(self.db.finish_turns([turn], old, [edit]))
         self.assertFalse(self.db.finish_turns([turn], old, [edit]))
         self.assertEqual(len(self.db.notes()), 1)
-        self.assertEqual(self.db.source_ids(ids[0]), (1, 2, 3))
 
     def test_vector_failure_does_not_block_new_memory(self) -> None:
         from unittest.mock import Mock
@@ -70,14 +119,7 @@ class ArchiveTests(unittest.TestCase):
         self.db.finish_turns([first], [], [MemoryEdit("add", first.id, text="old")])
         turns = self.queue()
         o = Mock(embedding_model="unavailable")
-        o.chat.side_effect = [
-            Reply(text, None)
-            for text in (
-                '{"summary":"fresh"}',
-                '{"reason":"Comparison","ids":[]}',
-                '{"action":"add","ids":[],"text":"fresh"}',
-            )
-        ]
+        o.chat.return_value = Reply('{"passages": ["fresh"]}', None)
         o.embed.side_effect = OllamaError("embedding service offline")
         edits = consolidate_conversation(o, turns, self.db)
         self.assertTrue(self.db.finish_turns([turns[0][0]], self.db.notes(), edits))
@@ -111,9 +153,8 @@ class ArchiveTests(unittest.TestCase):
             )
         self.db.start_conversation()
         turns = MemoryStore(self.db.database).pending_conversation()[0]
-        self.assertEqual(turns, self.db.archived_turns([1]))
         o = Mock()
-        o.chat.return_value = Reply('{"summary": "result"}', None)
+        o.chat.return_value = Reply('{"passages": ["result"]}', None)
         compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
         body = o.chat.call_args.args[0][-1]["content"]
         self.assertIn("2026-12-22", body)
@@ -131,8 +172,7 @@ class ArchiveTests(unittest.TestCase):
                         BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
             migrate_passages(db)
             migrate_passages(db)
-        rows = [(n.text, self.db.source_ids(n.id)) for n in self.db.notes()]
-        self.assertEqual(rows, [("First.", (turn.id,)), ("Second.", (turn.id,))])
+        self.assertEqual({n.text for n in self.db.notes()}, {"First.", "Second."})
         note = self.db.notes()[0]
         self.db.edit_memory(note.id, "Changed.", note.text)
         self.assertEqual(self.db.notes()[0].text, "Changed.")
@@ -149,20 +189,8 @@ class ArchiveTests(unittest.TestCase):
         pending = self.queue()
         batch = [pending[0][0]]
         model = Mock()
-        summary = '{"summary":"First.\\nIndependent."}'
-        add = '{"action":"add","ids":[],"text":"Independent."}'
-        model.chat.side_effect = [
-            Reply(text, None)
-            for text in (
-                summary,
-                '{"reason":"Comparison","ids":[1]}',
-                '{"action":"link","ids":[1],"text":""}',
-                '{"reason":"Comparison","ids":[]}',
-                add,
-                summary,
-                add,
-            )
-        ]
+        summary = '{"passages": ["First.", "Independent."]}'
+        model.chat.return_value = Reply(summary, None)
         version = self.db.memory_version()
         edits = consolidate_conversation(model, pending, self.db)
         self.db.delete_memory(self.db.notes()[0].id)
@@ -175,7 +203,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(self.db.finish_passages(batch, version, edits))
         self.assertEqual([n.text for n in self.db.notes()], ["Independent."])
 
-    def test_duplicate_links_sources_after_full_review(self) -> None:
+    def test_duplicate_leaves_memory_unchanged(self) -> None:
         from unittest.mock import Mock
 
         from memory.extraction import consolidate_conversation
@@ -185,21 +213,20 @@ class ArchiveTests(unittest.TestCase):
         model.chat.side_effect = [
             Reply(text, None)
             for text in (
-                '{"summary":"Same."}',
-                '{"action":"add","ids":[],"text":"Same."}',
-                '{"summary":"Same."}',
-                '{"reason":"Comparison","ids":[1]}',
-                '{"action":"link","ids":[1],"text":""}',
-                '{"summary": ""}',
+                '{"passages": ["Same."]}',
+                '{"passages": ["Same."]}',
+                '{"passages": []}',
             )
         ]
-        for _ in range(3):
+        for expected_changes in (1, 0, 0):
             turns = self.queue()
             version = self.db.memory_version()
             edits = consolidate_conversation(model, turns, self.db)
+            self.assertEqual(len(edits), expected_changes)
             self.assertTrue(self.db.finish_passages([turns[0][0]], version, edits))
-        (note,) = self.db.notes()
-        self.assertEqual(self.db.source_ids(note.id), (1, 2))
+            self.assertEqual(self.db.memory_version(), version + expected_changes)
+        self.assertEqual([note.text for note in self.db.notes()], ["Same."])
+        self.assertEqual(model.chat.call_count, 3)
         self.assertEqual(self.db.pending_conversation(), ([], None))
 
     def test_partial_review_failure_keeps_queue_and_notes(self) -> None:
@@ -213,10 +240,8 @@ class ArchiveTests(unittest.TestCase):
         pending = self.queue()
         model = Mock()
         model.chat.side_effect = [
-            Reply('{"summary":"First.\\nSecond."}', None),
-            Reply('{"reason":"Comparison","ids":[1]}', None),
-            Reply('{"action":"merge","ids":[1],"text":"Draft."}', None),
-            Reply('{"1":{"topic":"Test","covered":true}}', None),
+            Reply('{"passages":["Old first","Old second"]}', None),
+            Reply('{"relation":"extend"}', None),
             OllamaError("Interrupted"),
         ]
         with self.assertRaises(OllamaError):
@@ -237,7 +262,6 @@ class ArchiveTests(unittest.TestCase):
         reopened = MemoryStore(self.db.database)
         self.assertEqual(reopened.notes(), original)
         self.assertEqual(reopened.memory_version(), version)
-        self.assertEqual(reopened.source_ids(original[0].id), (turn.id,))
         reopened.edit_memory(original[0].id, "Updated.", original[0].text)
         self.assertGreater(reopened.memory_version(), version)
         with reopened._connection() as db:

@@ -96,7 +96,7 @@ class TemporalMemoryTest(unittest.TestCase):
             cases: tuple[tuple[Literal["event", "spoken"], int, bool], ...] = (
                 ("event", 6, True),
                 ("event", 5, False),
-                ("spoken", 5, True),
+                ("spoken", 5, False),
                 ("spoken", 6, False),
                 ("spoken", 7, True),
             )

@@ -14,8 +14,10 @@ from typing import Literal
 from conversation.context import RECENT_TURNS
 from memory.migration import (
     consolidate_entity_records,
+    copy_passage,
     migrate_memories,
     migrate_passages,
+    retire_memory_sources,
 )
 from memory.temporal import (
     DATE_PATTERN,
@@ -33,6 +35,7 @@ from memory.types import (
     MemoryEdit,
     SourceTurn,
     entity_key,
+    split_passages,
 )
 from ollama_client import Message, Ollama
 
@@ -73,10 +76,6 @@ class MemoryStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
                     spoken_at TEXT NOT NULL, context TEXT NOT NULL
                 )""",
-                """CREATE TABLE IF NOT EXISTS note_mentions (
-                    note_id INTEGER NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
-                    spoken_at TEXT NOT NULL, PRIMARY KEY (note_id, spoken_at)
-                )""",
                 """CREATE TABLE IF NOT EXISTS conversation_turns (
                     id INTEGER PRIMARY KEY, user_text TEXT NOT NULL, assistant_text TEXT NOT NULL,
                     spoken_at TEXT, recalled INTEGER NOT NULL DEFAULT 0
@@ -113,14 +112,9 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE memory_queue ADD COLUMN conversation_id INTEGER"
                 )
-            connection.execute("""INSERT OR IGNORE INTO archived_turns(id,text,spoken_at,assistant_text)
-                SELECT id, text, spoken_at, assistant_text FROM memory_queue""")
+            retire_memory_sources(connection)
             consolidate_entity_records(connection)
             self._fts = self._init_search(connection)
-            connection.execute("""CREATE TABLE IF NOT EXISTS note_sources (
-                note_id INTEGER NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
-                turn_id INTEGER NOT NULL REFERENCES archived_turns(id),
-                PRIMARY KEY(note_id, turn_id))""")
             migrate_passages(connection)
             self._prune_history(connection)
 
@@ -162,31 +156,23 @@ class MemoryStore:
                 (RECENT_TURNS,),
             ).fetchall()
             queued = connection.execute(
-                """INSERT INTO memory_queue (text, spoken_at, context, ready, assistant_text)
-                VALUES (?, ?, ?, 0, ?)""",
-                (user_text, spoken_at, json.dumps(earlier[::-1]), assistant_text),
+                """INSERT INTO memory_queue
+                    (text, spoken_at, context, ready, assistant_text, assistant_spoken_at)
+                VALUES (?, ?, ?, 0, ?, ?)""",
+                (
+                    user_text,
+                    spoken_at,
+                    json.dumps(earlier[::-1]),
+                    assistant_text,
+                    answered_at,
+                ),
             )
             connection.execute(
                 """INSERT INTO conversation_turns (id, user_text, assistant_text, spoken_at, recalled)
                 VALUES (?, ?, ?, ?, ?)""",
                 (queued.lastrowid, user_text, assistant_text, spoken_at, recalled),
             )
-            connection.execute(
-                "INSERT INTO archived_turns VALUES (?, ?, ?, ?, ?)",
-                (queued.lastrowid, user_text, spoken_at, assistant_text, answered_at),
-            )
             self._prune_history(connection)
-
-    def archived_turns(self, ids: Sequence[int]) -> list[tuple[SourceTurn, str | None]]:
-        with self._connection() as connection:
-            rows = connection.execute(
-                """SELECT id, text, spoken_at, assistant_text,assistant_spoken_at
-                FROM archived_turns WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id""",
-                (json.dumps(list(ids)),),
-            )
-            return [
-                (SourceTurn(row[0], row[1], row[2], row[-1]), row[3]) for row in rows
-            ]
 
     def start_conversation(self) -> None:
         with self._connection(write=True) as connection:
@@ -228,7 +214,7 @@ class MemoryStore:
         with self._connection() as connection:
             rows = connection.execute(
                 """SELECT id, text, spoken_at, assistant_text, conversation_id, context,
-                (SELECT assistant_spoken_at FROM archived_turns WHERE id=memory_queue.id)
+                assistant_spoken_at
                 FROM memory_queue
                 WHERE ready = 1 AND COALESCE(conversation_id, id) = (
                     SELECT COALESCE(conversation_id, id) FROM memory_queue
@@ -261,9 +247,8 @@ class MemoryStore:
             associations.setdefault(note_id, []).append(name)
         rows = connection.execute(
             f"""SELECT {_COLUMNS} FROM memory_notes
-                LEFT JOIN passage_origin ON note_id=id
                 WHERE ? IS NULL OR id IN (SELECT note_id FROM entity_notes WHERE entity_key = ?)
-                ORDER BY spoken_at DESC, coalesce(document_id,id) DESC, id ASC""",
+                ORDER BY spoken_at DESC, id DESC""",
             (entity, entity_key(entity) if entity else None),
         )
         return [
@@ -293,16 +278,6 @@ class MemoryStore:
             ),
         )
         connection.execute("INSERT INTO entity_notes VALUES (?, ?)", (key, note_id))
-
-    def source_ids(self, note_id: int) -> tuple[int, ...]:
-        with self._connection() as connection:
-            return tuple(
-                row[0]
-                for row in connection.execute(
-                    "SELECT turn_id FROM note_sources WHERE note_id=? ORDER BY turn_id",
-                    (note_id,),
-                )
-            )
 
     def memory_version(self) -> int:
         with self._connection() as db:
@@ -344,20 +319,8 @@ class MemoryStore:
                 if list(existing) != self._notes(connection):
                     return False
                 snapshots = {note.id: note for note in existing}
-            connection.executemany(
-                """INSERT OR IGNORE INTO archived_turns(id,text,spoken_at,assistant_text)
-                SELECT id, text, spoken_at, assistant_text FROM memory_queue WHERE id=?""",
-                ((i,) for i in turns),
-            )
             for edit in edits:
-                note_id = self._apply_edit(
-                    connection, turns[edit.turn_id], edit, snapshots
-                )
-                if note_id is not None:
-                    connection.executemany(
-                        "INSERT OR IGNORE INTO note_sources VALUES (?, ?)",
-                        ((note_id, turn_id) for turn_id in turns),
-                    )
+                self._apply_edit(connection, turns[edit.turn_id], edit, snapshots)
             connection.executemany(
                 "DELETE FROM memory_queue WHERE id = ?", ((id_,) for id_ in turns)
             )
@@ -372,14 +335,12 @@ class MemoryStore:
         turn: SourceTurn,
         edit: MemoryEdit,
         snapshots: dict[int, Memory],
-    ) -> int | None:
-        if edit.action == "link":
-            return snapshots[edit.memory_id].id
+    ) -> None:
         if edit.action == "remove":
             connection.execute(
                 "DELETE FROM memory_notes WHERE id = ?", (edit.memory_id,)
             )
-            return None
+            return
         entity = edit.entities[0] if edit.entities else None
         prior = edit.memory_id if edit.action == "replace" else None
         if prior is None and entity:
@@ -398,21 +359,21 @@ class MemoryStore:
         )
         if prior is not None:
             previous = snapshots[prior]
+            for line in edit.split_off:
+                child = copy_passage(connection, prior, line)
+                timing = event_time_from_excerpt(line, previous.spoken_at, self.zone)
+                connection.execute(
+                    "UPDATE memory_notes SET event_date=?, event_time=?, event_timezone=? WHERE id=?",
+                    (
+                        timing.event_date,
+                        timing.event_time,
+                        timing.event_timezone,
+                        child,
+                    ),
+                )
             for other in edit.replaced_ids:
                 if other == prior:
                     continue
-                connection.execute(
-                    "INSERT OR IGNORE INTO note_sources SELECT ?, turn_id FROM note_sources WHERE note_id=?",
-                    (prior, other),
-                )
-                connection.execute(
-                    "INSERT OR IGNORE INTO note_mentions SELECT ?, spoken_at FROM note_mentions WHERE note_id=?",
-                    (prior, other),
-                )
-                connection.execute(
-                    "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
-                    (prior, snapshots[other].spoken_at),
-                )
                 connection.execute(
                     "INSERT OR IGNORE INTO entity_notes SELECT entity_key, ? FROM entity_notes WHERE note_id = ?",
                     (prior, other),
@@ -429,11 +390,7 @@ class MemoryStore:
                 connection.execute(
                     "DELETE FROM note_vectors WHERE note_id = ?", (prior,)
                 )
-            connection.execute(
-                "INSERT OR IGNORE INTO note_mentions VALUES (?, ?)",
-                (prior, previous.spoken_at),
-            )
-            return prior
+            return
         inserted = connection.execute(
             """INSERT INTO memory_notes (speaker, spoken_at, text, event_date, event_time, event_timezone)
             VALUES ('user', ?, ?, ?, ?, ?)""",
@@ -442,7 +399,6 @@ class MemoryStore:
         assert inserted.lastrowid is not None
         if entity:
             self._link(connection, inserted.lastrowid, entity)
-        return inserted.lastrowid
 
     def memory_inventory(self) -> dict[str, int]:
         with self._connection() as connection:
@@ -459,11 +415,14 @@ class MemoryStore:
     @staticmethod
     def _exclude_pending(db: sqlite3.Connection, text: str) -> None:
         # Do not restore a manually changed passage on a stale batch retry.
-        db.execute(
+        db.executemany(
             """INSERT OR IGNORE INTO excluded_passages
                SELECT max(id), ? FROM memory_queue WHERE ready=1
                GROUP BY coalesce(conversation_id,id)""",
-            (sha256(text.encode()).digest(),),
+            (
+                (sha256(part.encode()).digest(),)
+                for part in {text, *split_passages(text)}
+            ),
         )
 
     def filter_pending(self, turn_id: int, passages: list[str]) -> list[str]:
@@ -710,21 +669,10 @@ class MemoryStore:
                     )
                 ]
             else:
-                with self._connection() as connection:
-                    start, end = date_filter.utc_bounds()
-                    mentioned = {
-                        row[0]
-                        for row in connection.execute(
-                            """SELECT note_id FROM note_mentions WHERE julianday(spoken_at) >= julianday(?)
-                        AND julianday(spoken_at) < julianday(?)""",
-                            (start, end),
-                        )
-                    }
                 notes = [
                     note
                     for note in notes
-                    if note.id in mentioned
-                    or datetime.fromisoformat(note.spoken_at)
+                    if datetime.fromisoformat(note.spoken_at)
                     .astimezone(date_filter.zone)
                     .date()
                     == date_filter.day

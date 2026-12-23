@@ -15,6 +15,7 @@ from conversation.context import DEFAULT_SYSTEM_PROMPT
 from events import Trace
 from memory.extraction import consolidate_conversation
 from memory.recall.retrieval import respond_with_retrieval
+from memory.revision import plan_passages
 from memory.store import MemoryStore
 from ollama_client import Message, Ollama
 
@@ -142,14 +143,19 @@ def compare_runs(baseline: Record, candidate: Record) -> Record:
 
 
 def repeat_merge() -> Iterator[Record]:
-    """Evaluate selection and cumulative compression independently."""
-    from memory.compaction import _compact_context, plan_merge
-    from memory.types import Match, Memory
+    """Exercise the same revision and persistence path as the worker."""
 
+    with TemporaryDirectory() as directory:
+        store = MemoryStore(Path(directory) / "repeat.db")
+        yield from _repeat(store)
+
+
+def _repeat(store: MemoryStore) -> Iterator[Record]:
     o = Ollama(
         config.OLLAMA_URL, config.CHAT_MODEL, config.EMBEDDING_MODEL, timeout=300
     )
     old = "사용자는 친구 민지와 매주 토요일 숲길을 걷는다. 비가 오면 쉬기로 했다."
+    store.remember(o, "user", "2026-12-01T00:00:00Z", old)
     for i in range(1, 11):
         fresh = (
             f"민지와 걷는 토요일 숲길 산책의 출발 시각을 오전 {i + 6}시로 변경했다."
@@ -157,20 +163,22 @@ def repeat_merge() -> Iterator[Record]:
             else f"민지와 걷는 토요일 숲길 산책의 출발 시각을 오후 {i - 5}시로 변경했다."
         )
         start = time.monotonic()
-        edit = plan_merge(
-            o, fresh, [Match(Memory(1, "user", "2026-12-01", old), 0.8)], i
-        )
-        output = (
-            edit.text if edit.replaced_ids else _compact_context(o, f"{old}\n{fresh}")
-        )
+        store.save_turn(fresh, "")
+        store.start_conversation()
+        turns, _ = store.pending_conversation()
+        turn = turns[0][0]
+        version = store.memory_version()
+        edits = plan_passages(o, store, [fresh], turn.id)
+        if not store.finish_passages([turn], version, edits):
+            raise RuntimeError("Snapshot changed")
+        output = [note.text for note in store.notes()]
         yield {
             "step": i,
-            "selected": bool(edit.replaced_ids),
+            "selected": bool(edits[0].replaced_ids),
             "fresh": fresh,
             "result": output,
             "seconds": time.monotonic() - start,
         }
-        old = output
 
 
 if __name__ == "__main__":

@@ -12,18 +12,8 @@ from memory.types import Memory, MemoryEdit
 from ollama_client import OllamaError, Reply
 
 
-def selection(*ids: int) -> Reply:
-    return Reply(json.dumps({"reason": "Comparison", "ids": ids}), None)
-
-
-def covered(*ids: int) -> Reply:
-    return Reply(
-        json.dumps({str(key): {"topic": "Topic", "covered": True} for key in ids}), None
-    )
-
-
-def decision(action: str, ids: list[int], text: str = "") -> Reply:
-    return Reply(json.dumps({"action": action, "ids": ids, "text": text}), None)
+def relation(name: str) -> Reply:
+    return Reply(json.dumps({"relation": name}), None)
 
 
 class RevisionTests(unittest.TestCase):
@@ -49,13 +39,7 @@ class RevisionTests(unittest.TestCase):
                 )
             )
             other, document = store.notes()
-            ollama.chat.side_effect = [
-                selection(document.id),
-                decision("correct", [document.id], fresh.splitlines()[0]),
-                covered(document.id),
-                selection(),
-                decision("add", [], fresh.splitlines()[1]),
-            ]
+            ollama.chat.return_value = relation("update")
             store.save_turn("New input", "")
             store.start_conversation()
             queued, _ = store.pending_conversation()
@@ -72,10 +56,9 @@ class RevisionTests(unittest.TestCase):
             self.assertIn(fresh.splitlines()[1], rows)
             self.assertEqual(rows[other.text], other.id)
             self.assertEqual(len(rows), 3)
-            self.assertIn(
+            self.assertNotIn(
                 "은하서점", ollama.chat.call_args_list[0].args[0][-1]["content"]
             )
-            self.assertEqual(store.source_ids(document.id), (old.id, queued[0][0].id))
             ollama.embed.side_effect = OllamaError("offline")
             self.assertEqual(
                 recall_passages(store, ollama, "우편함 열쇠는 어디 있어?", 0.2, 1200),
@@ -93,145 +76,114 @@ class RevisionTests(unittest.TestCase):
             passages[:3],
         )
 
-    def test_full_review_and_model_authored_merge(self) -> None:
+    def test_bounded_review_with_many_near_duplicates(self) -> None:
         store, model = Mock(), Mock()
         store.notes.return_value = [
-            Memory(i, "user", "", "x" * 500 + str(i)) for i in range(1, 9)
+            Memory(i, "user", "", f"Meeting room {i}.") for i in range(1, 1001)
         ]
-        model.chat.side_effect = [
-            selection(1, 8),
-            decision("merge", [1, 8], "Combined."),
-            covered(1, 8),
-        ]
-        edits = plan_passages(model, store, ["Unrelated vocabulary."], 9)
-        payload = model.chat.call_args_list[0].args[0][-1]["content"]
-        for note in store.notes():
-            self.assertIn(note.text, payload)
+        model.chat.return_value = relation("separate")
+        fresh = "Meeting room change."
         self.assertEqual(
-            edits, [MemoryEdit("replace", 9, 1, "Combined.", replaced_ids=(1, 8))]
+            plan_passages(model, store, [fresh], 2), [MemoryEdit("add", 2, text=fresh)]
         )
+        self.assertEqual(model.chat.call_count, 3)
+        for call in model.chat.call_args_list:
+            self.assertEqual(call.args[0][-1]["content"].count("Meeting room"), 2)
 
-    def test_pending_correction_and_exact_repeat(self) -> None:
+    def test_merge_then_correct_then_repeat(self) -> None:
         store, model = Mock(), Mock()
         store.notes.return_value = []
-        model.chat.side_effect = [
-            decision("add", [], "Four."),
-            selection(-1),
-            decision("correct", [-1], "Five."),
-            covered(-1),
-            selection(-2),
-            decision("link", [-2]),
-        ]
+        old = "독서 모임은 오후 3시에 열린다."
+        place = "독서 모임 장소는 은하서점이다."
+        fresh = "독서 모임은 오후 5시에 열린다."
+        model.chat.side_effect = [relation("extend"), relation("update")]
         self.assertEqual(
-            plan_passages(model, store, ["Four.", "Five.", "Five."], 1),
-            [MemoryEdit("add", 1, text="Five.")],
+            plan_passages(model, store, [old, place, fresh, fresh], 1),
+            [MemoryEdit("add", 1, text=fresh + "\n" + place)],
         )
+        self.assertEqual(model.chat.call_count, 2)
 
-    def test_invalid_reference(self) -> None:
+    def test_invalid_or_truncated_decision(self) -> None:
         store, model = Mock(), Mock()
-        store.notes.return_value = [Memory(1, "user", "", "Same.")]
-        for replies in [
-            [selection(2)],
-            [selection(1), decision("merge", [2], "New")],
-            [selection(1), decision("correct", [1], "")],
+        store.notes.return_value = [Memory(1, "user", "", "Meeting room A.")]
+        for reply in [
+            relation("delete"),
+            Reply("bad", None),
+            Reply('{"relation":"extend"}', None, done_reason="length"),
         ]:
-            model.chat.side_effect = replies
+            model.chat.return_value = reply
             with self.assertRaises(OllamaError):
-                plan_passages(model, store, ["Same."], 2)
+                plan_passages(model, store, ["Meeting room B."], 2)
 
-    def test_all_pages_and_rolling_draft(self) -> None:
+    def test_split_preserves_passage_and_refreshes_time(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "notes.db")
+            old = "독서 모임은 오후 3시에 열린다."
+            other = "사용자는 수영을 배운다."
+            fresh = "독서 모임은 오후 5시에 열린다."
+            store.save_turn("First", "")
+            store.start_conversation()
+            turns, _ = store.pending_conversation()
+            first = turns[0][0]
+            store.finish_turns(
+                [first], [], [MemoryEdit("add", first.id, text=old + " " + other)]
+            )
+            key = store.notes()[0].id
+            store.save_turn("Second", "")
+            store.start_conversation()
+            turns, _ = store.pending_conversation()
+            model = Mock()
+            model.chat.side_effect = [
+                Reply(json.dumps({"passages": [fresh]}), None),
+                relation("update"),
+            ]
+            edits = consolidate_conversation(model, turns, store)
+            self.assertTrue(
+                store.finish_passages([turns[0][0]], store.memory_version(), edits)
+            )
+            rows = {note.text: note for note in MemoryStore(store.database).notes()}
+            self.assertEqual(set(rows), {fresh, other})
+            self.assertEqual(rows[fresh].id, key)
+            self.assertEqual(rows[fresh].event_time, "17:00")
+            self.assertEqual(rows[other].spoken_at, first.spoken_at)
+
+    def test_unsafe_update_or_oversized_merge_keeps_original(self) -> None:
         store, model = Mock(), Mock()
-        store.notes.return_value = [
-            Memory(i, "user", "", str(i) * 7000) for i in (1, 2, 3)
-        ]
-        model.chat.side_effect = [
-            selection(1),
-            selection(),
-            selection(3),
-            decision("merge", [1], "First draft."),
-            decision("merge", [3], "Final draft."),
-            covered(1),
-            covered(3),
-        ]
-        edits = plan_passages(model, store, ["New."], 4)
+        fresh = "독서 모임은 오후 5시에 열린다."
+        for old, action in [
+            ("독서 모임은 은하서점에서 오후 3시에 열린다.", "update"),
+            ("독서 모임은 오후 3시에 열린다.\n" + "x" * 960, "extend"),
+            ("독서 모임은 오후 3시에 열린다.", "separate"),
+        ]:
+            store.notes.return_value = [Memory(1, "user", "", old)]
+            model.chat.return_value = relation(action)
+            self.assertEqual(
+                plan_passages(model, store, [fresh], 2),
+                [MemoryEdit("add", 2, text=fresh)],
+            )
+
+    def test_ten_reschedules_keep_conditions_and_only_latest_time(self) -> None:
+        model, store = Mock(), Mock()
+        activity = "사용자는 친구 민지와 매주 토요일 숲길을 걷는다."
+        condition = "비가 오면 쉬기로 했다."
+        saved = activity + " " + condition
+        model.chat.return_value = relation("update")
+        for i in range(1, 11):
+            store.notes.return_value = [Memory(1, "user", "", saved)]
+            clock = f"오전 {i + 6}시" if i < 6 else f"오후 {i - 5}시"
+            fresh = f"민지와 걷는 토요일 숲길 산책의 출발 시각을 {clock}로 변경했다."
+            (edit,) = plan_passages(model, store, [fresh], i)
+            self.assertEqual(edit.replaced_ids, (1,))
+            self.assertEqual(edit.text.splitlines(), [activity, condition, fresh])
+            saved = edit.text
+        model.chat.assert_called_once()
+
+    def test_separate_dates_never_overwrite_each_other(self) -> None:
+        model, store = Mock(), Mock()
+        first = "독서 모임은 2026-12-21 오후 3시에 열린다."
+        later = "독서 모임은 2026-12-28 오후 5시에 열린다."
+        store.notes.return_value = [Memory(1, "user", "", first)]
+        model.chat.return_value = relation("update")
         self.assertEqual(
-            edits, [MemoryEdit("replace", 4, 1, "Final draft.", replaced_ids=(1, 3))]
-        )
-        self.assertIn(
-            "First draft.", model.chat.call_args_list[4].args[0][-1]["content"]
-        )
-
-    def test_long_memory_and_keep(self) -> None:
-        store, model = Mock(), Mock()
-        text = "long" * 5000
-        store.notes.return_value = [Memory(7, "user", "", text)]
-        model.chat.side_effect = [
-            selection(7),
-            selection(7),
-            decision("keep", []),
-        ]
-        self.assertEqual(plan_passages(model, store, ["New."], 2), [])
-        parts = [
-            json.loads(call.args[0][-1]["content"])["memories"][0]
-            for call in model.chat.call_args_list[:-1]
-        ]
-        self.assertEqual([item["part"] for item in parts], [0, 1])
-        self.assertEqual("".join(item["text"] for item in parts), text)
-
-    def test_return_to_original_after_correction(self) -> None:
-        store, model = Mock(), Mock()
-        store.notes.return_value = [Memory(1, "user", "", "Four.")]
-        model.chat.side_effect = [
-            selection(1),
-            decision("correct", [1], "Five."),
-            covered(1),
-            selection(1, -1),
-            decision("correct", [-1], "Four."),
-            covered(-1),
-        ]
-        edits = plan_passages(model, store, ["Five.", "Four."], 2)
-        self.assertEqual(
-            edits, [MemoryEdit("replace", 2, 1, "Four.", replaced_ids=(1,))]
-        )
-
-    def test_model_protects_uncovered_candidate(self) -> None:
-        store, model = Mock(), Mock()
-        store.notes.return_value = [
-            Memory(1, "user", "", "Morning coffee."),
-            Memory(2, "user", "", "Baseball."),
-        ]
-        model.chat.side_effect = [
-            selection(1, 2),
-            decision("merge", [1, 2], "Morning coffee, preferably Americano."),
-            Reply(
-                '{"1":{"topic":"Coffee","covered":true},"2":{"topic":"Baseball","covered":false}}',
-                None,
-            ),
-        ]
-        edits = plan_passages(model, store, ["Prefers Americano."], 3)
-        self.assertEqual(edits[0].replaced_ids, (1,))
-
-    def test_incomplete_source_verdict_is_rejected(self) -> None:
-        store, model = Mock(), Mock()
-        store.notes.return_value = [Memory(i, "user", "", "Note.") for i in (1, 2)]
-        model.chat.side_effect = [
-            selection(1, 2),
-            decision("merge", [1, 2], "Draft."),
-            covered(1),
-        ]
-        with self.assertRaises(OllamaError):
-            plan_passages(model, store, ["New."], 3)
-
-    def test_no_approved_source_preserves_existing_memory(self) -> None:
-        store, model = Mock(), Mock()
-        store.notes.return_value = [Memory(1, "user", "", "Morning coffee.")]
-        model.chat.side_effect = [
-            selection(1),
-            decision("merge", [1], "New."),
-            Reply('{"1":{"topic":"Coffee","covered":false}}', None),
-            decision("add", [], "New."),
-        ]
-        self.assertEqual(
-            plan_passages(model, store, ["New."], 3),
-            [MemoryEdit("add", 3, text="New.")],
+            plan_passages(model, store, [later], 2), [MemoryEdit("add", 2, text=later)]
         )

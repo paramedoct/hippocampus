@@ -7,17 +7,14 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from memory.temporal import DATE_PATTERN, event_time_from_excerpt
-from memory.types import Match, MemoryEdit, SourceTurn
+from memory.types import SourceTurn, split_passages
 from ollama_client import Ollama, OllamaError
 
-_PROMPT = (
-    "너는 대화 기록을 정리한다. 대화에서 새로 나온 사실, 경험, 약속, 감정과 정정을 "
-    "주어가 있는 짧은 한국어 문장으로 요약한다. 이름, 장소, 시각을 정확하게 보존한다. "
-    "서로 다른 사건은 줄을 바꾼다. 단순 회상 질문과 그 답, 실패 안내, 요약 지시는 제외한다. "
-    "새 내용이 전혀 없는 경우에만 summary 값을 빈 문자열로 둔다. "
-    "예시 입력: 사용자: 오늘부터 금요일마다 도서관에서 영어 공부해. 나: 재밌겠네! "
-    '예시 출력: {"summary":"사용자는 금요일마다 도서관에서 영어를 공부한다."}'
-)
+_PROMPT = """대화에서 새로 알게 된 사실을 한국어 문장 배열로 기록한다.
+배열 원소 하나에 한 가지 사실만 쓴다. 서로 다른 사건을 접속사로 연결하지 않는다.
+주어는 구체적인 사건이나 사람 이름으로 쓴다. 일인칭은 사용자로 바꾼다.
+이름, 날짜, 시각, 장소, 부정, 감정, 약속을 보존한다. 정정은 최신 값만 쓴다.
+단순 회상 질문과 그 답, 실패 안내, 지시는 제외한다. 새 사실이 없으면 빈 배열이다."""
 _PERIOD = re.compile(
     r"(?<![가-힣])(지난|이번|다음)\s*(주|달)(?=$|[^가-힣]|[에은는이가지도부까의])"
 )
@@ -47,15 +44,24 @@ def _dated(text: str, spoken_at: str, zone: ZoneInfo) -> str:
     return _PERIOD.sub(period, DATE_PATTERN.sub(day, text))
 
 
-def _compact_context(ollama: Ollama, payload: str) -> str:
-    payload = payload.rstrip() + "\n\n위 대화를 원문보다 짧게 요약해."
+def _compact_context(ollama: Ollama, payload: str) -> list[str]:
+    limit = len(split_passages(payload)) + len(
+        re.findall(r",|고 |며 |지만 | and ", payload)
+    )
+    payload = payload.rstrip() + "\n\n사실을 하나씩 분리해 기록해."
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,
         response_format={
             "type": "object",
-            "properties": {"summary": {"type": "string"}},
-            "required": ["summary"],
+            "properties": {
+                "passages": {
+                    "type": "array",
+                    "maxItems": limit,
+                    "items": {"type": "string"},
+                }
+            },
+            "required": ["passages"],
             "additionalProperties": False,
         },
         context_tokens=max(4096, len(payload.encode()) + 1536),
@@ -66,10 +72,14 @@ def _compact_context(ollama: Ollama, payload: str) -> str:
         result = json.loads(reply.text)
     except ValueError as error:
         raise OllamaError("Invalid memory summary") from error
-    if not isinstance(result, dict) or not isinstance(result.get("summary"), str):
+    if not isinstance(result, dict) or set(result) != {"passages"}:
         raise OllamaError("Invalid memory summary")
-    summary: str = result["summary"]
-    return summary.strip()
+    lines = result["passages"]
+    if not isinstance(lines, list) or not all(
+        isinstance(line, str) and line.strip() for line in lines
+    ):
+        raise OllamaError("Invalid passage array")
+    return [part for line in lines for part in split_passages(line)]
 
 
 def compact_dialogue(
@@ -101,58 +111,5 @@ def compact_passages(
         chunks.append(current)
     passages: list[str] = []
     for chunk in chunks:
-        result = _compact_context(ollama, chunk).strip()
-        passages.extend(line.strip() for line in result.splitlines() if line.strip())
+        passages.extend(_compact_context(ollama, chunk))
     return passages
-
-
-def plan_merge(
-    ollama: Ollama, fresh: str, candidates: Sequence[Match], turn_id: int
-) -> MemoryEdit:
-    independent = MemoryEdit("add", turn_id, text=fresh)
-    if not candidates:
-        return independent
-    notes = {m.memory.id: m.memory.text for m in candidates}
-    catalog = "\n".join(f"[{key}] {text}" for key, text in notes.items())
-    tool: dict[str, object] = {
-        "type": "function",
-        "function": {
-            "name": "merge",
-            "description": "새 기억과 함께 압축할 기존 기억을 선택한다.",
-            "parameters": {
-                "type": "object",
-                "properties": {"ids": {"type": "array", "items": {"type": "integer"}}},
-                "required": ["ids"],
-            },
-        },
-    }
-    payload = f"기존 기억\n{catalog}\n\n새 기억\n{fresh}"
-    reply = ollama.chat(
-        [
-            {
-                "role": "system",
-                "content": "같은 경험을 이어가는 기억이 있으면 merge를 호출해. 독립된 경험이면 그대로 둬.",
-            },
-            {"role": "user", "content": payload},
-        ],
-        temperature=0,
-        tools=[tool],
-        context_tokens=max(4096, len(payload.encode()) + 1024),
-    )
-    call = reply.tool_call
-    if call is None:
-        return independent
-    ids = call.arguments.get("ids")
-    if (
-        call.name != "merge"
-        or not isinstance(ids, list)
-        or not all(type(i) is int and i in notes for i in ids)
-    ):
-        ollama.debug("memory.invalid_selection")
-        return independent
-    selected = tuple(dict.fromkeys(ids))
-    if not selected:
-        return independent
-    old = "\n".join(notes[i] for i in selected)
-    result = _compact_context(ollama, f"{old}\n{fresh}")
-    return MemoryEdit("replace", turn_id, selected[0], result, replaced_ids=selected)

@@ -1,10 +1,12 @@
-"""Prepare edits for one closed conversation without rewriting existing notes."""
+"""Prepare an atomic passage plan for a closed conversation."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 from memory.compaction import compact_passages
 from memory.revision import plan_passages
 from memory.store import MemoryStore
+from memory.temporal import event_time_from_excerpt
 from memory.types import MemoryEdit, SourceTurn
 from ollama_client import Ollama
 
@@ -31,4 +33,12 @@ def consolidate_conversation(
         status="complete",
         detail={"changes": len(edits)},
     )
-    return edits
+    return [
+        replace(
+            edit,
+            schedule=event_time_from_excerpt(
+                edit.text, turns[-1][0].spoken_at, store.zone
+            ),
+        )
+        for edit in edits
+    ]

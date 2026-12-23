@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -143,11 +143,3 @@ class DateFilter:
     basis: Literal["spoken", "event"]
     day: date
     zone: ZoneInfo
-
-    def utc_bounds(self) -> tuple[str, str]:
-        start = datetime.combine(self.day, time.min, self.zone)
-        end = datetime.combine(self.day + timedelta(days=1), time.min, self.zone)
-        return (
-            start.astimezone(timezone.utc).isoformat(),
-            end.astimezone(timezone.utc).isoformat(),
-        )

@@ -336,7 +336,7 @@ class WebSessionTest(unittest.TestCase):
         )
         previous = "The user enjoys sketching."
         facts = (*user_facts, summary)
-        compacted_conversation = " ".join(facts)
+        compacted_conversation = "\n".join(facts)
         stages: list[str] = []
 
         def respond(
@@ -362,25 +362,9 @@ class WebSessionTest(unittest.TestCase):
                 self.assertIn("Okay.", content)
                 stages.append("compact conversation")
                 self.assertIn("format", payload)
-                return {
-                    "message": {
-                        "content": json.dumps({"summary": compacted_conversation})
-                    }
-                }
+                return {"message": {"content": json.dumps({"passages": facts})}}
             if payload.get("format"):
-                if "action" in str(payload["format"]):
-                    return {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "action": "add",
-                                    "ids": [],
-                                    "text": compacted_conversation,
-                                }
-                            )
-                        }
-                    }
-                return {"message": {"content": '{"reason":"Comparison","ids":[]}'}}
+                return {"message": {"content": '{"relation":"separate"}'}}
             if content == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_facts[0], messages[0]["content"])
@@ -434,7 +418,7 @@ class WebSessionTest(unittest.TestCase):
                     self.wait_for_event(second, "memory.extraction_finished")[
                         "changes"
                     ],
-                    1,
+                    len(facts),
                 )
                 self.assertEqual(stages, ["compact conversation"])
                 started = self.wait_for_event(second, "memory.extraction_started")
@@ -454,10 +438,10 @@ class WebSessionTest(unittest.TestCase):
                 assert isinstance(results[0], dict)
                 assert isinstance(results[-1], dict)
                 self.assertEqual(results[0]["text"], compacted_conversation)
-                self.assertEqual(results[-1]["changes"], 1)
+                self.assertEqual(results[-1]["changes"], len(facts))
                 self.assertEqual(
                     [note.text for note in second.store.notes()],
-                    [compacted_conversation, previous],
+                    [*reversed(facts), previous],
                 )
                 self.assertTrue(second.submit(question))
                 self.assertEqual(
@@ -468,7 +452,7 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(search["decision"], "retrieved")
                 included = search["included"]
                 assert isinstance(included, list)
-                self.assertEqual(len(included), 1)
+                self.assertEqual(len(included), 3)
                 cursor = second.snapshot(0)["cursor"]
                 assert isinstance(cursor, int)
                 second.save_system_prompt("")

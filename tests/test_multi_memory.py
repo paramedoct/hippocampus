@@ -186,7 +186,6 @@ class EntityMemoryTest(unittest.TestCase):
             )
         store = MemoryStore(legacy)
         self.assertEqual(store.memory_inventory(), {"John": 1, "User": 1})
-        self.assertEqual(len(store.archived_turns([1, 2, 3, 4])), 4)
         self.assertEqual(store.notes("John")[0].event_date, "2026-12-10")
         self.assertTrue({1, 2}.issubset({note.id for note in store.notes()}))
         self.assertEqual(
@@ -223,7 +222,7 @@ class EntityMemoryTest(unittest.TestCase):
         before = store.notes()
         model = Mock()
         model.chat.side_effect = [
-            Reply('{"summary": "Meeting at four.\\nMeeting at six."}', None),
+            Reply('{"passages": ["Meeting at four.", "Meeting at six."]}', None),
             Reply("[99]", None),
         ]
         with self.assertRaises(OllamaError):

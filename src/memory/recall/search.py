@@ -3,10 +3,9 @@ import re
 from time import perf_counter
 
 from memory.store import MemoryStore
-from memory.types import Memory
+from memory.types import Memory, split_passages
 from ollama_client import Ollama, OllamaError
 
-_PASSAGE_BREAK = re.compile(r"\n+|(?<=[.!?。！？])\s+")
 _WORD = re.compile(r"[^\W_]+")
 
 
@@ -73,7 +72,7 @@ def recall_passages(
     passages = [
         (note, passage)
         for note in store.notes()
-        for section in _PASSAGE_BREAK.split(note.text)
+        for section in split_passages(note.text)
         for offset in range(0, len(section.strip()), 240)
         if (passage := section.strip()[offset : offset + 240].strip())
     ]
