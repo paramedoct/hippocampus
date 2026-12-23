@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 
 from memory.store import MemoryStore
 from memory.types import MemoryEdit, SourceTurn
+from ollama_client import ToolCall
 
 
 class ArchiveTests(unittest.TestCase):
@@ -109,7 +110,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(self.db.finish_turns([turn], old, [edit]))
         self.assertEqual(len(self.db.notes()), 1)
 
-    def test_vector_failure_does_not_block_new_memory(self) -> None:
+    def test_vector_failure_preserves_queue(self) -> None:
         from unittest.mock import Mock
 
         from memory.extraction import consolidate_conversation
@@ -121,10 +122,10 @@ class ArchiveTests(unittest.TestCase):
         o = Mock(embedding_model="unavailable")
         o.chat.return_value = Reply('{"passages": ["fresh"]}', None)
         o.embed.side_effect = OllamaError("embedding service offline")
-        edits = consolidate_conversation(o, turns, self.db)
-        self.assertTrue(self.db.finish_turns([turns[0][0]], self.db.notes(), edits))
-        self.assertEqual([n.text for n in self.db.notes()], ["fresh", "old"])
-        o.embed.assert_not_called()
+        with self.assertRaises(OllamaError):
+            consolidate_conversation(o, turns, self.db)
+        self.assertEqual(self.db.pending_conversation()[0], turns)
+        self.assertEqual([n.text for n in self.db.notes()], ["old"])
 
     def test_midnight_within_one_exchange(self) -> None:
         from datetime import datetime
@@ -188,9 +189,17 @@ class ArchiveTests(unittest.TestCase):
         self.db.finish_passages([turn], self.db.memory_version(), [edit])
         pending = self.queue()
         batch = [pending[0][0]]
-        model = Mock()
+        model = Mock(embedding_model="offline")
+        model.embed.return_value = (1.0,)
+        model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
         summary = '{"passages": ["First.", "Independent."]}'
-        model.chat.return_value = Reply(summary, None)
+        model.chat.side_effect = [
+            Reply(summary, None),
+            Reply("", None, ToolCall("ignore_memory", {})),
+            Reply("", None, ToolCall("add_memory", {"passage": "Independent."})),
+            Reply(summary, None),
+            Reply("", None, ToolCall("add_memory", {"passage": "Independent."})),
+        ]
         version = self.db.memory_version()
         edits = consolidate_conversation(model, pending, self.db)
         self.db.delete_memory(self.db.notes()[0].id)
@@ -209,14 +218,15 @@ class ArchiveTests(unittest.TestCase):
         from memory.extraction import consolidate_conversation
         from ollama_client import Reply
 
-        model = Mock()
+        model = Mock(embedding_model="offline")
+        model.embed.return_value = (1.0,)
+        model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
         model.chat.side_effect = [
-            Reply(text, None)
-            for text in (
-                '{"passages": ["Same."]}',
-                '{"passages": ["Same."]}',
-                '{"passages": []}',
-            )
+            Reply('{"passages":["Same."]}', None),
+            Reply("", None, ToolCall("add_memory", {"passage": "Same."})),
+            Reply('{"passages":["Same."]}', None),
+            Reply("", None, ToolCall("ignore_memory", {})),
+            Reply('{"passages":[]}', None),
         ]
         for expected_changes in (1, 0, 0):
             turns = self.queue()
@@ -226,7 +236,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(self.db.finish_passages([turns[0][0]], version, edits))
             self.assertEqual(self.db.memory_version(), version + expected_changes)
         self.assertEqual([note.text for note in self.db.notes()], ["Same."])
-        self.assertEqual(model.chat.call_count, 3)
+        self.assertEqual(model.chat.call_count, 5)
         self.assertEqual(self.db.pending_conversation(), ([], None))
 
     def test_partial_review_failure_keeps_queue_and_notes(self) -> None:
@@ -238,10 +248,14 @@ class ArchiveTests(unittest.TestCase):
         turn = self.queue()[0][0]
         self.db.finish_turns([turn], [], [MemoryEdit("add", turn.id, text="Old.")])
         pending = self.queue()
-        model = Mock()
+        model = Mock(embedding_model="offline")
+        model.embed.return_value = (1.0,)
+        model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
         model.chat.side_effect = [
             Reply('{"passages":["Old first","Old second"]}', None),
-            Reply('{"relation":"extend"}', None),
+            Reply(
+                "", None, ToolCall("merge_memory", {"id": "m1", "passage": "Old first"})
+            ),
             OllamaError("Interrupted"),
         ]
         with self.assertRaises(OllamaError):

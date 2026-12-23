@@ -80,18 +80,19 @@ class CompactTests(unittest.TestCase):
             with self.assertRaises(OllamaError):
                 compact_passages(o, turns, ZoneInfo("UTC"))
 
-    def test_recalled_clock_is_not_saved_over_user_value(self) -> None:
+    def test_model_passage_boundaries_are_preserved(self) -> None:
         from memory.compaction import compact_passages
 
         model = Mock()
         model.chat.return_value = Reply(
-            '{"passages":["The meeting is at 17:00.", "The meeting is at 15:00."]}',
-            None,
+            '{"passages":["First. Second.", "Third."]}', None
         )
-        turn = SourceTurn(1, "The meeting is at 17:00.", "2026-12-23T00:00:00Z")
+        turn = SourceTurn(1, "New fact", "2026-12-23T00:00:00Z")
         self.assertEqual(
-            compact_passages(
-                model, [(turn, "I previously recalled 15:00.")], ZoneInfo("UTC")
-            ),
-            ["The meeting is at 17:00."],
+            compact_passages(model, [(turn, None)], ZoneInfo("UTC")),
+            ["First. Second.", "Third."],
+        )
+        self.assertNotIn(
+            "maxItems",
+            model.chat.call_args.kwargs["response_format"]["properties"]["passages"],
         )

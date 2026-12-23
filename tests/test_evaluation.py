@@ -101,6 +101,20 @@ class ReplayTests(unittest.TestCase):
         )
 
         def respond(*args: object, **kwargs: object) -> dict[str, object]:
+            if isinstance(args[-1], dict) and args[-1].get("tools"):
+                return {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "add_memory",
+                                    "arguments": {"passage": "memory"},
+                                }
+                            }
+                        ],
+                    }
+                }
             return {"message": {"content": next(replies)}}
 
         with (

@@ -59,7 +59,9 @@ class RecallTests(unittest.TestCase):
                 self.assertTrue(response.used_memory)
                 messages = ollama.chat.call_args.args[0]
                 self.assertIn("짧게 답하세요.", messages[0]["content"])
-                self.assertTrue(messages[0]["content"].endswith("\n지현은 부산으로 이사한다."))
+                self.assertTrue(
+                    messages[0]["content"].endswith("\n지현은 부산으로 이사한다.")
+                )
                 self.assertNotIn("은하서점", messages[0]["content"])
                 self.assertEqual(messages[-1]["role"], "user")
                 self.assertNotIn("tools", ollama.chat.call_args.kwargs)

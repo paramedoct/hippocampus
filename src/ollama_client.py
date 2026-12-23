@@ -61,7 +61,7 @@ class Ollama:
                 event,
                 scope=self.trace_scope,
                 turn=self.trace_turn,
-                detail=detail,
+                detail=None if self.trace_scope == "background" else detail,
                 **fields,
             )
 
@@ -283,13 +283,9 @@ class Ollama:
             {
                 "model": self.chat_model,
                 "messages": request_messages,
-                "stream": (self.on_chat_chunk is not None and response_format is None)
-                or (
-                    self.think
-                    and self.trace_scope == "background"
-                    and self.trace is not None
-                    and self.trace.context
-                ),
+                "stream": self.on_chat_chunk is not None
+                and response_format is None
+                and self.trace_scope != "background",
                 "think": self.think,
                 **({"format": response_format} if response_format else {}),
                 **({"tools": tools} if tools else {}),
@@ -314,6 +310,8 @@ class Ollama:
                     name, arguments = function.get("name"), function.get("arguments")
                     if isinstance(name, str) and isinstance(arguments, dict):
                         requested_calls.append(ToolCall(name, arguments))
+            if len(requested_calls) != len(calls):
+                raise OllamaError("Malformed tool call")
         done_reason = data.get("done_reason")
         if self.think and response_format is not None and done_reason == "length":
             return replace(self, think=False).chat(
