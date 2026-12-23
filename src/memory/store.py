@@ -148,6 +148,7 @@ class MemoryStore:
         assistant_text: str,
         *,
         recalled: bool = False,
+        read_only: bool = False,
         assistant_used_memory: bool = False,
         spoken_at: str | None = None,
     ) -> None:
@@ -159,23 +160,24 @@ class MemoryStore:
                 WHERE spoken_at IS NOT NULL ORDER BY id DESC LIMIT ?""",
                 (RECENT_TURNS,),
             ).fetchall()
-            queued = connection.execute(
-                """INSERT INTO memory_queue
+            if not read_only:
+                connection.execute(
+                    """INSERT INTO memory_queue
                     (text, spoken_at, context, ready, assistant_text, assistant_spoken_at, assistant_used_memory)
                 VALUES (?, ?, ?, 0, ?, ?, ?)""",
-                (
-                    user_text,
-                    spoken_at,
-                    json.dumps(earlier[::-1]),
-                    assistant_text,
-                    answered_at,
-                    assistant_used_memory,
-                ),
-            )
+                    (
+                        user_text,
+                        spoken_at,
+                        json.dumps(earlier[::-1]),
+                        assistant_text,
+                        answered_at,
+                        assistant_used_memory,
+                    ),
+                )
             connection.execute(
-                """INSERT INTO conversation_turns (id, user_text, assistant_text, spoken_at, recalled)
-                VALUES (?, ?, ?, ?, ?)""",
-                (queued.lastrowid, user_text, assistant_text, spoken_at, recalled),
+                """INSERT INTO conversation_turns (user_text, assistant_text, spoken_at, recalled)
+                VALUES (?, ?, ?, ?)""",
+                (user_text, assistant_text, spoken_at, recalled),
             )
             self._prune_history(connection)
 

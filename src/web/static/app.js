@@ -312,7 +312,7 @@ function consume(event) {
 const consolidationStages = [
   ["source", "Original conversation"],
   ["summary", "Compact conversation"],
-  ["revision", "Prepare new summaries"],
+  ["revision", "Consolidate memory candidates"],
   ["document", "Save passages"],
 ];
 
@@ -573,6 +573,10 @@ function renderTurn(events) {
     const recall = make("div", "recall-details");
     if (followup) recall.append(make("p", "memory-meta", followup.memory_included ? "Sent to model" : "No memory sent"));
     for (const lookup of searches) {
+      if (lookup.context?.passages) {
+        recall.append(make("p", "memory-meta", lookup.context.query),
+          make("p", "memory-meta", "Sent · " + (lookup.included.map(id => "#" + id).join(", ") || "—")));
+      }
       if (lookup.context?.literal) {
         const ids = list => list.map(id => "#" + id).join(", ") || "—";
         recall.append(make("p", "memory-meta", lookup.context.query),
@@ -592,7 +596,7 @@ function renderTurn(events) {
       for (const { id, reference, score } of lookup.candidates) {
         const row = make("div", "score-row");
         row.dataset.selected = String(id === lookup.selected || lookup.included?.includes(id) === true);
-        const label = reference ?? `#${id}`;
+        const label = reference ? `#${id} · ${reference}` : `#${id}`;
         const bar = make("meter");
         bar.min = -1;
         bar.max = 1;

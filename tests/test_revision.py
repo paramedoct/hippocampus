@@ -175,3 +175,6 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(
             recall_passages(self.store, self.model, "key", 0.2, 100), ["related"]
         )
+        event = self.model.debug.call_args.kwargs
+        self.assertEqual([c["id"] for c in event["candidates"]], [2, 1])
+        self.assertEqual(event["included"], [2])

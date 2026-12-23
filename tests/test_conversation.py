@@ -14,7 +14,7 @@ from memory import Match, Memory, MemoryStore
 from memory.recall.routing import RecallLookup
 from memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
 from memory.recall.service import respond_with_memory
-from ollama_client import Message, Ollama, Reply, ToolCall
+from ollama_client import Message, Ollama, Reply
 
 
 def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, object]:
@@ -27,6 +27,17 @@ def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, ob
 
 
 class ConversationTest(unittest.TestCase):
+    def test_recall_only_turn_stays_out_of_queue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "db")
+            store.save_turn("Recall", "Answer", read_only=True)
+            store.save_turn("Correction", "Okay")
+            self.assertEqual(len(store.load_recent_messages(3)), 4)
+            store.start_conversation()
+            self.assertEqual(
+                [t.text for t, _ in store.pending_conversation()[0]], ["Correction"]
+            )
+
     def test_session_context_only_trims_after_the_byte_budget_is_exceeded(self) -> None:
         history: list[Message] = []
         for _ in range(6):

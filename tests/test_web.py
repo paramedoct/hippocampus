@@ -359,6 +359,12 @@ class WebSessionTest(unittest.TestCase):
             assert isinstance(messages, list)
             content = messages[-1]["content"]
             if payload.get("format"):
+                if "검색" in payload["format"]["properties"]:
+                    return {
+                        "message": {
+                            "content": json.dumps({"검색": True, "기록": False})
+                        }
+                    }
                 if "groups" in payload["format"]["properties"]:
                     return {
                         "message": {

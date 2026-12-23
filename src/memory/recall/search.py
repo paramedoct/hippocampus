@@ -1,4 +1,5 @@
 import json
+from math import isfinite
 from time import perf_counter
 
 from memory.store import MemoryStore
@@ -106,9 +107,13 @@ def recall_passages(
         elapsed_ms=round((perf_counter() - started) * 1000, 1),
         detail={"query": query, "passages": ordered},
         candidates=[
-            {"id": note.id, "score": round(semantic[i], 4), "reference": text}
-            for i, (note, text) in enumerate(passages)
-            if semantic[i] >= min_score
+            {
+                "id": passages[i][0].id,
+                "score": round(semantic[i], 4),
+                "reference": passages[i][1],
+            }
+            for i in ranked
+            if isfinite(semantic[i])
         ],
     )
     return ordered

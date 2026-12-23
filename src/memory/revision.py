@@ -2,8 +2,8 @@
 
 import json
 import os
-from dataclasses import dataclass
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from memory.store import MemoryStore
 from memory.types import Memory, MemoryEdit
