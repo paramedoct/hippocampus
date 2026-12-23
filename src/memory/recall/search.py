@@ -100,6 +100,7 @@ def recall_passages(
         "memory.search",
         status="completed",
         decision="retrieved" if selected else "no_candidates",
+        selected_ids=[passages[i][0].id for i in ranked if semantic[i] >= min_score],
         included=list(dict.fromkeys(included)),
         candidate_count=len(passages),
         min_score=min_score,
