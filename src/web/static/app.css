@@ -248,6 +248,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .memory-record:only-of-type { border-radius: 6px; }
 .memory-record > :first-child { color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; line-height: 2rem; }
 .memory-summary { overflow-wrap: anywhere; line-height: 1.65; padding: .17rem 0; }
+.memory-summary pre { white-space: pre-wrap; }
 .memory-record .memory-actions { flex-wrap: nowrap; gap: 2px; }
 .memory-record button:enabled:hover { color: var(--accent); background: var(--panel); }
 @media (max-width: 600px) {

@@ -29,7 +29,7 @@ class MemoryViewTest(unittest.TestCase):
             for time, text in [
                 ("14:59", "Tea before midnight"),
                 ("15:00", "Tea at midnight"),
-                ("15:10", "Coffee " + "x" * 180),
+                ("15:10", "Coffee " + "x" * 180 + "\n\n~~~\n" + "y" * 180 + "\n~~~"),
             ]:
                 session.store.remember(
                     client, "user", f"2026-12-22T{time}:00Z", text, entities=(time,)
