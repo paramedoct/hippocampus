@@ -78,13 +78,15 @@ class MemoryWorker:
                 self.idle.wait()
                 if self.closed.is_set():
                     return
-                if self.store.finish_passages(turns, version, edits):
+                saved: list[dict[str, object]] = []
+                if self.store.finish_passages(turns, version, edits, saved=saved):
                     failures = 0
                     self.ollama.debug(
                         "memory.extraction_finished",
                         turn_id=turn_id,
                         turns=len(turns),
                         changes=len(edits),
+                        detail={"saved": saved},
                     )
                     self.wake.set()
                     continue

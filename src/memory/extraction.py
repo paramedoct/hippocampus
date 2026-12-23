@@ -29,6 +29,6 @@ def consolidate_conversation(
         "memory.consolidation_stage",
         stage="revision",
         status="complete",
-        detail={"changes": len(edits)},
+        detail={"changes": len(edits), "edits": [edit.describe() for edit in edits]},
     )
     return edits

@@ -458,6 +458,14 @@ class WebSessionTest(unittest.TestCase):
                 assert isinstance(results[-1], dict)
                 self.assertEqual(results[0]["text"], compacted_conversation)
                 self.assertEqual(results[-1]["changes"], len(facts))
+                self.assertEqual([x["text"] for x in results[-1]["edits"]], list(facts))
+                saved = self.wait_for_event(second, "memory.extraction_finished")[
+                    "context"
+                ]["saved"]
+                self.assertEqual(
+                    {row["id"]: row["text"] for row in saved},
+                    {n.id: n.text for n in second.store.notes() if n.text in facts},
+                )
                 self.assertEqual(
                     [note.text for note in second.store.notes()],
                     [*reversed(facts), previous],

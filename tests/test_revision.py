@@ -112,7 +112,23 @@ class RevisionTests(unittest.TestCase):
             )
             edits = plan_passages(self.model, db, ["Tuesday", "film"], turn.id)
             self.model.chat.assert_called_once()
-            self.assertTrue(db.finish_passages([turn], db.memory_version(), edits))
+            saved = []
+            version = db.memory_version()
+            self.assertFalse(
+                db.finish_passages([turn], version + 1, edits, saved=saved)
+            )
+            self.assertEqual(saved, [])
+            self.assertTrue(db.finish_passages([turn], version, edits, saved=saved))
+            self.assertEqual([row["source_ids"] for row in saved], [[1, 2], [1]])
+            self.assertEqual(saved[0]["removed_ids"], [2])
+            self.assertEqual(saved[1]["removed_ids"], [])
+            self.assertEqual(
+                {row["id"]: row["text"] for row in saved},
+                {n.id: n.text for n in db.notes() if n.text != "unrelated"},
+            )
+            detail = self.model.debug.call_args.kwargs["detail"]
+            self.assertEqual(detail["candidates"][0]["text"], "unrelated")
+            self.assertEqual(detail["candidates"][0]["score"], 1.0)
             self.assertCountEqual(
                 [n.text for n in db.notes()], ["Tuesday ticket", "film", "unrelated"]
             )

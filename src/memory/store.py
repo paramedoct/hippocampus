@@ -301,16 +301,24 @@ class MemoryStore:
             return int(db.execute("SELECT version FROM passage_schema").fetchone()[0])
 
     def finish_passages(
-        self, batch: Sequence[SourceTurn], version: int, edits: Sequence[MemoryEdit]
+        self,
+        batch: Sequence[SourceTurn],
+        version: int,
+        edits: Sequence[MemoryEdit],
+        *,
+        saved: list[dict[str, object]] | None = None,
     ) -> bool:
-        return self.finish_turns(batch, version, edits)
+        return self.finish_turns(batch, version, edits, saved=saved)
 
     def finish_turns(
         self,
         batch: Sequence[SourceTurn],
         existing: Sequence[Memory] | int,
         edits: Sequence[MemoryEdit],
+        *,
+        saved: list[dict[str, object]] | None = None,
     ) -> bool:
+        applied = []
         turns = {turn.id: turn for turn in batch}
         with self._connection(write=True) as connection:
             queued = connection.execute(
@@ -337,13 +345,17 @@ class MemoryStore:
                     return False
                 snapshots = {note.id: note for note in existing}
             for edit in edits:
-                self._apply_edit(connection, turns[edit.turn_id], edit, snapshots)
+                key = self._apply_edit(connection, turns[edit.turn_id], edit, snapshots)
+                if saved is not None:
+                    applied.append({**edit.describe(), "id": key})
             connection.executemany(
                 "DELETE FROM memory_queue WHERE id = ?", ((id_,) for id_ in turns)
             )
             connection.execute(
                 "DELETE FROM entities WHERE name_key NOT IN (SELECT entity_key FROM entity_notes)"
             )
+        if saved is not None:
+            saved.extend(applied)
         return True
 
     def _apply_edit(
@@ -352,12 +364,12 @@ class MemoryStore:
         turn: SourceTurn,
         edit: MemoryEdit,
         snapshots: dict[int, Memory],
-    ) -> None:
+    ) -> int:
         if edit.action == "remove":
             connection.execute(
                 "DELETE FROM memory_notes WHERE id = ?", (edit.memory_id,)
             )
-            return
+            return edit.memory_id
         entity = edit.entities[0] if edit.entities else None
         prior = edit.memory_id if edit.action == "replace" else None
         if prior is None and entity:
@@ -407,7 +419,7 @@ class MemoryStore:
                 connection.execute(
                     "DELETE FROM note_vectors WHERE note_id = ?", (prior,)
                 )
-            return
+            return prior
         inserted = connection.execute(
             """INSERT INTO memory_notes (speaker, spoken_at, text, event_date, event_time, event_timezone)
             VALUES ('user', ?, ?, ?, ?, ?)""",
@@ -416,6 +428,7 @@ class MemoryStore:
         assert inserted.lastrowid is not None
         if entity:
             self._link(connection, inserted.lastrowid, entity)
+        return inserted.lastrowid
 
     def memory_inventory(self) -> dict[str, int]:
         with self._connection() as connection:

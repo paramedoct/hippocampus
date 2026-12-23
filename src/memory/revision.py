@@ -4,6 +4,7 @@ import json
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from math import isfinite
 
 from memory.store import MemoryStore
 from memory.types import Memory, MemoryEdit
@@ -139,14 +140,15 @@ def plan_passages(
             if notes
             else []
         )
-        hits = sorted(
+        scores_ranked = sorted(
             [
                 (score, n.id)
                 for n, score in zip(notes, scores, strict=True)
-                if score >= threshold
+                if isfinite(score)
             ],
             reverse=True,
-        )[:4]
+        )
+        hits = [(score, key) for score, key in scores_ranked[:4] if score >= threshold]
         if hits:
             if text in forget:
                 removable.update(key for _, key in hits)
@@ -160,7 +162,17 @@ def plan_passages(
             "memory.consolidation_candidates",
             detail={
                 "query": text,
-                "candidates": [{"id": key, "score": score} for score, key in hits],
+                "removal": text in forget,
+                "threshold": threshold,
+                "candidates": [
+                    {
+                        "id": key,
+                        "score": score,
+                        "text": original[key].text,
+                        "selected": index < len(hits),
+                    }
+                    for index, (score, key) in enumerate(scores_ranked[:5])
+                ],
             },
         )
     edits = [MemoryEdit("add", turn_id, text=t) for t in additions]
@@ -185,10 +197,21 @@ def plan_passages(
         consumed.update(ids)
         if not ids:
             if group.text not in additions and group.text not in retained:
-                edits.append(MemoryEdit("add", turn_id, text=group.text))
+                edits.append(
+                    MemoryEdit(
+                        "add", turn_id, text=group.text, source_ids=group.source_ids
+                    )
+                )
                 additions.append(group.text)
         elif len(ids) > 1 or original[ids[0]].text != group.text:
             edits.append(
-                MemoryEdit("replace", turn_id, ids[0], group.text, replaced_ids=ids)
+                MemoryEdit(
+                    "replace",
+                    turn_id,
+                    ids[0],
+                    group.text,
+                    replaced_ids=ids,
+                    source_ids=group.source_ids,
+                )
             )
     return edits
