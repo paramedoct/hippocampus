@@ -42,19 +42,36 @@ _PROMPT = """한국어 기억을 통합한다. 기존 기억과 새 요약을 �
 
 
 def _consolidate(
-    ollama: Ollama, fresh: Sequence[str], candidates: Sequence[Memory]
-) -> list[MemoryGroup]:
+    ollama: Ollama,
+    fresh: Sequence[str],
+    candidates: Sequence[Memory],
+    forget: Sequence[str],
+    removable: set[int],
+) -> tuple[list[MemoryGroup], list[int]]:
+    schema = dict(_FORMAT)
+    prompt = _PROMPT
+    if removable:
+        schema["properties"] = {
+            **_FORMAT["properties"],
+            "remove_ids": {
+                "type": "array",
+                "items": {"type": "integer", "enum": sorted(removable)},
+            },
+        }
+        schema["required"] = ["groups", "remove_ids"]
+        prompt += " 명시적으로 삭제 요청한 기억 전체만 remove_ids에 넣고 나머지는 보존한다. 일부만 지우면 나머지를 groups에 작성한다."
     payload = json.dumps(
         {
             "new_summary": fresh,
+            "삭제요청": forget,
             "existing_memories": [{"id": n.id, "text": n.text} for n in candidates],
         },
         ensure_ascii=False,
     )
     reply = ollama.chat(
-        [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
+        [{"role": "system", "content": prompt}, {"role": "user", "content": payload}],
         temperature=0,
-        response_format=_FORMAT,
+        response_format=schema,
         max_tokens=2048,
         context_tokens=max(4096, len((_PROMPT + payload).encode()) + 2048),
     )
@@ -65,9 +82,20 @@ def _consolidate(
     except ValueError as error:
         raise OllamaError("Invalid memory consolidation") from error
     groups = result.get("groups") if isinstance(result, dict) else None
-    if not isinstance(groups, list) or not groups or set(result) != {"groups"}:
+    removed = result.get("remove_ids", []) if isinstance(result, dict) else []
+    if (
+        not isinstance(removed, list)
+        or not all(type(i) is int and i in removable for i in removed)
+        or len(set(removed)) != len(removed)
+    ):
+        raise OllamaError("Invalid removal targets")
+    if (
+        not isinstance(groups, list)
+        or not (groups or removed)
+        or set(result) != set(schema["required"])
+    ):
         raise OllamaError("Invalid memory groups")
-    known = {n.id for n in candidates}
+    known = {n.id for n in candidates} - set(removed)
     output = []
     for group in groups:
         if not isinstance(group, dict) or set(group) != {"source_ids", "text"}:
@@ -82,23 +110,29 @@ def _consolidate(
         ):
             raise OllamaError("Invalid memory group")
         output.append(MemoryGroup(tuple(ids), text.strip()))
-    return output
+    return output, removed
 
 
 def plan_passages(
-    ollama: Ollama, store: MemoryStore, passages: Sequence[str], turn_id: int
+    ollama: Ollama,
+    store: MemoryStore,
+    passages: Sequence[str],
+    turn_id: int,
+    *,
+    forget: Sequence[str] = (),
 ) -> list[MemoryEdit]:
     notes = store.notes()
     original = {n.id: n for n in notes}
     existing = {n.text for n in notes}
     fresh = [p for p in dict.fromkeys(passages) if p not in existing]
-    if not fresh:
+    if not fresh and not forget:
         return []
     threshold = float(os.getenv("HIPPOCAMPUS_CONSOLIDATION_MIN_SCORE", "0.2"))
     ranked = {}
     pending = []
     additions = []
-    for text in fresh:
+    removable: set[int] = set()
+    for text in [*fresh, *forget]:
         scores = (
             store.score_passages(ollama, text, [(n, n.text) for n in notes])
             if notes
@@ -113,10 +147,13 @@ def plan_passages(
             reverse=True,
         )[:4]
         if hits:
-            pending.append(text)
+            if text in forget:
+                removable.update(key for _, key in hits)
+            else:
+                pending.append(text)
             for score, key in hits:
                 ranked[key] = max(score, ranked.get(key, score))
-        else:
+        elif text not in forget:
             additions.append(text)
         ollama.debug(
             "memory.consolidation_candidates",
@@ -126,12 +163,13 @@ def plan_passages(
             },
         )
     edits = [MemoryEdit("add", turn_id, text=t) for t in additions]
-    if not pending:
+    if not pending and not removable:
         return edits
     candidates = [
         original[k] for k in sorted(ranked, key=ranked.__getitem__, reverse=True)
     ]
-    groups = _consolidate(ollama, pending, candidates)
+    groups, removed = _consolidate(ollama, pending, candidates, forget, removable)
+    edits.extend(MemoryEdit("remove", turn_id, key) for key in removed)
     # Assign each old row at most once. Further outputs of a split get new rows.
     consumed = set()
     for group in groups:

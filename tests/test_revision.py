@@ -13,6 +13,19 @@ from ollama_client import Reply
 
 
 class RevisionTests(unittest.TestCase):
+    def test_removal_requires_explicit_request_and_scoped_target(self):
+        from ollama_client import OllamaError
+
+        self.store.notes.return_value = [Memory(7, "user", "", "Old")]
+        self.store.score_passages.side_effect = lambda *_: [0.9]
+        self.model.chat.return_value = Reply('{"groups":[],"remove_ids":[7]}', None)
+        with self.assertRaises(OllamaError):
+            plan_passages(self.model, self.store, ["Other"], 9)
+        self.assertEqual(
+            plan_passages(self.model, self.store, [], 9, forget=["Forget Old"]),
+            [MemoryEdit("remove", 9, 7)],
+        )
+
     def test_ranked_candidate_limit(self):
         self.store.notes.return_value = [
             Memory(i, "user", "", str(i)) for i in range(1, 7)

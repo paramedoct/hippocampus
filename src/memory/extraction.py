@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from memory.compaction import compact_passages
+from memory.compaction import summarize
 from memory.revision import plan_passages
 from memory.store import MemoryStore
 from memory.types import MemoryEdit, SourceTurn
@@ -15,7 +15,7 @@ def consolidate_conversation(
     store: MemoryStore,
 ) -> list[MemoryEdit]:
     ollama.debug("memory.consolidation_stage", stage="summary", status="running")
-    passages = compact_passages(ollama, turns, store.zone)
+    passages, forget = summarize(ollama, turns, store.zone)
     ollama.debug(
         "memory.consolidation_stage",
         stage="summary",
@@ -24,7 +24,7 @@ def consolidate_conversation(
     )
     ollama.debug("memory.consolidation_stage", stage="revision", status="running")
     passages = store.filter_pending(turns[-1][0].id, passages)
-    edits = plan_passages(ollama, store, passages, turns[-1][0].id)
+    edits = plan_passages(ollama, store, passages, turns[-1][0].id, forget=forget)
     ollama.debug(
         "memory.consolidation_stage",
         stage="revision",
