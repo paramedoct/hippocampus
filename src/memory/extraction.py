@@ -22,7 +22,7 @@ def consolidate_conversation(
         "memory.consolidation_stage",
         stage="summary",
         status="complete",
-        passage_count=len(passages),
+        detail={"text": "\n".join(passages)},
     )
     ollama.debug("memory.consolidation_stage", stage="revision", status="running")
     passages = store.filter_pending(turns[-1][0].id, passages)
@@ -31,7 +31,7 @@ def consolidate_conversation(
         "memory.consolidation_stage",
         stage="revision",
         status="complete",
-        changes=len(edits),
+        detail={"changes": len(edits)},
     )
     return [
         replace(

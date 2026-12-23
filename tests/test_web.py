@@ -182,7 +182,7 @@ class WebSessionTest(unittest.TestCase):
                     server.shutdown()
                     thread.join()
 
-    def test_background_trace_omits_private_payloads(self) -> None:
+    def test_background_reasoning_stream_keeps_the_structured_reply(self) -> None:
         events: list[dict[str, object]] = []
         ollama = Ollama(
             "http://localhost",
@@ -194,7 +194,8 @@ class WebSessionTest(unittest.TestCase):
             think=True,
         )
         chunks = BytesIO(
-            b'{"message":{"thinking":"Private","content":"{}"},"done":true,"done_reason":"stop"}'
+            b'{"message":{"thinking":"Compare the two notes."},"done":false}\n'
+            b'{"message":{"content":"{}"},"done":true,"done_reason":"stop"}\n'
         )
         with patch("ollama_client.urlopen", return_value=chunks):
             reply = ollama.chat(
@@ -205,9 +206,9 @@ class WebSessionTest(unittest.TestCase):
         self.assertEqual(reply.text, "{}")
         self.assertEqual(
             [event["event"] for event in events],
-            ["ollama.request", "ollama.response"],
+            ["ollama.request", "ollama.thinking", "ollama.response"],
         )
-        self.assertFalse(any("context" in event for event in events))
+        self.assertEqual(events[1]["context"], {"text": "Compare the two notes."})
 
     def test_model_tool_call_only_streams_the_reply_with_memory(self) -> None:
         received: list[str | None] = []
@@ -335,6 +336,7 @@ class WebSessionTest(unittest.TestCase):
         )
         previous = "The user enjoys sketching."
         facts = (*user_facts, summary)
+        compacted_conversation = "\n".join(facts)
         stages: list[str] = []
 
         def respond(
@@ -361,20 +363,13 @@ class WebSessionTest(unittest.TestCase):
                 stages.append("compact conversation")
                 self.assertIn("format", payload)
                 return {"message": {"content": json.dumps({"passages": facts})}}
-            if payload.get("tools"):
-                self.assertFalse(payload["stream"])
+            if payload.get("format"):
                 value = json.loads(content)["new_fact"]
                 return {
                     "message": {
-                        "content": "",
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": "add_memory",
-                                    "arguments": {"passage": value},
-                                }
-                            }
-                        ],
+                        "content": json.dumps(
+                            {"name": "add_memory", "arguments": {"passage": value}}
+                        )
                     }
                 }
             if content == question:
@@ -434,14 +429,23 @@ class WebSessionTest(unittest.TestCase):
                 )
                 self.assertEqual(stages, ["compact conversation"])
                 started = self.wait_for_event(second, "memory.extraction_started")
-                self.assertFalse(started.get("context"))
-                self.assertFalse(
-                    any(
-                        "context" in event
-                        for event in second.events
-                        if event["scope"] == "background"
-                    )
+                source = started["context"]
+                assert isinstance(source, dict)
+                self.assertEqual(
+                    [(row["user"], row["assistant"]) for row in source["conversation"]],
+                    [(fact, "Okay."), (followup, "Okay.")],
                 )
+                results = [
+                    event["context"]
+                    for event in second.events
+                    if event["event"] == "memory.consolidation_stage"
+                    and event["status"] == "complete"
+                    and isinstance(event.get("context"), dict)
+                ]
+                assert isinstance(results[0], dict)
+                assert isinstance(results[-1], dict)
+                self.assertEqual(results[0]["text"], compacted_conversation)
+                self.assertEqual(results[-1]["changes"], len(facts))
                 self.assertEqual(
                     [note.text for note in second.store.notes()],
                     [*reversed(facts), previous],

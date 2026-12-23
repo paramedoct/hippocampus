@@ -52,6 +52,26 @@ class MemoryWorker:
                     turn_id=turn_id,
                     turns=len(turns),
                     legacy=earlier is not None,
+                    detail={
+                        "conversation": [
+                            {
+                                "id": turn.id,
+                                "spoken_at": turn.spoken_at,
+                                "assistant_spoken_at": turn.assistant_spoken_at,
+                                "user": turn.text,
+                                "assistant": answer,
+                            }
+                            for turn, answer in conversation
+                        ],
+                        "earlier": [
+                            {
+                                "id": turn.id,
+                                "spoken_at": turn.spoken_at,
+                                "user": turn.text,
+                            }
+                            for turn in earlier or ()
+                        ],
+                    },
                 )
                 version = self.store.memory_version()
                 edits = consolidate_conversation(self.ollama, conversation, self.store)

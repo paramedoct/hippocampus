@@ -61,7 +61,7 @@ class Ollama:
                 event,
                 scope=self.trace_scope,
                 turn=self.trace_turn,
-                detail=None if self.trace_scope == "background" else detail,
+                detail=detail,
                 **fields,
             )
 
@@ -283,15 +283,19 @@ class Ollama:
             {
                 "model": self.chat_model,
                 "messages": request_messages,
-                "stream": self.on_chat_chunk is not None
-                and response_format is None
-                and self.trace_scope != "background",
+                "stream": (self.on_chat_chunk is not None and response_format is None)
+                or (
+                    self.think
+                    and self.trace_scope == "background"
+                    and self.trace is not None
+                    and self.trace.context
+                ),
                 "think": self.think,
                 **({"format": response_format} if response_format else {}),
                 **({"tools": tools} if tools else {}),
                 "options": {
                     "num_ctx": context_tokens,
-                    "num_predict": max_tokens if tools or not self.think else -1,
+                    "num_predict": -1 if self.think else max_tokens,
                     "temperature": temperature,
                     "seed": seed,
                 },
