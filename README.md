@@ -1,4 +1,4 @@
 ## HIPPOCAMPUS
 - Persistent memory through recursive compaction
-- Entity memory
+- Passage memory
 <br></br>
