@@ -172,12 +172,19 @@ def plan_passages(
     groups, removed = _consolidate(ollama, pending, candidates, forget, removable)
     edits.extend(MemoryEdit("remove", turn_id, key) for key in removed)
     # Assign each old row at most once. Further outputs of a split get new rows.
-    consumed = set()
+    preserved = {
+        g.source_ids[0]
+        for g in groups
+        if len(g.source_ids) == 1 and original[g.source_ids[0]].text == g.text
+    }
+    consumed = preserved.copy()
+    targeted = {i for group in groups for i in group.source_ids}
+    retained = {n.text for n in notes if n.id in preserved or n.id not in targeted}
     for group in groups:
         ids = tuple(i for i in group.source_ids if i not in consumed)
         consumed.update(ids)
         if not ids:
-            if group.text not in additions:
+            if group.text not in additions and group.text not in retained:
                 edits.append(MemoryEdit("add", turn_id, text=group.text))
                 additions.append(group.text)
         elif len(ids) > 1 or original[ids[0]].text != group.text:

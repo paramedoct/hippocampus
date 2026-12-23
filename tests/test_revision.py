@@ -28,6 +28,29 @@ class RevisionTests(unittest.TestCase):
             [MemoryEdit("remove", 9, 7)],
         )
 
+    def test_echoed_candidate_keeps_its_id(self):
+        self.store.notes.return_value = [
+            Memory(1, "user", "", "Old"),
+            Memory(2, "user", "", "Other"),
+        ]
+        self.store.score_passages.side_effect = lambda *_: [0.8, 0.7]
+        self.model.chat.return_value = Reply(
+            json.dumps(
+                {
+                    "groups": [
+                        {"source_ids": [1], "text": "New"},
+                        {"source_ids": [1], "text": "Old"},
+                        {"source_ids": [], "text": "Other"},
+                    ]
+                }
+            ),
+            None,
+        )
+        self.assertEqual(
+            plan_passages(self.model, self.store, ["New"], 9),
+            [MemoryEdit("add", 9, text="New")],
+        )
+
     def test_ranked_candidate_limit(self):
         self.store.notes.return_value = [
             Memory(i, "user", "", str(i)) for i in range(1, 7)
