@@ -64,10 +64,17 @@ def recall(
 
 
 def recall_passages(
-    store: MemoryStore, ollama: Ollama, query: str, min_score: float, budget: int
+    store: MemoryStore,
+    ollama: Ollama,
+    query: str,
+    min_score: float,
+    budget: int,
+    *,
+    excluded_texts: set[str] | None = None,
 ) -> list[str]:
     started = perf_counter()
-    passages = [(note, note.text) for note in store.notes()]
+    excluded = excluded_texts or set()
+    passages = [(note, note.text) for note in store.notes() if note.text not in excluded]
     if not passages:
         return []
     try:

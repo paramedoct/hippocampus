@@ -29,6 +29,34 @@ class SearchTests(unittest.TestCase):
 
 
 class RecallTests(unittest.TestCase):
+    def test_recall_passages_excludes_memory_already_in_context(self) -> None:
+        from memory.recall.retrieval import recall_passages
+        from ollama_client import Reply
+
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "test.db")
+            ollama = Mock(embedding_model="model")
+            ollama.embed.return_value = (1.0, 0.0)
+            ollama.embed_many.return_value = [(1.0, 0.0)]
+            ollama.chat.return_value = Reply("answer", None)
+            store.remember(
+                ollama,
+                "user",
+                "2026-01-01",
+                "Mira teaches music.",
+            )
+
+            passages = recall_passages(
+                store,
+                ollama,
+                "What does Mira teach?",
+                0.2,
+                1200,
+                excluded_texts={"Mira teaches music."},
+            )
+
+            self.assertEqual(passages, [])
+
     def test_direct_recall_uses_passages_and_no_tools(self) -> None:
         from memory.recall.retrieval import respond_with_retrieval
         from ollama_client import Reply

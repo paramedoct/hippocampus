@@ -8,7 +8,9 @@ from time import perf_counter
 from conversation.context import (
     DEFAULT_SYSTEM_PROMPT,
     MAX_MESSAGE_BYTES,
+    append_recalled_context,
     build_messages,
+    recalled_memory_texts,
     split_system_prompt,
 )
 from memory.recall.routing import (
@@ -106,6 +108,7 @@ def respond_with_memory(
             select,
             multiple=len(lookups) > 1,
             review=selector is None,
+            excluded_texts=recalled_memory_texts(history),
         )
         for arguments in lookups
     ]
@@ -113,6 +116,10 @@ def respond_with_memory(
     excerpts = [result["past_excerpt"] for result in results]
     reference = "\n\n".join(
         str(item["text"]) for item in excerpts if isinstance(item, dict)
+    )
+    append_recalled_context(
+        history,
+        [str(item["text"]) for item in excerpts if isinstance(item, dict)],
     )
     return continue_with_memory(
         ollama,
@@ -133,6 +140,7 @@ def lookup_memory(
     *,
     multiple: bool,
     review: bool,
+    excluded_texts: set[str] | None = None,
 ) -> dict[str, object]:
     query = arguments.get("query")
     result: dict[str, object] = {"query": query, "past_excerpt": None}
@@ -187,9 +195,17 @@ def lookup_memory(
     memory = None
     decision = "error"
     try:
-        matches = store.search(
-            ollama, query, date_filter=date_filter, entity=entity, weekdays=weekdays
-        )
+        matches = [
+            match
+            for match in store.search(
+                ollama,
+                query,
+                date_filter=date_filter,
+                entity=entity,
+                weekdays=weekdays,
+            )
+            if match.memory.text not in (excluded_texts or set())
+        ]
         memory, decision = choose_memory(scope, query, matches, selector)
         if review and matches and decision in ("below_min_score", "ambiguous_scores"):
             memory = review_matches(ollama, query, matches)

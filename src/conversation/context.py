@@ -6,6 +6,7 @@ MAX_MESSAGE_BYTES = 1000
 RECENT_TURNS = 3
 SESSION_HISTORY_BYTES = 10_000
 SESSION_HISTORY_AFTER_TRIM_BYTES = 7_500
+RECALLED_MEMORY_PREFIX = "[recalled memory]\n"
 
 
 def recent_history(history: list[Message]) -> list[Message]:
@@ -16,15 +17,36 @@ def recent_history(history: list[Message]) -> list[Message]:
 
 
 def trim_session_history(history: list[Message]) -> list[Message]:
-    sizes = [len(message["content"].encode()) for message in history]
+    persistent = [message for message in history if message["role"] == "system"]
+    dialogue = [message for message in history if message["role"] != "system"]
+    sizes = [len(message["content"].encode()) for message in dialogue]
     total = sum(sizes)
     if total <= SESSION_HISTORY_BYTES:
-        return history
+        return [*persistent, *dialogue]
     start = 0
-    while total > SESSION_HISTORY_AFTER_TRIM_BYTES and start + 2 < len(history):
+    while total > SESSION_HISTORY_AFTER_TRIM_BYTES and start + 2 < len(dialogue):
         total -= sizes[start] + sizes[start + 1]
         start += 2
-    return history[start:]
+    return [*persistent, *dialogue[start:]]
+
+
+def recalled_memory_texts(history: list[Message]) -> set[str]:
+    return {
+        message["content"][len(RECALLED_MEMORY_PREFIX) :]
+        for message in history
+        if message["role"] == "system"
+        and message["content"].startswith(RECALLED_MEMORY_PREFIX)
+    }
+
+
+def append_recalled_context(history: list[Message], passages: list[str]) -> None:
+    existing = recalled_memory_texts(history)
+    for passage in passages:
+        if passage and passage not in existing:
+            history.append(
+                {"role": "system", "content": f"{RECALLED_MEMORY_PREFIX}{passage}"}
+            )
+            existing.add(passage)
 
 
 DEFAULT_SYSTEM_PROMPT = "한국어로 대화하세요."

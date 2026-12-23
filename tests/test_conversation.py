@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.request import Request
 
-from conversation.context import trim_session_history
+from conversation.context import append_recalled_context, trim_session_history
 from conversation.session import TurnInput, run_conversation
 from events import Trace
 from memory import Match, Memory, MemoryStore
@@ -28,6 +28,34 @@ def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, ob
 
 
 class ConversationTest(unittest.TestCase):
+    def test_recalled_memory_is_added_to_session_context_once(self) -> None:
+        history: list[Message] = []
+
+        append_recalled_context(history, ["Mira teaches music."])
+        append_recalled_context(history, ["Mira teaches music."])
+
+        self.assertEqual(
+            history,
+            [{"role": "system", "content": "[recalled memory]\nMira teaches music."}],
+        )
+
+    def test_recalled_memory_survives_history_trimming(self) -> None:
+        history: list[Message] = [
+            {"role": "system", "content": "[recalled memory]\nMira teaches music."}
+        ]
+        for _ in range(6):
+            history.extend(
+                (
+                    {"role": "user", "content": "a" * 1000},
+                    {"role": "assistant", "content": "b" * 1000},
+                )
+            )
+
+        trimmed = trim_session_history(history)
+
+        self.assertEqual(trimmed[0], history[0])
+        self.assertEqual(trimmed[1:], history[7:])
+
     def test_removal_is_separate_from_summary(self):
 
         with tempfile.TemporaryDirectory() as directory:
