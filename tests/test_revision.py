@@ -21,6 +21,8 @@ class RevisionTests(unittest.TestCase):
         self.model.chat.return_value = Reply('{"groups":[],"remove_ids":[7]}', None)
         with self.assertRaises(OllamaError):
             plan_passages(self.model, self.store, ["Other"], 9)
+        with self.assertRaises(OllamaError):
+            plan_passages(self.model, self.store, ["Other"], 9, forget=["Forget Old"])
         self.assertEqual(
             plan_passages(self.model, self.store, [], 9, forget=["Forget Old"]),
             [MemoryEdit("remove", 9, 7)],

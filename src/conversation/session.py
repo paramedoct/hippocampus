@@ -108,9 +108,12 @@ def run_conversation(
                 detail={"history": history, "current": current},
             )
             read_only = False
+            removal_request = False
             if recall_router is None and recall_selector is None:
-                lookup, read_only = (
-                    recall_intent(client, current) if store.notes() else (True, False)
+                lookup, read_only, removal_request = (
+                    recall_intent(client, current)
+                    if store.notes()
+                    else (True, False, False)
                 )
                 client.debug(
                     "memory.recall",
@@ -144,6 +147,7 @@ def run_conversation(
                 current,
                 answer.text,
                 read_only=read_only,
+                removal_request=removal_request,
                 assistant_used_memory=answer.used_memory,
                 spoken_at=request.spoken_at,
             )

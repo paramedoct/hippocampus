@@ -39,6 +39,7 @@ class SourceTurn:
     spoken_at: str
     assistant_spoken_at: str | None = None
     assistant_used_memory: bool = False
+    removal_request: bool = False
 
 
 @dataclass(frozen=True)

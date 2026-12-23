@@ -92,6 +92,7 @@ def _consolidate(
     if (
         not isinstance(groups, list)
         or not (groups or removed)
+        or (fresh and not groups)
         or set(result) != set(schema["required"])
     ):
         raise OllamaError("Invalid memory groups")
