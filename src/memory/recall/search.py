@@ -105,5 +105,10 @@ def recall_passages(
         bytes_used=used,
         elapsed_ms=round((perf_counter() - started) * 1000, 1),
         detail={"query": query, "passages": ordered},
+        candidates=[
+            {"id": note.id, "score": round(semantic[i], 4), "reference": text}
+            for i, (note, text) in enumerate(passages)
+            if semantic[i] >= min_score
+        ],
     )
     return ordered
