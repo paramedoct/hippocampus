@@ -88,10 +88,7 @@ class CompactTests(unittest.TestCase):
             '{"passages":["First. Second.", "Third."]}', None
         )
         turn = SourceTurn(1, "New fact", "2026-12-23T00:00:00Z")
-        self.assertEqual(
-            compact_passages(model, [(turn, None)], ZoneInfo("UTC")),
-            ["First. Second.", "Third."],
-        )
+        self.assertEqual(compact_passages(model, [(turn, None)], ZoneInfo("UTC")), ["First.", "Second.", "Third."])
         self.assertNotIn(
             "maxItems",
             model.chat.call_args.kwargs["response_format"]["properties"]["passages"],
