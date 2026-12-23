@@ -336,7 +336,7 @@ class WebSessionTest(unittest.TestCase):
         )
         previous = "The user enjoys sketching."
         facts = (*user_facts, summary)
-        compacted_conversation = "\n".join(facts)
+        compacted_conversation = "\n".join("User — " + v for v in facts)
         stages: list[str] = []
 
         def respond(
@@ -356,15 +356,25 @@ class WebSessionTest(unittest.TestCase):
             messages = payload["messages"]
             assert isinstance(messages, list)
             content = messages[-1]["content"]
-            if content.startswith("사용자:"):
+            if "passages" in payload.get("format", {}).get("properties", {}):
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
                 self.assertIn("Okay.", content)
                 stages.append("compact conversation")
                 self.assertIn("format", payload)
-                return {"message": {"content": json.dumps({"passages": facts})}}
+                return {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "passages": [
+                                    {"subject": "User", "description": v} for v in facts
+                                ]
+                            }
+                        )
+                    }
+                }
             if payload.get("format"):
-                value = json.loads(content)["new_fact"]
+                value = json.loads(content)["new_fact"].removeprefix("User — ")
                 return {
                     "message": {
                         "content": json.dumps(

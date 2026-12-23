@@ -221,7 +221,10 @@ class EntityMemoryTest(unittest.TestCase):
         before = store.notes()
         model = Mock()
         model.chat.side_effect = [
-            Reply('{"passages": ["Meeting at four.", "Meeting at six."]}', None),
+            Reply(
+                '{"passages":[{"subject":"User","description":"Meeting at four."},{"subject":"User","description":"Meeting at six."}]}',
+                None,
+            ),
             Reply("[99]", None),
         ]
         with self.assertRaises(OllamaError):

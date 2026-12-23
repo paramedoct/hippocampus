@@ -17,6 +17,40 @@ def call(name: str, **args: object) -> Reply:
 
 
 class RevisionTests(unittest.TestCase):
+    def test_one_experience_survives_extraction_and_storage(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "notes.db")
+            for text in (
+                "I went to Cedar Bakery.",
+                "The bread was warm.",
+                "I will return on Monday.",
+            ):
+                store.save_turn(text, "Okay.")
+            store.start_conversation()
+            turns, _ = store.pending_conversation()
+            passage = "The user enjoyed warm bread at Cedar Bakery. They plan to return on Monday."
+            self.model.chat.side_effect = [
+                Reply(
+                    json.dumps(
+                        {"passages": [{"subject": "User", "description": passage}]}
+                    ),
+                    None,
+                ),
+                Reply(
+                    json.dumps(
+                        {"name": "add_memory", "arguments": {"passage": passage}}
+                    ),
+                    None,
+                ),
+            ]
+            version = store.memory_version()
+            edits = consolidate_conversation(self.model, turns, store)
+            self.assertTrue(
+                store.finish_passages([turn for turn, _ in turns], version, edits)
+            )
+            self.assertEqual([note.text for note in store.notes()], [passage])
+            self.assertEqual(self.model.chat.call_count, 2)
+
     def setUp(self) -> None:
         self.model = Mock(embedding_model="offline")
         self.store = Mock()
@@ -139,7 +173,12 @@ class RevisionTests(unittest.TestCase):
             model.embed.return_value = (1.0,)
             model.embed_many.return_value = [(1.0,), (1.0,)]
             model.chat.side_effect = [
-                Reply(json.dumps({"passages": [fresh]}), None),
+                Reply(
+                    json.dumps(
+                        {"passages": [{"subject": "User", "description": fresh}]}
+                    ),
+                    None,
+                ),
                 call("split", id="m1", passages=[fresh, other]),
             ]
             edits = consolidate_conversation(model, turns, store)

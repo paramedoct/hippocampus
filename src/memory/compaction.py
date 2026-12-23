@@ -6,15 +6,11 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from memory.temporal import CLOCK_PATTERN, DATE_PATTERN, clock_from_match, event_time_from_excerpt
-from memory.types import SourceTurn, split_passages
+from memory.temporal import DATE_PATTERN, event_time_from_excerpt
+from memory.types import SourceTurn
 from ollama_client import Ollama, OllamaError
 
-_PROMPT = """대화에서 새로 알게 된 사실을 한국어 문장 배열로 기록한다.
-배열 원소 하나에 한 가지 사실만 쓴다. 서로 다른 사건을 접속사로 연결하지 않는다.
-주어는 구체적인 사건이나 사람 이름으로 쓴다. 일인칭은 사용자로 바꾼다.
-이름, 날짜, 시각, 장소, 부정, 감정, 약속을 보존한다. 정정은 최신 값만 쓴다.
-단순 회상 질문과 그 답, 실패 안내, 지시는 제외한다. 새 사실이 없으면 빈 배열이다."""
+_PROMPT = """발화자와 사건의 당사자를 구분해 제3자 관점의 한국어 기록으로 작성한다. 사용자가 자기 경험을 말하면 주어는 사용자, 다른 사람의 경험을 전하면 주어는 해당 인물이다. 각 기록 첫 문장에 당사자를 명시한다. 같은 경험의 상황, 감상, 계획은 하나의 문단에 통합한다. 독립된 주제만 분리한다. 도우미의 제안과 질문은 기록하지 않는다. 정보가 없으면 빈 배열이다. subject는 사용자 또는 인물의 이름이다. description은 subject를 주어로 명시한 완전한 문단이다. 재방문 계획도 방문 경험에 포함한다."""
 _PERIOD = re.compile(
     r"(?<![가-힣])(지난|이번|다음)\s*(주|달)(?=$|[^가-힣]|[에은는이가지도부까의])"
 )
@@ -45,8 +41,7 @@ def _dated(text: str, spoken_at: str, zone: ZoneInfo) -> str:
 
 
 def _compact_context(ollama: Ollama, payload: str) -> list[str]:
-    limit = len(split_passages(payload)) + len(re.findall(r",|고 |며 |지만 | and ", payload))
-    payload = payload.rstrip() + "\n\n사용자가 말한 사실을 기록해."
+    payload = "누가 무엇을 했는지 한 주제당 한 문단으로 요약하라.\n" + payload.rstrip()
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,
@@ -54,9 +49,16 @@ def _compact_context(ollama: Ollama, payload: str) -> list[str]:
             "type": "object",
             "properties": {
                 "passages": {
-                    "maxItems": limit,
                     "type": "array",
-                    "items": {"type": "string", "minLength": 1},
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "subject": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["subject", "description"],
+                        "additionalProperties": False,
+                    },
                 }
             },
             "required": ["passages"],
@@ -73,11 +75,18 @@ def _compact_context(ollama: Ollama, payload: str) -> list[str]:
     if not isinstance(result, dict) or set(result) != {"passages"}:
         raise OllamaError("Invalid memory summary")
     lines = result["passages"]
-    if not isinstance(lines, list) or not all(
-        isinstance(line, str) and line.strip() for line in lines
-    ):
+    if not isinstance(lines, list):
         raise OllamaError("Invalid passage array")
-    return [part for line in lines for part in split_passages(line)]
+    passages = []
+    for item in lines:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"subject", "description"}
+            or not all(isinstance(v, str) and v.strip() for v in item.values())
+        ):
+            raise OllamaError("Missing subject or description")
+        passages.append(f"{item['subject'].strip()} — {item['description'].strip()}")
+    return passages
 
 
 def compact_dialogue(
@@ -94,7 +103,11 @@ def compact_passages(
     for turn, answer in turns:
         for role, text, stamp in (
             ("사용자", turn.text, turn.spoken_at),
-            ("나", answer, turn.assistant_spoken_at or turn.spoken_at),
+            (
+                "도우미",
+                None if turn.assistant_used_memory else answer,
+                turn.assistant_spoken_at or turn.spoken_at,
+            ),
         ):
             if not text:
                 continue
@@ -110,14 +123,4 @@ def compact_passages(
     passages: list[str] = []
     for chunk in chunks:
         passages.extend(_compact_context(ollama, chunk))
-    user_clocks = {
-        clock_from_match(match)
-        for turn, _ in turns
-        for match in CLOCK_PATTERN.finditer(turn.text)
-    } - {None}
-    if user_clocks:
-        passages = [
-            passage for passage in passages
-            if all(clock_from_match(match) in user_clocks for match in CLOCK_PATTERN.finditer(passage))
-        ]
     return passages

@@ -10,17 +10,22 @@ from ollama_client import Reply
 class CompactTests(unittest.TestCase):
     def test_compact_both_speakers(self) -> None:
         o = Mock()
-        o.chat.return_value = Reply('{"passages": ["Two speakers."]}', None)
+        o.chat.return_value = Reply(
+            '{"passages":[{"subject":"User","description":"Two speakers."}]}', None
+        )
         turns = [
             (SourceTurn(1, "오늘 요즘 다음 주", "2026-12-21T14:59:00Z"), "answer"),
             (SourceTurn(2, "오늘 지난달", "2026-12-21T15:01:00Z"), None),
         ]
         self.assertEqual(
-            compact_dialogue(o, turns, ZoneInfo("Asia/Seoul")), "Two speakers."
+            compact_dialogue(o, turns, ZoneInfo("Asia/Seoul")), "User — Two speakers."
         )
         o.chat.assert_called_once()
         schema = o.chat.call_args.kwargs["response_format"]
-        self.assertEqual(schema["properties"]["passages"]["items"]["minLength"], 1)
+        self.assertEqual(
+            schema["properties"]["passages"]["items"]["required"],
+            ["subject", "description"],
+        )
         for value in [
             "2026-12-21",
             "2026-12-22",
@@ -33,7 +38,9 @@ class CompactTests(unittest.TestCase):
 
     def test_long_turn(self) -> None:
         o = Mock()
-        o.chat.return_value = Reply('{"passages": ["summary"]}', None)
+        o.chat.return_value = Reply(
+            '{"passages":[{"subject":"User","description":"summary"}]}', None
+        )
         compact_dialogue(
             o,
             [
@@ -57,11 +64,12 @@ class CompactTests(unittest.TestCase):
         o = Mock()
         turns = [(SourceTurn(1, "x" * 7000, "2026-01-01T00:00:00Z"), None)]
         o.chat.side_effect = [
-            Reply('{"passages": ["First."]}', None),
-            Reply('{"passages": ["Second."]}', None),
+            Reply('{"passages":[{"subject":"User","description":"First."}]}', None),
+            Reply('{"passages":[{"subject":"User","description":"Second."}]}', None),
         ]
         self.assertEqual(
-            compact_passages(o, turns, ZoneInfo("UTC")), ["First.", "Second."]
+            compact_passages(o, turns, ZoneInfo("UTC")),
+            ["User — First.", "User — Second."],
         )
         self.assertEqual(o.chat.call_count, 2)
         o.chat.side_effect = [
@@ -71,7 +79,7 @@ class CompactTests(unittest.TestCase):
         self.assertEqual(compact_passages(o, turns, ZoneInfo("UTC")), [])
         for reply in (
             Reply('{"passages": [1]}', None),
-            Reply('{"passages": [" "]}', None),
+            Reply('{"passages":[{"subject":"User","description":" "}]}', None),
             Reply("Extra.\n  NO_MEMORY", None),
             Reply(" ", None),
             Reply("abc", None, done_reason="length"),
@@ -85,7 +93,11 @@ class CompactTests(unittest.TestCase):
 
         model = Mock()
         model.chat.return_value = Reply(
-            '{"passages":["First. Second.", "Third."]}', None
+            '{"passages":[{"subject":"User","description":"First. Second."},{"subject":"User","description":"Third."}]}',
+            None,
         )
         turn = SourceTurn(1, "New fact", "2026-12-23T00:00:00Z")
-        self.assertEqual(compact_passages(model, [(turn, None)], ZoneInfo("UTC")), ["First.", "Second.", "Third."])
+        self.assertEqual(
+            compact_passages(model, [(turn, None)], ZoneInfo("UTC")),
+            ["User — First. Second.", "User — Third."],
+        )

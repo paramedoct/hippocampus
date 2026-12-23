@@ -94,6 +94,10 @@ class MemoryStore:
                 column[1]
                 for column in connection.execute("PRAGMA table_info(memory_queue)")
             }
+            if "assistant_used_memory" not in queue_columns:
+                connection.execute(
+                    "ALTER TABLE memory_queue ADD COLUMN assistant_used_memory INTEGER NOT NULL DEFAULT 0"
+                )
             if "ready" not in queue_columns:
                 connection.execute(
                     "ALTER TABLE memory_queue ADD COLUMN ready INTEGER NOT NULL DEFAULT 1"
@@ -158,14 +162,15 @@ class MemoryStore:
             ).fetchall()
             queued = connection.execute(
                 """INSERT INTO memory_queue
-                    (text, spoken_at, context, ready, assistant_text, assistant_spoken_at)
-                VALUES (?, ?, ?, 0, ?, ?)""",
+                    (text, spoken_at, context, ready, assistant_text, assistant_spoken_at, assistant_used_memory)
+                VALUES (?, ?, ?, 0, ?, ?, ?)""",
                 (
                     user_text,
                     spoken_at,
                     json.dumps(earlier[::-1]),
-                    None if assistant_used_memory else assistant_text,
-                    None if assistant_used_memory else answered_at,
+                    assistant_text,
+                    answered_at,
+                    assistant_used_memory,
                 ),
             )
             connection.execute(
@@ -215,7 +220,7 @@ class MemoryStore:
         with self._connection() as connection:
             rows = connection.execute(
                 """SELECT id, text, spoken_at, assistant_text, conversation_id, context,
-                assistant_spoken_at
+                assistant_spoken_at, assistant_used_memory
                 FROM memory_queue
                 WHERE ready = 1 AND COALESCE(conversation_id, id) = (
                     SELECT COALESCE(conversation_id, id) FROM memory_queue
@@ -227,7 +232,8 @@ class MemoryStore:
         if rows and rows[0][4] is None:
             earlier = [SourceTurn(*turn) for turn in json.loads(rows[0][5])]
         return [
-            (SourceTurn(row[0], row[1], row[2], row[-1]), row[3]) for row in rows
+            (SourceTurn(row[0], row[1], row[2], row[6], bool(row[7])), row[3])
+            for row in rows
         ], earlier
 
     def notes(self, entity: str | None = None) -> list[Memory]:
