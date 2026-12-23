@@ -400,7 +400,53 @@ function startConsolidation(event) {
   byId("consolidation-empty").hidden = true;
   log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
-  return { id, stages, status, active: null };
+  return { id, stages, status, active: null, candidates: [] };
+}
+
+function addConsolidationRecord(stage, label, text) {
+  const item = make("div", "consolidation-record");
+  item.append(consolidationText(label, text));
+  showStageContent(stage, item);
+  return item.querySelector("h4");
+}
+
+function showCandidates(job, { query, removal, candidates }) {
+  const stage = job.stages.get("revision");
+  addConsolidationRecord(stage, removal ? "Removal request" : "New summary", query);
+  for (const { id, text, score, selected } of candidates) {
+    const label = `#${id} · ${score.toFixed(4)} · `;
+    const title = addConsolidationRecord(stage, label + (selected ? "Sent" : "Excluded"), text);
+    if (selected) job.candidates.push({ id, title, label });
+  }
+}
+
+function editLabel(edit, saved) {
+  const { action, id, source_ids: sources, removed_ids: removed } = edit;
+  const target = id == null ? "New passage" : `#${id}`;
+  const from = sources.map(key => `#${key}`).join(", ");
+  if (action === "remove") return (saved ? "Removed " : "Remove ") + target;
+  if (removed.length) return (saved ? "Merged " : "Merge ") + from + " → " + target;
+  if (action === "add" && sources.length) return "Split " + from + " → " + target;
+  if (action === "add") return saved ? "Added " + target : "Add passage";
+  return (saved ? "Updated " : "Update ") + target;
+}
+
+function showEdits(stage, edits, saved) {
+  if (!edits.length) {
+    showStageContent(stage, make("p", "consolidation-text", "No changes."));
+    return "No changes";
+  }
+  const labels = edits.map(edit => {
+    const label = editLabel(edit, saved);
+    addConsolidationRecord(stage, label, edit.text || "Explicit removal");
+    if (saved && edit.action === "replace") {
+      for (const id of edit.removed_ids) {
+        addConsolidationRecord(stage, `Merged into #${edit.id}`, `#${id} was removed as a separate passage.`);
+      }
+    }
+    return label;
+  });
+  return labels.join(" · ");
 }
 
 function updateConsolidationStage(job, event) {
@@ -412,11 +458,23 @@ function updateConsolidationStage(job, event) {
     return;
   }
   job.active = null;
+  if (event.status === "error") {
+    setStage(stage, "error", "Interrupted");
+    addConsolidationRecord(stage, "Error", event.context?.error || "Consolidation failed.");
+    return;
+  }
   let label = "Complete";
   if (event.stage === "summary" && event.context) {
     showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
   } else if (event.stage === "revision" && event.context) {
     label = event.context.changes ? "Changes prepared" : "No changes";
+    if (event.context.edits) {
+      const used = new Set(event.context.edits.flatMap(edit => edit.source_ids));
+      for (const { id, title, label } of job.candidates) {
+        title.textContent = label + (used.has(id) ? "Used" : "Unchanged");
+      }
+      showEdits(stage, event.context.edits, false);
+    }
     job.status.textContent = "Awaiting save";
   }
   setStage(stage, "complete", label);
@@ -426,17 +484,26 @@ function consumeConsolidation(event) {
   if (event.event.startsWith("memory.extraction_")) consolidationEvent = event;
   if (event.event === "memory.extraction_started") {
     consolidation = startConsolidation(event);
+  } else if (consolidation && event.event === "memory.consolidation_candidates" && event.context) {
+    showCandidates(consolidation, event.context);
   } else if (consolidation && event.event === "memory.consolidation_stage") {
     updateConsolidationStage(consolidation, event);
   } else if (consolidation && event.turn_id === consolidation.id) {
     if (event.event === "memory.extraction_finished") {
-      setStage(consolidation.stages.get("document"), "complete", event.changes ? "Saved" : "No changes");
+      const stage = consolidation.stages.get("document");
+      const label = event.context?.saved ? showEdits(stage, event.context.saved, true)
+        : event.changes ? "Saved" : "No changes";
+      setStage(stage, "complete", label);
       consolidation.status.textContent = event.changes ? "Saved" : "No changes";
       consolidation.status.dataset.state = "complete";
       consolidation = null;
       if (view === "memory") refreshMemory();
     } else if (event.event === "memory.extraction_postponed") {
-      consolidation.status.textContent = `Retry pending · ${event.error_type}`;
+      const retry = event.held ? "On hold" : "Retry pending";
+      const stage = consolidation.stages.get("document");
+      setStage(stage, "skipped", "Not saved · " + retry);
+      addConsolidationRecord(stage, "No changes saved", event.error_type);
+      consolidation.status.textContent = `${retry} · ${event.error_type}`;
       consolidation.status.dataset.state = "error";
       if (consolidation.active) setStage(consolidation.active, "error", "Interrupted");
       consolidation = null;

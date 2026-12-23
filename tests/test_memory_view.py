@@ -7,12 +7,78 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from ollama_client import Ollama
+from ollama_client import Ollama, Reply
 from web.server import WebServer
 from web.session import WebSession
 
 
 class MemoryViewTest(unittest.TestCase):
+    def test_consolidation_details(self) -> None:
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ModuleNotFoundError:
+            self.skipTest("Install Playwright and Chromium for browser tests")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Ollama, "embed", return_value=(1.0,)),
+            patch.object(
+                Ollama, "embed_many", side_effect=lambda xs: [(1.0,)] * len(xs)
+            ),
+            patch.object(
+                Ollama,
+                "chat",
+                side_effect=[
+                    Reply('{"기억":["Friday meeting","Film"]}', None),
+                    Reply(
+                        '{"groups":[{"source_ids":[1,2],"text":"Friday meeting"},{"source_ids":[1],"text":"Film"}]}',
+                        None,
+                    ),
+                ],
+            ),
+            sync_playwright() as playwright,
+        ):
+            client = Ollama("http://localhost", "chat", "embed", 1)
+            session = WebSession(Path(directory) / "test.db", client)
+            for text in ["Monday meeting and film", "Meeting time"]:
+                session.store.remember(
+                    client, "user", "2026-12-22T15:00:00Z", text, entities=(text,)
+                )
+            session.store.save_turn("Friday instead", "Okay")
+            session.store.start_conversation()
+            session.thread.start()
+            with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    browser = playwright.chromium.launch()
+                    page = browser.new_page()
+                    page.goto(f"http://127.0.0.1:{server.server_port}/")
+                    page.click("#tab-consolidation")
+                    job = page.locator(".consolidation-job").first
+                    expect(job).to_contain_text("Merged #1, #2 → #1")
+                    expect(job.locator("details[open]")).to_have_count(0)
+                    for title, text in [
+                        ("Original conversation", "Okay"),
+                        ("Compact conversation", "Friday meeting"),
+                        ("Consolidate memory candidates", "#2 · 1.0000 · Used"),
+                        ("Save passages", "#2 was removed as a separate passage."),
+                    ]:
+                        job.get_by_text(title, exact=True).click()
+                        expect(job.locator("details[open]")).to_contain_text(text)
+                        job.get_by_text(title, exact=True).click()
+                    child = next(n for n in session.store.notes() if n.text == "Film")
+                    expect(job).to_contain_text(f"Split #1 → #{child.id}")
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    job.get_by_text("Save passages", exact=True).click()
+                    self.assertTrue(
+                        job.evaluate("el => el.scrollWidth <= el.clientWidth")
+                    )
+                    browser.close()
+                finally:
+                    session.close()
+                    server.shutdown()
+                    thread.join()
+
     def test_passage_management(self) -> None:
         try:
             from playwright.sync_api import expect, sync_playwright

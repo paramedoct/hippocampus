@@ -105,12 +105,15 @@ def _consolidate(
         ids, text = group["source_ids"], group["text"]
         if (
             not isinstance(ids, list)
-            or not all(type(i) is int and i in known for i in ids)
+            or not all(type(i) is int for i in ids)
             or len(set(ids)) != len(ids)
             or not isinstance(text, str)
             or not text.strip()
         ):
             raise OllamaError("Invalid memory group")
+        for key in ids:
+            if key not in known:
+                raise OllamaError(f"Invalid memory group: unavailable candidate #{key}")
         output.append(MemoryGroup(tuple(ids), text.strip()))
     return output, removed
 

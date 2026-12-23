@@ -6,7 +6,7 @@ from memory.compaction import summarize
 from memory.revision import plan_passages
 from memory.store import MemoryStore
 from memory.types import MemoryEdit, SourceTurn
-from ollama_client import Ollama
+from ollama_client import Ollama, OllamaError
 
 
 def consolidate_conversation(
@@ -24,7 +24,16 @@ def consolidate_conversation(
     )
     ollama.debug("memory.consolidation_stage", stage="revision", status="running")
     passages = store.filter_pending(turns[-1][0].id, passages)
-    edits = plan_passages(ollama, store, passages, turns[-1][0].id, forget=forget)
+    try:
+        edits = plan_passages(ollama, store, passages, turns[-1][0].id, forget=forget)
+    except OllamaError as error:
+        ollama.debug(
+            "memory.consolidation_stage",
+            stage="revision",
+            status="error",
+            detail={"error": str(error)},
+        )
+        raise
     ollama.debug(
         "memory.consolidation_stage",
         stage="revision",
