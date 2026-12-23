@@ -43,38 +43,6 @@ class EntityMemoryTest(unittest.TestCase):
             ["Hello.", "Hi."],
         )
 
-    def test_entity_overview_only_includes_notes_linked_to_that_entity(self) -> None:
-        facts = {
-            "Mira": "Mira works as a vet.",
-            "Felix": "Felix works as a photographer.",
-            "Hana": "Hana works as a baker.",
-            "Orchid": "Orchid has 32 GB of memory.",
-            "Raspberry Pi": "The Raspberry Pi is beside the router.",
-            "VPN Server": "The VPN Server is hosted in Seoul.",
-        }
-        with patch.object(Ollama, "embed", return_value=(1.0, 0.0)):
-            for entity, text in facts.items():
-                self.store.remember(
-                    self.ollama, "user", "2026-01-01", text, entities=(entity,)
-                )
-        for entity, text in facts.items():
-            with (
-                self.subTest(entity=entity),
-                patch.object(Ollama, "chat", return_value=Reply(text, None)) as chat,
-            ):
-                reply, used_memory = respond_with_memory(
-                    self.ollama,
-                    self.store,
-                    [],
-                    f"What do you remember about {entity}?",
-                    0.5,
-                    0.05,
-                )
-                self.assertTrue(used_memory)
-                self.assertEqual(reply.text, text)
-                self.assertTrue(chat.call_args.args[0][0]["content"].endswith(text))
-                self.assertNotIn("tool_result", chat.call_args.kwargs)
-
     def test_trimmed_dialogue_is_queued_only_after_new_chat(self) -> None:
         for index in range(6):
             self.store.save_turn(f"Turn {index}", "Okay.")

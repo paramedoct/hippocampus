@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import asdict
 from datetime import date, datetime
 from time import perf_counter
@@ -15,9 +14,7 @@ from conversation.context import (
 from memory.recall.routing import (
     RecallLookup,
     RecallRouter,
-    allows_recall,
     recall_messages,
-    references_updated_context,
     route_with_tools,
 )
 from memory.recall.selection import (
@@ -38,11 +35,6 @@ from memory.temporal import (
 )
 from ollama_client import Message, Ollama, OllamaError, Reply, ToolCall
 
-_EXPLICIT_ENTITY = re.compile(
-    r"(?i:^(?:what (?:do you remember|do you recall|did i (?:tell you|say)|have i told you) about)\s+)"
-    r"(?P<name>[\w][\w -]*)[?!.]?\s*$"
-)
-
 
 def respond_with_memory(
     ollama: Ollama,
@@ -58,36 +50,18 @@ def respond_with_memory(
 ) -> tuple[Reply, bool]:
     today = datetime.now(store.zone).date()
     messages = build_messages(history, current, system_prompt)
-    overview = _EXPLICIT_ENTITY.fullmatch(current.strip()) if router is None else None
-    if overview:
-        name = overview["name"].strip()
-        call = ToolCall("search_memories", {"query": name, "entity": name})
-        notes = store.notes(name)
-        if notes:
-            return continue_with_memory(
-                ollama,
-                messages,
-                call,
-                "\n\n".join(note.text for note in notes),
-                found=True,
-            ), True
-
     if router is not None:
         lookup = router(history, current)
         planned = [lookup] if isinstance(lookup, RecallLookup) else lookup or ()
         calls = [item.tool_call() for item in planned]
         reply = None
-    elif allows_recall(current):
+    else:
         reply = route_with_tools(ollama, recall_messages(messages, today, store.zone))
         calls = [
             call
             for call in (reply.tool_call, *reply.additional_tool_calls)
             if call is not None
         ]
-    else:
-        reply = None
-        calls = []
-
     lookups: list[dict[str, object]] = []
     seen: set[str] = set()
     for call in calls:
@@ -105,11 +79,6 @@ def respond_with_memory(
                 seen.add(key)
                 lookups.append(arguments)
     source = "model" if router is None else "router"
-    context_update = router is None and references_updated_context(current)
-    fallback: dict[str, object] = {"query": current}
-    if not lookups and context_update:
-        lookups.append(fallback)
-        source = "context_update"
     if not lookups:
         ollama.debug("tool.none")
         ollama.debug("memory.skipped", reason="no_lookup_requested")
@@ -141,23 +110,6 @@ def respond_with_memory(
         for arguments in lookups
     ]
     found = any(result["past_excerpt"] is not None for result in results)
-    if not found and context_update and fallback not in lookups:
-        ollama.debug("memory.retry", reason="context_update")
-        result = lookup_memory(
-            ollama,
-            store,
-            current,
-            today,
-            fallback,
-            select,
-            multiple=False,
-            review=selector is None,
-        )
-        if result["past_excerpt"] is not None:
-            lookups.append(fallback)
-            call = ToolCall("search_memories", {"lookups": lookups})
-            results.append(result)
-            found = True
     excerpts = [result["past_excerpt"] for result in results]
     reference = "\n\n".join(
         str(item["text"]) for item in excerpts if isinstance(item, dict)

@@ -27,31 +27,6 @@ def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, ob
 
 
 class ConversationTest(unittest.TestCase):
-    def test_declarations_are_answered_without_recall_tools_or_search_guidance(
-        self,
-    ) -> None:
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with tempfile.TemporaryDirectory() as directory:
-            store = MemoryStore(Path(directory) / "memory.sqlite3")
-            for current in ("Lumen is my telescope.", "루멘은 내 망원경이야."):
-                with (
-                    self.subTest(current=current),
-                    patch.object(
-                        Ollama, "chat", return_value=Reply("Got it.", None)
-                    ) as chat,
-                    patch.object(MemoryStore, "search") as search,
-                ):
-                    _, recalled = respond_with_memory(
-                        ollama, store, [], current, 0.55, 0.04
-                    )
-                    self.assertFalse(recalled)
-                    search.assert_not_called()
-                    chat.assert_called_once()
-                    self.assertNotIn("tools", chat.call_args.kwargs)
-                    self.assertNotIn(
-                        "search_memories", chat.call_args.args[0][0]["content"]
-                    )
-
     def test_session_context_only_trims_after_the_byte_budget_is_exceeded(self) -> None:
         history: list[Message] = []
         for _ in range(6):
@@ -63,57 +38,6 @@ class ConversationTest(unittest.TestCase):
             )
         self.assertEqual(trim_session_history(history[:10]), history[:10])
         self.assertEqual(trim_session_history(history), history[6:])
-
-    def test_context_update_searches_even_without_a_model_tool_call(self) -> None:
-        current = "John will visit suwon. the promised place is changed."
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        with tempfile.TemporaryDirectory() as directory:
-            store = MemoryStore(Path(directory) / "memory.sqlite3")
-            with (
-                patch.object(
-                    Ollama,
-                    "chat",
-                    side_effect=[Reply("Got it.", None), Reply("Updated.", None)],
-                ) as chat,
-                patch.object(MemoryStore, "search", return_value=[]) as search,
-            ):
-                reply, recalled = respond_with_memory(
-                    ollama, store, [], current, 0.55, 0.04
-                )
-            self.assertTrue(recalled)
-            self.assertEqual(reply.text, "Updated.")
-            self.assertIn("tools", chat.call_args_list[0].kwargs)
-            search.assert_called_once_with(
-                ollama, current, date_filter=None, entity=None, weekdays=set()
-            )
-
-    def test_context_update_retries_an_empty_entity_scoped_search(self) -> None:
-        current = "John will visit Suwon. The promised place has changed."
-        ollama = Ollama("http://localhost", "chat", "embed", 1)
-        note = Memory(1, "user", "2026-01-01", "John planned to visit Seoul.")
-        tool = ToolCall("search_memories", {"query": "John's visit", "entity": "User"})
-        with (
-            tempfile.TemporaryDirectory() as directory,
-            patch.object(
-                Ollama,
-                "chat",
-                side_effect=[Reply("", None, tool_call=tool), Reply("Updated.", None)],
-            ) as chat,
-            patch.object(
-                MemoryStore, "search", side_effect=[[], [Match(note, 0.75)]]
-            ) as search,
-        ):
-            store = MemoryStore(Path(directory) / "memory.sqlite3")
-            reply, recalled = respond_with_memory(
-                ollama, store, [], current, 0.55, 0.04
-            )
-            self.assertTrue(recalled)
-            self.assertEqual(reply.text, "Updated.")
-            self.assertEqual(
-                [call.kwargs["entity"] for call in search.call_args_list],
-                ["User", None],
-            )
-            self.assertIn(note.text, chat.call_args.args[0][0]["content"])
 
     def test_retrieval_preserves_reply_paragraphs_and_output_limit(self) -> None:
         reply = "The zeta function is defined by the series:\n\nζ(s) = ∑ n^(-s)."

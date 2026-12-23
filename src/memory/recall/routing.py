@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date
@@ -9,40 +8,6 @@ from zoneinfo import ZoneInfo
 
 from conversation.context import split_system_prompt
 from ollama_client import Message, Ollama, Reply, ToolCall
-
-_QUESTION_START = re.compile(
-    r"(?:^|[.!?]\s+)(?:(?:who|what|when|where|why|which|how)\b|"
-    r"(?:do|did|does|can|could|would|will|have|has|is|are|was|were)\s+(?:i|you|we|he|she|they|it)\b|"
-    r"(?:please\s+)?(?:tell|remind|show)\s+me\b)",
-    re.IGNORECASE,
-)
-_KOREAN_REQUEST = re.compile(
-    r"(?:알려\s*(?:줘|주세요)|말해\s*(?:줘|주세요)|기억나(?:요|니)?|기억해(?:요|니)|"
-    r"인가요|나요|까요|니|습니까)[.!\s]*$"
-)
-_CONTEXT_UPDATE = re.compile(
-    r"\b(?:the|our|my|that|this)\s+[^.!?\n]{1,80}?\s+"
-    r"(?:(?:(?:has|had)\s+)?changed|(?:(?:has|had) been|is|was|were|are)\s+"
-    r"(?:changed|moved|rescheduled|cancelled|canceled))\b"
-    r"|(?:그때|저번에|전에|기존|원래|약속|일정)[^.!?\n]{0,40}"
-    r"(?:바뀌|바꿨|바꿔|변경됐|변경했|변경되|취소됐|취소했)",
-    re.IGNORECASE,
-)
-
-
-def references_updated_context(current: str) -> bool:
-    return _CONTEXT_UPDATE.search(current) is not None
-
-
-def allows_recall(current: str) -> bool:
-    text = current.strip()
-    return (
-        "?" in text
-        or "？" in text
-        or _QUESTION_START.search(text) is not None
-        or _KOREAN_REQUEST.search(text) is not None
-        or references_updated_context(text)
-    )
 
 
 def memory_tools() -> list[dict[str, object]]:
