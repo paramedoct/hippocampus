@@ -222,7 +222,7 @@ class EntityMemoryTest(unittest.TestCase):
         model = Mock()
         model.chat.side_effect = [
             Reply(
-                '{"passages":[{"subject":"User","description":"Meeting at four."},{"subject":"User","description":"Meeting at six."}]}',
+                '{"text":"Meeting at four.\\nMeeting at six."}',
                 None,
             ),
             Reply("[99]", None),

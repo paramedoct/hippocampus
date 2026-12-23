@@ -31,7 +31,7 @@ class ArchiveTests(unittest.TestCase):
         model = Mock()
         model.chat.side_effect = [
             OllamaError("invalid"),
-            Reply('{"passages":[]}', None),
+            Reply('{"text":""}', None),
         ]
         held, finished = Event(), Event()
 
@@ -157,9 +157,7 @@ class ArchiveTests(unittest.TestCase):
         self.db.finish_turns([first], [], [MemoryEdit("add", first.id, text="old")])
         turns = self.queue()
         o = Mock(embedding_model="unavailable")
-        o.chat.return_value = Reply(
-            '{"passages":[{"subject":"User","description":"fresh"}]}', None
-        )
+        o.chat.return_value = Reply('{"text":"fresh"}', None)
         o.embed.side_effect = OllamaError("embedding service offline")
         with self.assertRaises(OllamaError):
             consolidate_conversation(o, turns, self.db)
@@ -194,13 +192,12 @@ class ArchiveTests(unittest.TestCase):
         self.db.start_conversation()
         turns = MemoryStore(self.db.database).pending_conversation()[0]
         o = Mock()
-        o.chat.return_value = Reply(
-            '{"passages":[{"subject":"User","description":"result"}]}', None
-        )
+        o.chat.return_value = Reply('{"text":"result"}', None)
         compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
         body = o.chat.call_args.args[0][-1]["content"]
-        self.assertIn("2026-12-22", body)
-        self.assertIn("2026-12-23", body)
+        self.assertIn(turns[0][0].spoken_at, body)
+        self.assertIn("Asia/Seoul", body)
+        self.assertEqual(body.count("내일"), 2)
 
     def test_migrate_twice(self) -> None:
         from memory.migration import migrate_passages
@@ -226,14 +223,14 @@ class ArchiveTests(unittest.TestCase):
         from ollama_client import Reply
 
         turn = self.queue()[0][0]
-        edit = MemoryEdit("add", turn.id, text="User — First.")
+        edit = MemoryEdit("add", turn.id, text="First.")
         self.db.finish_passages([turn], self.db.memory_version(), [edit])
         pending = self.queue()
         batch = [pending[0][0]]
         model = Mock(embedding_model="offline")
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
-        summary = '{"passages":[{"subject":"User","description":"First."},{"subject":"User","description":"Independent."}]}'
+        summary = '{"text":"First.\\nIndependent."}'
         model.chat.side_effect = [
             Reply(summary, None),
             Reply("", None, ToolCall("ignore_memory", {})),
@@ -263,11 +260,11 @@ class ArchiveTests(unittest.TestCase):
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
         model.chat.side_effect = [
-            Reply('{"passages":[{"subject":"User","description":"Same."}]}', None),
+            Reply('{"text":"Same."}', None),
             Reply("", None, ToolCall("add_memory", {"passage": "Same."})),
-            Reply('{"passages":[{"subject":"User","description":"Same."}]}', None),
+            Reply('{"text":"Same."}', None),
             Reply("", None, ToolCall("ignore_memory", {})),
-            Reply('{"passages":[]}', None),
+            Reply('{"text":""}', None),
         ]
         for expected_changes in (1, 0, 0):
             turns = self.queue()
@@ -294,7 +291,7 @@ class ArchiveTests(unittest.TestCase):
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
         model.chat.side_effect = [
             Reply(
-                '{"passages":[{"subject":"User","description":"Old first"},{"subject":"User","description":"Old second"}]}',
+                '{"text":"Old first\\nOld second"}',
                 None,
             ),
             Reply(
@@ -349,7 +346,7 @@ class ArchiveTests(unittest.TestCase):
         from ollama_client import Reply
 
         model = Mock()
-        model.chat.return_value = Reply('{"passages":[]}', None)
+        model.chat.return_value = Reply('{"text":""}', None)
         compact_passages(model, [pending], self.db.zone)
         self.assertNotIn("15:00", str(model.chat.call_args))
         self.assertIn("17:00", str(model.chat.call_args))

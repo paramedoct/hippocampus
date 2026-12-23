@@ -31,9 +31,7 @@ class RevisionTests(unittest.TestCase):
             passage = "The user enjoyed warm bread at Cedar Bakery. They plan to return on Monday."
             self.model.chat.side_effect = [
                 Reply(
-                    json.dumps(
-                        {"passages": [{"subject": "User", "description": passage}]}
-                    ),
+                    json.dumps({"text": passage}),
                     None,
                 ),
                 Reply(
@@ -174,9 +172,7 @@ class RevisionTests(unittest.TestCase):
             model.embed_many.return_value = [(1.0,), (1.0,)]
             model.chat.side_effect = [
                 Reply(
-                    json.dumps(
-                        {"passages": [{"subject": "User", "description": fresh}]}
-                    ),
+                    json.dumps({"text": fresh}),
                     None,
                 ),
                 call("split", id="m1", passages=[fresh, other]),
