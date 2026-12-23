@@ -141,14 +141,9 @@ def _match(
         scores[ref] = score
     for key, pos in nlargest(3, scores, key=scores.__getitem__):
         old = parts[key][pos]
-        # An explicit reschedule with an otherwise identical sentence needs
-        # no model call. Distinct dates and conditions remain distinct.
+        # A different clock in the same sentence describes the same slot.
         safe = _can_update(old, fresh)
-        if (
-            safe
-            and CLOCK_PATTERN.search(fresh)
-            and re.search(r"변경|바뀌|바꿨|정정", fresh)
-        ):
+        if safe and CLOCK_PATTERN.search(fresh):
             relation = "update"
         else:
             relation = _relation(model, old, fresh)

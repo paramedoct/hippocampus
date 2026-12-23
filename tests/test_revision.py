@@ -96,12 +96,12 @@ class RevisionTests(unittest.TestCase):
         old = "독서 모임은 오후 3시에 열린다."
         place = "독서 모임 장소는 은하서점이다."
         fresh = "독서 모임은 오후 5시에 열린다."
-        model.chat.side_effect = [relation("extend"), relation("update")]
+        model.chat.side_effect = [relation("extend")]
         self.assertEqual(
             plan_passages(model, store, [old, place, fresh, fresh], 1),
             [MemoryEdit("add", 1, text=fresh + "\n" + place)],
         )
-        self.assertEqual(model.chat.call_count, 2)
+        self.assertEqual(model.chat.call_count, 1)
 
     def test_invalid_or_truncated_decision(self) -> None:
         store, model = Mock(), Mock()
@@ -133,10 +133,7 @@ class RevisionTests(unittest.TestCase):
             store.start_conversation()
             turns, _ = store.pending_conversation()
             model = Mock()
-            model.chat.side_effect = [
-                Reply(json.dumps({"passages": [fresh]}), None),
-                relation("update"),
-            ]
+            model.chat.return_value = Reply(json.dumps({"passages": [fresh]}), None)
             edits = consolidate_conversation(model, turns, store)
             self.assertTrue(
                 store.finish_passages([turns[0][0]], store.memory_version(), edits)
@@ -153,7 +150,7 @@ class RevisionTests(unittest.TestCase):
         for old, action in [
             ("독서 모임은 은하서점에서 오후 3시에 열린다.", "update"),
             ("독서 모임은 오후 3시에 열린다.\n" + "x" * 960, "extend"),
-            ("독서 모임은 오후 3시에 열린다.", "separate"),
+            ("독서 모임은 다음 주 오후 3시에 열린다.", "separate"),
         ]:
             store.notes.return_value = [Memory(1, "user", "", old)]
             model.chat.return_value = relation(action)
@@ -193,7 +190,6 @@ class RevisionTests(unittest.TestCase):
         old = "청록등대 독서 모임은 오후 3시에 열립니다."
         fresh = "청록등대 독서 모임은 오후 5시에 열려."
         store.notes.return_value = [Memory(1, "user", "", old)]
-        model.chat.return_value = relation("update")
         self.assertEqual(
             plan_passages(model, store, [fresh], 2),
             [MemoryEdit("replace", 2, 1, fresh, replaced_ids=(1,))],
