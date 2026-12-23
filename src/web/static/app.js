@@ -34,6 +34,21 @@ let savedPrompt = null;
 let promptEdited = false;
 let promptSaving = false;
 
+const clientStorageKey = "hippocampus-browser-client";
+const clientId = sessionStorage.getItem(clientStorageKey)
+  || (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
+sessionStorage.setItem(clientStorageKey, clientId);
+
+function releaseBrowserClient() {
+  const body = new Blob(
+    [JSON.stringify({ client_id: clientId, connected: false })],
+    { type: "application/json" },
+  );
+  navigator.sendBeacon("/api/presence", body);
+}
+
+window.addEventListener("pagehide", releaseBrowserClient);
+
 function make(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -929,7 +944,10 @@ function renderHostMetrics(metrics) {
 async function poll() {
   const sequence = requestSequence;
   try {
-    const response = await fetch(`/api/state?after=${cursor}`, { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(
+      `/api/state?after=${cursor}&client_id=${encodeURIComponent(clientId)}`,
+      { signal: AbortSignal.timeout(5000) },
+    );
     if (!response.ok) throw new Error("Inspector disconnected.");
     const state = await response.json();
     if (sequence !== requestSequence) return;

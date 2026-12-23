@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from queue import Queue
 from tempfile import NamedTemporaryFile
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 
 from config import MIN_GAP, MIN_SCORE
@@ -24,6 +24,8 @@ from ollama_client import Ollama, OllamaError
 from web.profile import ProfileStore
 
 MAX_SYSTEM_PROMPT_BYTES = 8000
+BROWSER_LEASE_SECONDS = 30.0
+PRESENCE_POLL_SECONDS = 5.0
 
 
 def parse_system_prompt(payload: object) -> str:
@@ -83,9 +85,60 @@ class WebSession:
         self.closed = False
         self.model = ollama.chat_model
         self.embedding_model = ollama.embedding_model
+        self._clients: dict[str, float] = {}
+        self._presence_seen = False
+        self._presence_reset_requested = False
+        self._presence_stop = Event()
+        self._presence_thread: Thread | None = None
         self.trace = Trace(context=True, listener=self._record)
         client = replace(ollama, trace=self.trace, on_chat_chunk=self._receive_chunk)
         self.thread = Thread(target=self._run, args=(client, run), daemon=True)
+
+    def start_presence_monitor(self) -> None:
+        if self._presence_thread is not None:
+            return
+        self._presence_thread = Thread(
+            target=self._monitor_presence, name="browser-presence", daemon=True
+        )
+        self._presence_thread.start()
+
+    def _monitor_presence(self) -> None:
+        while not self._presence_stop.wait(PRESENCE_POLL_SECONDS):
+            self.expire_clients()
+
+    def touch_client(self, client_id: str, *, now: float | None = None) -> None:
+        if not client_id:
+            return
+        with self.lock:
+            self._clients[client_id] = monotonic() if now is None else now
+            self._presence_seen = True
+            self._presence_reset_requested = False
+
+    def release_client(self, client_id: str, *, now: float | None = None) -> bool:
+        with self.lock:
+            self._clients.pop(client_id, None)
+        return self.expire_clients(now=now)
+
+    def expire_clients(self, *, now: float | None = None) -> bool:
+        current = monotonic() if now is None else now
+        with self.lock:
+            self._clients = {
+                client_id: seen
+                for client_id, seen in self._clients.items()
+                if current - seen < BROWSER_LEASE_SECONDS
+            }
+            if (
+                self._clients
+                or not self._presence_seen
+                or self._presence_reset_requested
+            ):
+                return False
+            if self.pending_at is not None or self.closed:
+                return False
+            self.pending_at = current
+            self.messages.put(ConversationAction.RESET)
+            self._presence_reset_requested = True
+            return True
 
     def _run(self, ollama: Ollama, run: ConversationRunner) -> None:
         try:
@@ -170,5 +223,8 @@ class WebSession:
             }
 
     def close(self) -> None:
+        self._presence_stop.set()
+        if self._presence_thread is not None:
+            self._presence_thread.join(timeout=1)
         self.messages.put(None)
         self.thread.join(timeout=1)

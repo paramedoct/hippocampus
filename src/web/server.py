@@ -110,6 +110,9 @@ class WebHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._json(400, {"error": "Invalid event cursor."})
                 return
+            client_id = parse_qs(url.query).get("client_id", [""])[0]
+            if len(client_id) <= 128:
+                self.server.session.touch_client(client_id)
             state = self.server.session.snapshot(after)
             state["host_metrics"] = host_metrics(int(monotonic() // 2))
             self._json(200, state)
@@ -228,6 +231,7 @@ class WebHandler(BaseHTTPRequestHandler):
             "/api/profile",
             "/api/messages",
             "/api/conversation/new",
+            "/api/presence",
             "/api/recall/settings",
             "/api/system-prompt",
         ):
@@ -259,6 +263,34 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json(503, {"error": "Unable to save the system prompt."})
             else:
                 self._json(200, {"system_prompt": prompt})
+            return
+        if self.path == "/api/presence":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 512:
+                    raise ValueError
+                payload = json.loads(self.rfile.read(length))
+                client_id = (
+                    payload.get("client_id") if isinstance(payload, dict) else None
+                )
+                connected = (
+                    payload.get("connected", True) if isinstance(payload, dict) else None
+                )
+                if (
+                    not isinstance(client_id, str)
+                    or not client_id
+                    or len(client_id) > 128
+                    or type(connected) is not bool
+                ):
+                    raise ValueError
+            except (ValueError, UnicodeError, json.JSONDecodeError):
+                self._json(400, {"error": "Invalid browser presence."})
+                return
+            if connected:
+                self.server.session.touch_client(client_id)
+            else:
+                self.server.session.release_client(client_id)
+            self._json(200, {"accepted": True})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -313,6 +345,7 @@ def serve(
         raise ValueError("Use a port from 0 to 65535")
     bind_address = IPv4Address(host)
     session = WebSession(database, ollama, settings=settings)
+    session.start_presence_monitor()
     with WebServer(bind_address, port, session) as server:
         address = "<pi-ip>" if bind_address.is_unspecified else str(bind_address)
         print(

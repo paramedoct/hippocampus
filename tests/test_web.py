@@ -22,6 +22,41 @@ from web.session import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
+    def test_last_browser_client_closes_the_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            session = WebSession(
+                Path(directory) / "memory.sqlite3",
+                Ollama("http://localhost", "chat", "embed", 1),
+            )
+
+            session.touch_client("tab-1", now=100.0)
+            self.assertTrue(session.release_client("tab-1", now=101.0))
+            self.assertIs(session.messages.get_nowait(), ConversationAction.RESET)
+
+    def test_active_browser_client_prevents_presence_expiry(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            session = WebSession(
+                Path(directory) / "memory.sqlite3",
+                Ollama("http://localhost", "chat", "embed", 1),
+            )
+
+            session.touch_client("tab-1", now=100.0)
+            self.assertFalse(session.expire_clients(now=129.0))
+            session.touch_client("tab-1", now=129.0)
+            self.assertFalse(session.expire_clients(now=158.0))
+            self.assertEqual(session.messages.qsize(), 0)
+
+    def test_expired_browser_client_closes_the_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            session = WebSession(
+                Path(directory) / "memory.sqlite3",
+                Ollama("http://localhost", "chat", "embed", 1),
+            )
+
+            session.touch_client("tab-1", now=100.0)
+            self.assertTrue(session.expire_clients(now=131.0))
+            self.assertIs(session.messages.get_nowait(), ConversationAction.RESET)
+
     def test_dialogue_font_asset(self) -> None:
         path, mime = STATIC["/vendor/PretendardVariable.woff2"]
         self.assertEqual(mime, "font/woff2")
