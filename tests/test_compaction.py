@@ -19,6 +19,8 @@ class CompactTests(unittest.TestCase):
             compact_dialogue(o, turns, ZoneInfo("Asia/Seoul")), "Two speakers."
         )
         o.chat.assert_called_once()
+        schema = o.chat.call_args.kwargs["response_format"]
+        self.assertEqual(schema["properties"]["passages"]["items"]["minLength"], 1)
         for value in [
             "2026-12-21",
             "2026-12-22",

@@ -48,7 +48,7 @@ def _compact_context(ollama: Ollama, payload: str) -> list[str]:
     limit = len(split_passages(payload)) + len(
         re.findall(r",|고 |며 |지만 | and ", payload)
     )
-    payload = payload.rstrip() + "\n\n사실을 하나씩 분리해 기록해."
+    payload = payload.rstrip() + "\n\n사용자가 말한 사실을 기록해."
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,
@@ -58,7 +58,7 @@ def _compact_context(ollama: Ollama, payload: str) -> list[str]:
                 "passages": {
                     "type": "array",
                     "maxItems": limit,
-                    "items": {"type": "string"},
+                    "items": {"type": "string", "minLength": 1},
                 }
             },
             "required": ["passages"],
