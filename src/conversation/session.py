@@ -115,7 +115,7 @@ def run_conversation(
                     system_prompt=request.system_prompt,
                 )
             else:
-                answer, _ = respond_with_memory(
+                answer, recalled = respond_with_memory(
                     client,
                     store,
                     history,
@@ -126,7 +126,14 @@ def run_conversation(
                     router=recall_router,
                     selector=recall_selector,
                 )
-            store.save_turn(current, answer.text, spoken_at=request.spoken_at)
+                if recalled:
+                    answer = replace(answer, used_memory=True)
+            store.save_turn(
+                current,
+                answer.text,
+                assistant_used_memory=answer.used_memory,
+                spoken_at=request.spoken_at,
+            )
             history.extend(
                 (
                     {"role": "user", "content": current},

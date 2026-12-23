@@ -145,6 +145,7 @@ class MemoryStore:
         assistant_text: str,
         *,
         recalled: bool = False,
+        assistant_used_memory: bool = False,
         spoken_at: str | None = None,
     ) -> None:
         answered_at = datetime.now(timezone.utc).isoformat()
@@ -163,8 +164,8 @@ class MemoryStore:
                     user_text,
                     spoken_at,
                     json.dumps(earlier[::-1]),
-                    assistant_text,
-                    answered_at,
+                    None if assistant_used_memory else assistant_text,
+                    None if assistant_used_memory else answered_at,
                 ),
             )
             connection.execute(

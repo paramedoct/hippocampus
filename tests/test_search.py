@@ -56,6 +56,7 @@ class RecallTests(unittest.TestCase):
                     system_prompt="짧게 답하세요.",
                 )
                 self.assertEqual(response.text, "부산.")
+                self.assertTrue(response.used_memory)
                 messages = ollama.chat.call_args.args[0]
                 self.assertIn("짧게 답하세요.", messages[0]["content"])
                 self.assertIn("지현은 부산으로 이사한다.", messages[0]["content"])
@@ -95,6 +96,7 @@ class RecallTests(unittest.TestCase):
             ollama, store, [], "hello", min_score=0.2, system_prompt=""
         )
         self.assertEqual(response.text, "final")
+        self.assertFalse(response.used_memory)
         ollama.chat.assert_called_once_with(
             [{"role": "user", "content": "hello"}], temperature=0
         )

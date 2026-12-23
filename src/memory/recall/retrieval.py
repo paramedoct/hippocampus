@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from dataclasses import replace
 
 from conversation.context import build_messages
 from memory.recall.search import recall_passages
@@ -41,4 +42,5 @@ def respond_with_retrieval(
     prompt = f"{system_prompt}\n\n{guidance}" if system_prompt else guidance
     messages = build_messages(history, current, prompt)
     size = sum(len(message["content"].encode()) for message in messages)
-    return ollama.chat(messages, temperature=0, context_tokens=max(4096, size + 1024))
+    reply = ollama.chat(messages, temperature=0, context_tokens=max(4096, size + 1024))
+    return replace(reply, used_memory=True)

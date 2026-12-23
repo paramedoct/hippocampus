@@ -17,7 +17,7 @@ from memory.extraction import consolidate_conversation
 from memory.recall.retrieval import respond_with_retrieval
 from memory.revision import plan_passages
 from memory.store import MemoryStore
-from ollama_client import Message, Ollama
+from ollama_client import Message, Ollama, Reply
 
 CASES = [
     {
@@ -85,19 +85,22 @@ def run_case(case: Record, model: str) -> Record:
         db = MemoryStore(Path(d) / "case.db")
         history: list[Message] = []
 
-        def ask(q: str, h: list[Message]) -> str:
+        def ask(q: str, h: list[Message]) -> Reply:
             start = time.monotonic()
             answer = respond_with_retrieval(
                 o, db, h, q, min_score=0.20, system_prompt=DEFAULT_SYSTEM_PROMPT
             )
             report["answers"].append((q, answer.text, time.monotonic() - start))
-            return answer.text
+            return answer
 
         for q in case["dialogue"]:
             a = ask(q, history)
-            db.save_turn(q, a)
+            db.save_turn(q, a.text, assistant_used_memory=a.used_memory)
             history.extend(
-                [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
+                [
+                    {"role": "user", "content": q},
+                    {"role": "assistant", "content": a.text},
+                ]
             )
         if history:
             db.start_conversation()

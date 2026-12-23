@@ -6,7 +6,12 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from memory.temporal import DATE_PATTERN, event_time_from_excerpt
+from memory.temporal import (
+    CLOCK_PATTERN,
+    DATE_PATTERN,
+    clock_from_match,
+    event_time_from_excerpt,
+)
 from memory.types import SourceTurn, split_passages
 from ollama_client import Ollama, OllamaError
 
@@ -112,4 +117,19 @@ def compact_passages(
     passages: list[str] = []
     for chunk in chunks:
         passages.extend(_compact_context(ollama, chunk))
+    user_clocks = {
+        clock_from_match(match)
+        for turn, _ in turns
+        for match in CLOCK_PATTERN.finditer(turn.text)
+    } - {None}
+    if user_clocks:
+        # A reply can quote a recalled time that the user has just corrected.
+        passages = [
+            passage
+            for passage in passages
+            if all(
+                clock_from_match(match) in user_clocks
+                for match in CLOCK_PATTERN.finditer(passage)
+            )
+        ]
     return passages

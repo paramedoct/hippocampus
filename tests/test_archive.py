@@ -271,3 +271,17 @@ class ArchiveTests(unittest.TestCase):
                 ).fetchall(),
                 [],
             )
+
+    def test_recalled_reply_is_kept_in_chat_and_omitted_from_memory_input(self) -> None:
+        self.db.save_turn(
+            "Meeting starts at 17:00.",
+            "Earlier it was at 15:00.",
+            assistant_used_memory=True,
+        )
+        self.assertEqual(
+            self.db.load_recent_messages(1)[-1]["content"], "Earlier it was at 15:00."
+        )
+        self.db.start_conversation()
+        (pending,), _ = self.db.pending_conversation()
+        self.assertEqual(pending[0].text, "Meeting starts at 17:00.")
+        self.assertIsNone(pending[1])

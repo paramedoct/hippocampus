@@ -66,6 +66,19 @@ _LOCATION = re.compile(
 )
 
 
+def _clock_frame(text: str) -> str:
+    frame = CLOCK_PATTERN.sub("#", text, count=1).rstrip(".。")
+    for forms in (
+        ("열리다", "열린다", "열립니다", "열려", "열려요"),
+        ("시작하다", "시작한다", "시작합니다", "시작해", "시작해요"),
+        ("끝나다", "끝난다", "끝납니다", "끝나", "끝나요"),
+    ):
+        for form in forms:
+            if frame.endswith(form):
+                return frame.removesuffix(form) + forms[0]
+    return frame
+
+
 def _can_update(old: str, fresh: str) -> bool:
     # A changed subject, date or missing clause must not silently retire a fact.
     if old.split()[:1] != fresh.split()[:1]:
@@ -77,9 +90,7 @@ def _can_update(old: str, fresh: str) -> bool:
     if CLOCK_PATTERN.search(old) or CLOCK_PATTERN.search(fresh):
         if not (CLOCK_PATTERN.search(old) and CLOCK_PATTERN.search(fresh)):
             return False
-        return CLOCK_PATTERN.sub("#", old, count=1) == CLOCK_PATTERN.sub(
-            "#", fresh, count=1
-        )
+        return _clock_frame(old) == _clock_frame(fresh)
     location, replacement = _LOCATION.fullmatch(old), _LOCATION.fullmatch(fresh)
     if location and replacement:
         return location.groups() == replacement.groups()

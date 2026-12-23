@@ -187,3 +187,14 @@ class RevisionTests(unittest.TestCase):
             plan_passages(model, store, [later], 2), [MemoryEdit("add", 2, text=later)]
         )
         model.chat.assert_not_called()
+
+    def test_schedule_update_preserves_fact_across_speech_levels(self) -> None:
+        model, store = Mock(), Mock()
+        old = "청록등대 독서 모임은 오후 3시에 열립니다."
+        fresh = "청록등대 독서 모임은 오후 5시에 열려."
+        store.notes.return_value = [Memory(1, "user", "", old)]
+        model.chat.return_value = relation("update")
+        self.assertEqual(
+            plan_passages(model, store, [fresh], 2),
+            [MemoryEdit("replace", 2, 1, fresh, replaced_ids=(1,))],
+        )
