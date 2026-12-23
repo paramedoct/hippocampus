@@ -9,6 +9,7 @@ const deletingMemories = new Set();
 const memoryEditor = byId("memory-editor");
 let editedMemory = null;
 let memoryRefresh = 0;
+let memoryLoaded = false;
 let cursor = 0;
 let session = null;
 let selection = null;
@@ -433,7 +434,7 @@ function consumeConsolidation(event) {
       consolidation.status.textContent = event.changes ? "Saved" : "No changes";
       consolidation.status.dataset.state = "complete";
       consolidation = null;
-      if (view === "memory") refreshMemory().catch(() => {});
+      if (view === "memory") refreshMemory();
     } else if (event.event === "memory.extraction_postponed") {
       consolidation.status.textContent = `Retry pending · ${event.error_type}`;
       consolidation.status.dataset.state = "error";
@@ -629,36 +630,79 @@ function renderTurn(events) {
   replacePanel(byId("turn-details"), nodes);
 }
 
-function renderMemory() {
-  if (!memory.records.length) {
-    byId("memory-list").replaceChildren(make("p", "empty-state", "No memory passage yet."));
-    return;
-  }
-  byId("memory-list").replaceChildren(...memory.records.map(memoryCard));
+const memorySearch = byId("memory-search");
+const memoryOrder = byId("memory-order");
+const memoryDate = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short" });
+const memoryClock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+function filterMemory() {
+  byId("view-memory").scrollTop = 0;
+  renderMemory();
 }
 
-function memoryCard(record) {
+memorySearch.addEventListener("input", filterMemory);
+memoryOrder.addEventListener("click", () => {
+  const ascending = memoryOrder.getAttribute("aria-pressed") !== "true";
+  memoryOrder.setAttribute("aria-pressed", String(ascending));
+  memoryOrder.title = ascending ? "Oldest first · Show newest first" : "Newest first · Show oldest first";
+  filterMemory();
+});
+
+function renderMemory() {
+  if (!memoryLoaded) return;
+  const query = memorySearch.value.trim().toLowerCase();
+  const direction = memoryOrder.getAttribute("aria-pressed") === "true" ? 1 : -1;
+  const rows = memory.records
+    .filter(record => record.text.toLowerCase().includes(query))
+    .map(record => ({ record, date: new Date(record.spoken_at ?? NaN) }));
+  rows.sort((a, b) => {
+    if (!Number.isFinite(a.date.getTime())) return Number.isFinite(b.date.getTime()) ? 1 : 0;
+    if (!Number.isFinite(b.date.getTime())) return -1;
+    return direction * (a.date - b.date);
+  });
+
+  const list = byId("memory-list");
+  if (!rows.length) {
+    const message = query ? "No matching passages." : "No memory passage yet.";
+    list.replaceChildren(make("p", "empty-state", message));
+    return;
+  }
+  const groups = new Map();
+  for (const { record, date } of rows) {
+    const valid = Number.isFinite(date.getTime());
+    const day = valid ? memoryDate.format(date) : "Unknown date";
+    if (!groups.has(day)) {
+      const group = make("section", "memory-day");
+      group.append(make("h3", "", day));
+      groups.set(day, group);
+    }
+    const time = valid ? make("time", "", memoryClock.format(date)) : make("span", "", "—");
+    if (valid) time.dateTime = record.spoken_at;
+    groups.get(day).append(memoryCard(record, time));
+  }
+  list.replaceChildren(...groups.values());
+}
+
+function memoryCard(record, time) {
   const card = make("article", "memory-record");
-  const heading = make("div", "memory-head");
-  const remove = make("button", "pill follow memory-delete", "Delete");
-  remove.type = "button";
-  remove.disabled = deletingMemories.has(record.id);
-  remove.setAttribute("aria-label", "Delete memory passage");
-  remove.addEventListener("click", () => deleteMemory(record.id, remove));
-  const edit = make("button", "pill follow memory-edit", "Edit");
-  edit.type = "button";
-  edit.disabled = remove.disabled;
-  edit.setAttribute("aria-label", "Edit memory passage");
-  edit.addEventListener("click", () => openMemoryEditor(record));
-  const actions = make("div", "memory-actions");
-  actions.append(edit, remove);
-  const title = make("h3", "memory-subject-title", "Memory passage");
-  heading.append(title, actions);
-  const meta = make("p", "memory-meta", "Conversation · ");
-  meta.append(consolidationTime(record.spoken_at, ""));
   const body = make("div", "memory-summary");
   renderResponse(body, record.text);
-  card.append(heading, meta, body);
+  const actions = make("div", "memory-actions");
+  const edit = make("button", "memory-edit");
+  const remove = make("button", "memory-delete");
+  edit.title = "Edit memory passage";
+  remove.title = "Delete memory passage";
+  edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4"/></svg>';
+  remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>';
+  for (const button of [edit, remove]) {
+    button.type = "button";
+    button.setAttribute("aria-label", button.title);
+    button.disabled = deletingMemories.has(record.id);
+    actions.append(button);
+  }
+  edit.addEventListener("click", () => openMemoryEditor(record));
+  remove.addEventListener("click", () => deleteMemory(record.id, remove));
+  card.append(time, body, actions);
   return card;
 }
 
@@ -699,7 +743,7 @@ byId("memory-edit-form").addEventListener("submit", async (event) => {
     });
     const payload = await response.json();
     if (!response.ok) {
-      if (response.status === 409 || response.status === 404) refreshMemory().catch(() => {});
+      if (response.status === 409 || response.status === 404) refreshMemory();
       throw new Error(payload.error);
     }
     memoryRefresh += 1;
@@ -719,10 +763,12 @@ byId("memory-edit-form").addEventListener("submit", async (event) => {
 
 async function refreshMemory() {
   const request = ++memoryRefresh;
-  const response = await fetch("/api/memories");
-  const snapshot = response.ok ? await response.json() : null;
+  const snapshot = await fetch("/api/memories")
+    .then(response => response.ok ? response.json() : null)
+    .catch(() => null);
   if (request !== memoryRefresh) return;
-  if (!snapshot) {
+  memoryLoaded = Array.isArray(snapshot?.records);
+  if (!memoryLoaded) {
     byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory."));
     return;
   }
@@ -774,9 +820,7 @@ function selectTab(name, focus = false) {
     resizeMessage();
     layoutDialogue();
   }
-  if (name === "memory") refreshMemory().catch(() => {
-    byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory."));
-  });
+  if (name === "memory") refreshMemory();
 }
 
 function renderConnection() {
@@ -843,7 +887,7 @@ async function poll() {
       renderSelection();
       if (view === "memory" && state.events.some((event) =>
         event.event === "memory.extraction_finished")) {
-        refreshMemory().catch(() => {});
+        refreshMemory();
       }
     } else {
       renderMetrics(turns.get(selection) || []);

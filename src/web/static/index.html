@@ -63,6 +63,16 @@
         </form>
       </div>
       <div id="view-memory" class="workspace-view browse-view memory-view" role="tabpanel" tabindex="0" aria-labelledby="tab-memory" hidden>
+        <h2 id="memory-title">Memory</h2>
+        <div class="memory-tools">
+          <input id="memory-search" type="search" aria-label="Search passages" placeholder="Search passages…">
+          <button id="memory-order" type="button" aria-label="Oldest first" aria-pressed="false" title="Newest first · Show oldest first">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 6h10M3 12h7M3 18h4"/>
+              <path class="direction" d="M17 4v16m-4-4 4 4 4-4"/>
+            </svg>
+          </button>
+        </div>
         <p id="memory-action-status" class="empty-state" role="status" hidden></p>
         <div id="memory-list" class="memory-list">
           <p class="empty-state">Loading memories…</p>
