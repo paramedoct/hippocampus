@@ -324,6 +324,10 @@ def consolidate_entity_records(connection: sqlite3.Connection) -> None:
 
 
 def migrate_passages(connection: sqlite3.Connection) -> None:
+    for action in ("INSERT", "UPDATE"):
+        connection.execute(f"DROP TRIGGER IF EXISTS terms_{action}")
+    connection.execute("DROP TABLE IF EXISTS pending_terms")
+    connection.execute("DROP TABLE IF EXISTS memory_terms")
     if connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='passage_schema'"
     ).fetchone():
@@ -338,28 +342,11 @@ def migrate_passages(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE TABLE passage_schema(version INTEGER NOT NULL)")
     connection.execute("INSERT INTO passage_schema VALUES(0)")
     connection.execute("CREATE INDEX IF NOT EXISTS memory_text ON memory_notes(text)")
-    connection.execute("""CREATE TABLE IF NOT EXISTS memory_terms(
-        term TEXT NOT NULL, note_id INTEGER REFERENCES memory_notes(id) ON DELETE CASCADE,
-        PRIMARY KEY(term, note_id))""")
-    connection.execute(
-        "CREATE INDEX IF NOT EXISTS terms_by_note ON memory_terms(note_id)"
-    )
-    connection.execute(
-        "CREATE TABLE IF NOT EXISTS pending_terms(id INTEGER PRIMARY KEY)"
-    )
     for action in ("INSERT", "UPDATE", "DELETE"):
         connection.execute(f"""CREATE TRIGGER IF NOT EXISTS version_{action}
             AFTER {action} ON memory_notes BEGIN
             UPDATE passage_schema SET version=version+1;
             END""")
-    for action in ("INSERT", "UPDATE"):
-        connection.execute(f"""CREATE TRIGGER IF NOT EXISTS terms_{action}
-            AFTER {action} ON memory_notes BEGIN
-            INSERT OR IGNORE INTO pending_terms VALUES(new.id);
-            END""")
-    connection.execute(
-        "INSERT OR IGNORE INTO pending_terms SELECT id FROM memory_notes"
-    )
     documents = connection.execute("SELECT id, text FROM memory_notes").fetchall()
     for key, text in documents:
         lines = [line.strip() for line in text.splitlines() if line.strip()]

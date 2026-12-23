@@ -368,7 +368,19 @@ class WebSessionTest(unittest.TestCase):
                     }
                 }
             if payload.get("format"):
-                return {"message": {"content": "[]"}}
+                if "action" in str(payload["format"]):
+                    return {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "action": "add",
+                                    "ids": [],
+                                    "text": compacted_conversation,
+                                }
+                            )
+                        }
+                    }
+                return {"message": {"content": '{"reason":"Comparison","ids":[]}'}}
             if content == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_facts[0], messages[0]["content"])

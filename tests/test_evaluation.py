@@ -93,7 +93,13 @@ class ReplayTests(unittest.TestCase):
             databases.append(path)
             return MemoryStore(path)
 
-        replies = iter(["reply", '{"summary": "memory"}'])
+        replies = iter(
+            [
+                "reply",
+                '{"summary": "memory"}',
+                '{"action":"add","ids":[],"text":"memory"}',
+            ]
+        )
 
         def respond(*args: object, **kwargs: object) -> dict[str, object]:
             return {"message": {"content": next(replies)}}
