@@ -18,12 +18,6 @@ def consolidate_conversation(
 ) -> list[MemoryEdit]:
     ollama.debug("memory.consolidation_stage", stage="summary", status="running")
     passages = compact_passages(ollama, turns, store.zone)
-    ollama.debug(
-        "memory.consolidation_stage",
-        stage="summary",
-        status="complete",
-        detail={"text": "\n".join(passages)},
-    )
     ollama.debug("memory.consolidation_stage", stage="revision", status="running")
     passages = store.filter_pending(turns[-1][0].id, passages)
     edits = plan_passages(ollama, store, passages, turns[-1][0].id)

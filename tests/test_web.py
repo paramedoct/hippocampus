@@ -356,6 +356,19 @@ class WebSessionTest(unittest.TestCase):
             messages = payload["messages"]
             assert isinstance(messages, list)
             content = messages[-1]["content"]
+            if "memories" in payload.get("format", {}).get("properties", {}):
+                return {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "memories": [
+                                    {"entity": str(i), "text": v}
+                                    for i, v in enumerate(facts)
+                                ]
+                            }
+                        )
+                    }
+                }
             if "text" in payload.get("format", {}).get("properties", {}):
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)

@@ -76,12 +76,19 @@ class CompactTests(unittest.TestCase):
         from memory.compaction import compact_passages
 
         model = Mock()
-        model.chat.return_value = Reply(
-            '{"text":"First. Second.\\nThird."}',
-            None,
-        )
+        model.chat.side_effect = [
+            Reply('{"text":"Question?\\nDraft.\\nFirst. Second. Third."}', None),
+            Reply(
+                '{"memories":[{"entity":"A","text":"First."},{"entity":"A","text":"Second."},{"entity":"B","text":"Third."}]}',
+                None,
+            ),
+        ]
         turn = SourceTurn(1, "New fact", "2026-12-23T00:00:00Z")
         self.assertEqual(
             compact_passages(model, [(turn, None)], ZoneInfo("UTC")),
             ["First. Second.", "Third."],
+        )
+        self.assertEqual(
+            model.chat.call_args.args[0][-1]["content"],
+            "Question?\nDraft.\nFirst. Second. Third.",
         )

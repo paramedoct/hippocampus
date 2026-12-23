@@ -312,6 +312,7 @@ function consume(event) {
 const consolidationStages = [
   ["source", "Original conversation"],
   ["summary", "Compact conversation"],
+  ["entities", "Extract memories"],
   ["revision", "Review overlapping passages"],
   ["document", "Save passages"],
 ];
@@ -413,7 +414,7 @@ function updateConsolidationStage(job, event) {
   }
   job.active = null;
   let label = "Complete";
-  if (event.stage === "summary" && event.context) {
+  if (["summary", "entities"].includes(event.stage) && event.context) {
     showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
   } else if (event.stage === "revision" && event.context) {
     label = event.context.changes ? "Changes prepared" : "No changes";

@@ -97,6 +97,7 @@ class ReplayTests(unittest.TestCase):
             [
                 "reply",
                 '{"text":"memory"}',
+                '{"memories":[{"entity":"User","text":"memory"}]}',
                 '{"name":"add_memory","arguments":{"passage":"memory"}}',
             ]
         )

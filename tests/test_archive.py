@@ -157,7 +157,10 @@ class ArchiveTests(unittest.TestCase):
         self.db.finish_turns([first], [], [MemoryEdit("add", first.id, text="old")])
         turns = self.queue()
         o = Mock(embedding_model="unavailable")
-        o.chat.return_value = Reply('{"text":"fresh"}', None)
+        o.chat.side_effect = [
+            Reply('{"text":"fresh"}', None),
+            Reply('{"memories":[{"entity":"0","text":"fresh"}]}', None),
+        ]
         o.embed.side_effect = OllamaError("embedding service offline")
         with self.assertRaises(OllamaError):
             consolidate_conversation(o, turns, self.db)
@@ -233,9 +236,17 @@ class ArchiveTests(unittest.TestCase):
         summary = '{"text":"First.\\nIndependent."}'
         model.chat.side_effect = [
             Reply(summary, None),
+            Reply(
+                '{"memories":[{"entity":"0","text":"First."},{"entity":"1","text":"Independent."}]}',
+                None,
+            ),
             Reply("", None, ToolCall("ignore_memory", {})),
             Reply("", None, ToolCall("add_memory", {"passage": "Independent."})),
             Reply(summary, None),
+            Reply(
+                '{"memories":[{"entity":"0","text":"First."},{"entity":"1","text":"Independent."}]}',
+                None,
+            ),
             Reply("", None, ToolCall("add_memory", {"passage": "Independent."})),
         ]
         version = self.db.memory_version()
@@ -261,8 +272,10 @@ class ArchiveTests(unittest.TestCase):
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
         model.chat.side_effect = [
             Reply('{"text":"Same."}', None),
+            Reply('{"memories":[{"entity":"0","text":"Same."}]}', None),
             Reply("", None, ToolCall("add_memory", {"passage": "Same."})),
             Reply('{"text":"Same."}', None),
+            Reply('{"memories":[{"entity":"0","text":"Same."}]}', None),
             Reply("", None, ToolCall("ignore_memory", {})),
             Reply('{"text":""}', None),
         ]
@@ -274,7 +287,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(self.db.finish_passages([turns[0][0]], version, edits))
             self.assertEqual(self.db.memory_version(), version + expected_changes)
         self.assertEqual([note.text for note in self.db.notes()], ["Same."])
-        self.assertEqual(model.chat.call_count, 5)
+        self.assertEqual(model.chat.call_count, 7)
         self.assertEqual(self.db.pending_conversation(), ([], None))
 
     def test_partial_review_failure_keeps_queue_and_notes(self) -> None:
@@ -292,6 +305,10 @@ class ArchiveTests(unittest.TestCase):
         model.chat.side_effect = [
             Reply(
                 '{"text":"Old first\\nOld second"}',
+                None,
+            ),
+            Reply(
+                '{"memories":[{"entity":"0","text":"Old first"},{"entity":"1","text":"Old second"}]}',
                 None,
             ),
             Reply(

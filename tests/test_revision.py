@@ -35,6 +35,10 @@ class RevisionTests(unittest.TestCase):
                     None,
                 ),
                 Reply(
+                    json.dumps({"memories": [{"entity": "User", "text": passage}]}),
+                    None,
+                ),
+                Reply(
                     json.dumps(
                         {"name": "add_memory", "arguments": {"passage": passage}}
                     ),
@@ -47,7 +51,7 @@ class RevisionTests(unittest.TestCase):
                 store.finish_passages([turn for turn, _ in turns], version, edits)
             )
             self.assertEqual([note.text for note in store.notes()], [passage])
-            self.assertEqual(self.model.chat.call_count, 2)
+            self.assertEqual(self.model.chat.call_count, 3)
 
     def setUp(self) -> None:
         self.model = Mock(embedding_model="offline")
@@ -174,6 +178,9 @@ class RevisionTests(unittest.TestCase):
                 Reply(
                     json.dumps({"text": fresh}),
                     None,
+                ),
+                Reply(
+                    json.dumps({"memories": [{"entity": "User", "text": fresh}]}), None
                 ),
                 call("split", id="m1", passages=[fresh, other]),
             ]
