@@ -96,9 +96,7 @@ class ReplayTests(unittest.TestCase):
         replies = iter(
             [
                 "reply",
-                '{"text":"memory"}',
-                '{"memories":[{"entity":"User","text":"memory"}]}',
-                '{"name":"add_memory","arguments":{"passage":"memory"}}',
+                '{"기억":["memory"]}',
             ]
         )
 

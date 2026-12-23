@@ -8,35 +8,17 @@ from ollama_client import Reply
 
 
 class CompactTests(unittest.TestCase):
-    def test_compact_both_speakers(self) -> None:
+    def test_user_only(self):
         o = Mock()
-        o.chat.return_value = Reply('{"text":"Two speakers."}', None)
-        turns = [
-            (SourceTurn(1, "오늘 요즘 다음 주", "2026-12-21T14:59:00Z"), "answer"),
-            (SourceTurn(2, "오늘 지난달", "2026-12-21T15:01:00Z"), None),
-        ]
-        self.assertEqual(
-            compact_dialogue(o, turns, ZoneInfo("Asia/Seoul")), "Two speakers."
-        )
+        o.chat.return_value = Reply('{"기억":["One.","Two."]}', None)
+        turns = [(SourceTurn(1, "fact", "2026-01-01T00:00:00Z"), "unsupported")]
+        self.assertEqual(compact_dialogue(o, turns, ZoneInfo("UTC")), "One.\nTwo.")
         o.chat.assert_called_once()
-        schema = o.chat.call_args.kwargs["response_format"]
-        self.assertEqual(schema["required"], ["text"])
-        self.assertEqual(o.chat.call_args.kwargs["max_tokens"], 2048)
-        import json
-
-        payload = json.loads(o.chat.call_args.args[0][-1]["content"])
-        self.assertEqual(payload["time_zone"], "Asia/Seoul")
-        self.assertEqual(
-            payload["conversation"],
-            [
-                {"spoken_at": t.spoken_at, "user": t.text, "assistant": a}
-                for t, a in turns
-            ],
-        )
+        self.assertNotIn("unsupported", str(o.chat.call_args))
 
     def test_long_turn(self) -> None:
         o = Mock()
-        o.chat.return_value = Reply('{"text":"summary"}', None)
+        o.chat.return_value = Reply('{"기억":["summary"]}', None)
         compact_dialogue(
             o,
             [
@@ -59,11 +41,11 @@ class CompactTests(unittest.TestCase):
 
         o = Mock()
         turns = [(SourceTurn(1, "x" * 7000, "2026-01-01T00:00:00Z"), None)]
-        o.chat.return_value = Reply('{"text":""}', None)
+        o.chat.return_value = Reply('{"기억":[]}', None)
         self.assertEqual(compact_passages(o, turns, ZoneInfo("UTC")), [])
         for reply in (
             Reply('{"text":1}', None),
-            Reply('{"passages":[]}', None),
+            Reply('{"기억":[1]}', None),
             Reply("Extra.\n  NO_MEMORY", None),
             Reply(" ", None),
             Reply("abc", None, done_reason="length"),
@@ -76,19 +58,11 @@ class CompactTests(unittest.TestCase):
         from memory.compaction import compact_passages
 
         model = Mock()
-        model.chat.side_effect = [
-            Reply('{"text":"Question?\\nDraft.\\nFirst. Second. Third."}', None),
-            Reply(
-                '{"memories":[{"entity":"A","text":"First."},{"entity":"A","text":"Second."},{"entity":"B","text":"Third."}]}',
-                None,
-            ),
-        ]
-        turn = SourceTurn(1, "New fact", "2026-12-23T00:00:00Z")
+        model.chat.return_value = Reply(
+            '{"기억":["First. Second.","Third."]}', None
+        )
+        turn = SourceTurn(1, "Fact", "2026-01-01T00:00:00Z")
         self.assertEqual(
             compact_passages(model, [(turn, None)], ZoneInfo("UTC")),
             ["First. Second.", "Third."],
-        )
-        self.assertEqual(
-            model.chat.call_args.args[0][-1]["content"],
-            "Question?\nDraft.\nFirst. Second. Third.",
         )

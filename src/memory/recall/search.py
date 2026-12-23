@@ -1,12 +1,9 @@
 import json
-import re
 from time import perf_counter
 
 from memory.store import MemoryStore
-from memory.types import Memory, split_passages
+from memory.types import Memory
 from ollama_client import Ollama, OllamaError
-
-_WORD = re.compile(r"[^\W_]+")
 
 
 def recall(
@@ -69,21 +66,9 @@ def recall_passages(
     store: MemoryStore, ollama: Ollama, query: str, min_score: float, budget: int
 ) -> list[str]:
     started = perf_counter()
-    passages = [
-        (note, passage)
-        for note in store.notes()
-        for section in split_passages(note.text)
-        for offset in range(0, len(section.strip()), 240)
-        if (passage := section.strip()[offset : offset + 240].strip())
-    ]
+    passages = [(note, note.text) for note in store.notes()]
     if not passages:
         return []
-    words = {
-        word
-        for word in _WORD.findall(query.casefold())
-        if len(word) >= (3 if word.isascii() else 2)
-    }
-    literal = [sum(word in text.casefold() for word in words) for _, text in passages]
     try:
         semantic = store.score_passages(ollama, query, passages)
     except OllamaError:
@@ -92,18 +77,14 @@ def recall_passages(
 
     ranked = sorted(
         range(len(passages)),
-        key=lambda i: (literal[i], semantic[i]),
+        key=lambda i: semantic[i],
         reverse=True,
     )
-    has_literal = any(literal)
     selected: dict[str, int] = {}
     included: list[int] = []
     used = 0
     for i in ranked:
-        if has_literal:
-            if literal[i] < literal[ranked[0]]:
-                break
-        elif semantic[i] < min_score:
+        if semantic[i] < min_score:
             break
         note, text = passages[i]
         size = len(json.dumps(text, ensure_ascii=False).encode()) + 2

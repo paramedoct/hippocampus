@@ -356,35 +356,13 @@ class WebSessionTest(unittest.TestCase):
             messages = payload["messages"]
             assert isinstance(messages, list)
             content = messages[-1]["content"]
-            if "memories" in payload.get("format", {}).get("properties", {}):
-                return {
-                    "message": {
-                        "content": json.dumps(
-                            {
-                                "memories": [
-                                    {"entity": str(i), "text": v}
-                                    for i, v in enumerate(facts)
-                                ]
-                            }
-                        )
-                    }
-                }
-            if "text" in payload.get("format", {}).get("properties", {}):
+            if payload.get("format"):
+                self.assertIn("기억", payload["format"]["properties"])
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
-                self.assertIn("Okay.", content)
+                self.assertNotIn("Okay.", content)
                 stages.append("compact conversation")
-                self.assertIn("format", payload)
-                return {"message": {"content": json.dumps({"text": "\n".join(facts)})}}
-            if payload.get("format"):
-                value = json.loads(content)["new_fact"]
-                return {
-                    "message": {
-                        "content": json.dumps(
-                            {"name": "add_memory", "arguments": {"passage": value}}
-                        )
-                    }
-                }
+                return {"message": {"content": json.dumps({"기억": facts})}}
             if content == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_facts[0], messages[0]["content"])
@@ -472,7 +450,16 @@ class WebSessionTest(unittest.TestCase):
                 self.assertEqual(search["decision"], "retrieved")
                 included = search["included"]
                 assert isinstance(included, list)
-                self.assertEqual(len(included), 3)
+                self.assertEqual(
+                    included,
+                    [
+                        next(
+                            n.id
+                            for n in second.store.notes()
+                            if n.text == user_facts[0]
+                        )
+                    ],
+                )
                 cursor = second.snapshot(0)["cursor"]
                 assert isinstance(cursor, int)
                 second.save_system_prompt("")

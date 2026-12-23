@@ -43,9 +43,16 @@ class RecallTests(unittest.TestCase):
                 ollama,
                 "user",
                 "2026-01-01",
-                "지현은 부산으로 이사한다. 독서 모임은 은하서점에서 열린다.",
+                "지현은 부산으로 이사한다.",
             )
 
+            store.remember(
+                ollama,
+                "user",
+                "2025-01-01",
+                "독서 모임은 은하서점에서 열린다.",
+                entities=("Club",),
+            )
             for _ in range(2):
                 response = respond_with_retrieval(
                     ollama,

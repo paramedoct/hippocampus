@@ -4,7 +4,6 @@ from tempfile import TemporaryDirectory
 
 from memory.store import MemoryStore
 from memory.types import MemoryEdit, SourceTurn
-from ollama_client import ToolCall
 
 
 class ArchiveTests(unittest.TestCase):
@@ -31,7 +30,7 @@ class ArchiveTests(unittest.TestCase):
         model = Mock()
         model.chat.side_effect = [
             OllamaError("invalid"),
-            Reply('{"text":""}', None),
+            Reply('{"기억":[]}', None),
         ]
         held, finished = Event(), Event()
 
@@ -147,21 +146,17 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(self.db.finish_turns([turn], old, [edit]))
         self.assertEqual(len(self.db.notes()), 1)
 
-    def test_vector_failure_preserves_queue(self) -> None:
+    def test_summary_failure_preserves_queue(self) -> None:
         from unittest.mock import Mock
 
         from memory.extraction import consolidate_conversation
-        from ollama_client import OllamaError, Reply
+        from ollama_client import OllamaError
 
         first = self.queue()[0][0]
         self.db.finish_turns([first], [], [MemoryEdit("add", first.id, text="old")])
         turns = self.queue()
         o = Mock(embedding_model="unavailable")
-        o.chat.side_effect = [
-            Reply('{"text":"fresh"}', None),
-            Reply('{"memories":[{"entity":"0","text":"fresh"}]}', None),
-        ]
-        o.embed.side_effect = OllamaError("embedding service offline")
+        o.chat.side_effect = OllamaError("offline")
         with self.assertRaises(OllamaError):
             consolidate_conversation(o, turns, self.db)
         self.assertEqual(self.db.pending_conversation()[0], turns)
@@ -195,12 +190,10 @@ class ArchiveTests(unittest.TestCase):
         self.db.start_conversation()
         turns = MemoryStore(self.db.database).pending_conversation()[0]
         o = Mock()
-        o.chat.return_value = Reply('{"text":"result"}', None)
+        o.chat.return_value = Reply('{"기억":["result"]}', None)
         compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
         body = o.chat.call_args.args[0][-1]["content"]
-        self.assertIn(turns[0][0].spoken_at, body)
-        self.assertIn("Asia/Seoul", body)
-        self.assertEqual(body.count("내일"), 2)
+        self.assertEqual(body.count("내일"), 1)
 
     def test_migrate_twice(self) -> None:
         from memory.migration import migrate_passages
@@ -233,22 +226,7 @@ class ArchiveTests(unittest.TestCase):
         model = Mock(embedding_model="offline")
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
-        summary = '{"text":"First.\\nIndependent."}'
-        model.chat.side_effect = [
-            Reply(summary, None),
-            Reply(
-                '{"memories":[{"entity":"0","text":"First."},{"entity":"1","text":"Independent."}]}',
-                None,
-            ),
-            Reply("", None, ToolCall("ignore_memory", {})),
-            Reply("", None, ToolCall("add_memory", {"passage": "Independent."})),
-            Reply(summary, None),
-            Reply(
-                '{"memories":[{"entity":"0","text":"First."},{"entity":"1","text":"Independent."}]}',
-                None,
-            ),
-            Reply("", None, ToolCall("add_memory", {"passage": "Independent."})),
-        ]
+        model.chat.return_value = Reply('{"기억":["First.","Independent."]}', None)
         version = self.db.memory_version()
         edits = consolidate_conversation(model, pending, self.db)
         self.db.delete_memory(self.db.notes()[0].id)
@@ -270,14 +248,8 @@ class ArchiveTests(unittest.TestCase):
         model = Mock(embedding_model="offline")
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
-        model.chat.side_effect = [
-            Reply('{"text":"Same."}', None),
-            Reply('{"memories":[{"entity":"0","text":"Same."}]}', None),
-            Reply("", None, ToolCall("add_memory", {"passage": "Same."})),
-            Reply('{"text":"Same."}', None),
-            Reply('{"memories":[{"entity":"0","text":"Same."}]}', None),
-            Reply("", None, ToolCall("ignore_memory", {})),
-            Reply('{"text":""}', None),
+        model.chat.side_effect = [Reply('{"기억":["Same."]}', None)] * 2 + [
+            Reply('{"기억":[]}', None)
         ]
         for expected_changes in (1, 0, 0):
             turns = self.queue()
@@ -287,7 +259,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(self.db.finish_passages([turns[0][0]], version, edits))
             self.assertEqual(self.db.memory_version(), version + expected_changes)
         self.assertEqual([note.text for note in self.db.notes()], ["Same."])
-        self.assertEqual(model.chat.call_count, 7)
+        self.assertEqual(model.chat.call_count, 3)
         self.assertEqual(self.db.pending_conversation(), ([], None))
 
     def test_partial_review_failure_keeps_queue_and_notes(self) -> None:
@@ -302,20 +274,7 @@ class ArchiveTests(unittest.TestCase):
         model = Mock(embedding_model="offline")
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
-        model.chat.side_effect = [
-            Reply(
-                '{"text":"Old first\\nOld second"}',
-                None,
-            ),
-            Reply(
-                '{"memories":[{"entity":"0","text":"Old first"},{"entity":"1","text":"Old second"}]}',
-                None,
-            ),
-            Reply(
-                "", None, ToolCall("merge_memory", {"id": "m1", "passage": "Old first"})
-            ),
-            OllamaError("Interrupted"),
-        ]
+        model.chat.return_value = Reply('{"기억":["Old first",1]}', None)
         with self.assertRaises(OllamaError):
             consolidate_conversation(model, pending, self.db)
         self.assertEqual(self.db.pending_conversation()[0], pending)
@@ -363,7 +322,7 @@ class ArchiveTests(unittest.TestCase):
         from ollama_client import Reply
 
         model = Mock()
-        model.chat.return_value = Reply('{"text":""}', None)
+        model.chat.return_value = Reply('{"기억":[]}', None)
         compact_passages(model, [pending], self.db.zone)
         self.assertNotIn("15:00", str(model.chat.call_args))
         self.assertIn("17:00", str(model.chat.call_args))

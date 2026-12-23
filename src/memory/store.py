@@ -35,7 +35,6 @@ from memory.types import (
     MemoryEdit,
     SourceTurn,
     entity_key,
-    split_passages,
 )
 from ollama_client import Message, Ollama
 
@@ -422,14 +421,11 @@ class MemoryStore:
     @staticmethod
     def _exclude_pending(db: sqlite3.Connection, text: str) -> None:
         # Do not restore a manually changed passage on a stale batch retry.
-        db.executemany(
+        db.execute(
             """INSERT OR IGNORE INTO excluded_passages
                SELECT max(id), ? FROM memory_queue WHERE ready=1
                GROUP BY coalesce(conversation_id,id)""",
-            (
-                (sha256(part.encode()).digest(),)
-                for part in {text, *split_passages(text)}
-            ),
+            (sha256(text.encode()).digest(),),
         )
 
     def filter_pending(self, turn_id: int, passages: list[str]) -> list[str]:
