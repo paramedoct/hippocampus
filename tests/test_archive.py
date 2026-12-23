@@ -20,6 +20,43 @@ class ArchiveTests(unittest.TestCase):
         self.db.start_conversation()
         return self.db.pending_conversation()[0]
 
+    def test_failed_batch_is_held_until_reset(self) -> None:
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        from memory.worker import MemoryWorker
+        from ollama_client import OllamaError, Reply
+
+        queued = self.queue()
+        model = Mock()
+        model.chat.side_effect = [
+            OllamaError("invalid"),
+            Reply('{"passages":[]}', None),
+        ]
+        held, finished = Event(), Event()
+
+        def observe(event: str, **fields: object) -> None:
+            if event == "memory.extraction_postponed" and fields.get("held"):
+                held.set()
+            if event == "memory.extraction_finished":
+                finished.set()
+
+        model.debug.side_effect = observe
+        with patch.dict("os.environ", {"HIPPOCAMPUS_MEMORY_RETRIES": "0"}):
+            worker = MemoryWorker(self.db, model)
+        try:
+            worker.resume()
+            self.assertTrue(held.wait(3))
+            worker.resume()
+            self.assertFalse(finished.wait(0.5))
+            self.assertEqual(self.db.pending_conversation()[0], queued)
+            worker.retry_requested.set()
+            worker.resume()
+            self.assertTrue(finished.wait(3))
+            self.assertEqual(self.db.pending_conversation()[0], [])
+        finally:
+            worker.close()
+
     def test_consolidated_dialogue_is_discarded(self) -> None:
         turns = self.queue(12)
         reopened = MemoryStore(self.db.database)

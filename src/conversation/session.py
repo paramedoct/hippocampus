@@ -68,6 +68,7 @@ def run_conversation(
         replace(
             ollama,
             trace_scope="background",
+            timeout=ollama.timeout if ollama.timeout is not None else 180,
             on_chat_chunk=None,
             think=memory_think,
         ),
@@ -86,6 +87,7 @@ def run_conversation(
                 return
             if request is ConversationAction.RESET:
                 store.start_conversation()
+                worker.retry_requested.set()
                 history.clear()
                 ollama.debug("context.reset")
                 continue

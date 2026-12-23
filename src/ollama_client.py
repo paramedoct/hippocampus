@@ -291,7 +291,7 @@ class Ollama:
                 **({"tools": tools} if tools else {}),
                 "options": {
                     "num_ctx": context_tokens,
-                    "num_predict": -1 if self.think else max_tokens,
+                    "num_predict": max_tokens if tools or not self.think else -1,
                     "temperature": temperature,
                     "seed": seed,
                 },

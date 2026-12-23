@@ -610,7 +610,7 @@ function renderTurn(events) {
   }
 
   const backgroundStatus = job?.event === "memory.extraction_started" ? "Consolidating"
-    : job?.event === "memory.extraction_postponed" ? "Postponed"
+    : job?.event === "memory.extraction_postponed" ? (job.held ? "On hold" : "Postponed")
     : job?.event === "memory.extraction_finished" ? "Saved" : "Idle";
   const backgroundValue = byId("status-background");
   backgroundValue.textContent = backgroundStatus;

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from threading import Event, Thread
 
@@ -10,6 +11,8 @@ from ollama_client import Ollama, OllamaError
 
 class MemoryWorker:
     def __init__(self, store: MemoryStore, ollama: Ollama) -> None:
+        self.retry_limit = max(0, int(os.getenv("HIPPOCAMPUS_MEMORY_RETRIES", "2")))
+        self.retry_requested = Event()
         self.store = store
         self.ollama = ollama
         self.idle = Event()
@@ -26,10 +29,16 @@ class MemoryWorker:
         self.resume()
 
     def _run(self) -> None:
+        failures = 0
         while not self.closed.is_set():
             self.wake.wait()
             self.wake.clear()
             if self.closed.wait(0.25) or not self.idle.is_set():
+                continue
+            if self.retry_requested.is_set():
+                self.retry_requested.clear()
+                failures = 0
+            if failures > self.retry_limit:
                 continue
             turn_id = None
             try:
@@ -43,26 +52,6 @@ class MemoryWorker:
                     turn_id=turn_id,
                     turns=len(turns),
                     legacy=earlier is not None,
-                    detail={
-                        "conversation": [
-                            {
-                                "id": turn.id,
-                                "spoken_at": turn.spoken_at,
-                                "assistant_spoken_at": turn.assistant_spoken_at,
-                                "user": turn.text,
-                                "assistant": answer,
-                            }
-                            for turn, answer in conversation
-                        ],
-                        "earlier": [
-                            {
-                                "id": turn.id,
-                                "spoken_at": turn.spoken_at,
-                                "user": turn.text,
-                            }
-                            for turn in earlier or ()
-                        ],
-                    },
                 )
                 version = self.store.memory_version()
                 edits = consolidate_conversation(self.ollama, conversation, self.store)
@@ -70,25 +59,26 @@ class MemoryWorker:
                 if self.closed.is_set():
                     return
                 if self.store.finish_passages(turns, version, edits):
+                    failures = 0
                     self.ollama.debug(
                         "memory.extraction_finished",
                         turn_id=turn_id,
                         turns=len(turns),
                         changes=len(edits),
                     )
-                else:
-                    self.ollama.debug(
-                        "memory.extraction_postponed",
-                        turn_id=turn_id,
-                        error_type="Memory snapshot changed",
-                    )
-                self.wake.set()
+                    self.wake.set()
+                    continue
+                reason = "Memory snapshot changed"
             except (OllamaError, OSError, sqlite3.Error) as error:
-                self.ollama.debug(
-                    "memory.extraction_postponed",
-                    turn_id=turn_id,
-                    error_type=type(error).__name__,
-                )
-                if self.closed.wait(5):
-                    return
+                reason = type(error).__name__
+            failures += 1
+            held = failures > self.retry_limit
+            self.ollama.debug(
+                "memory.extraction_postponed",
+                turn_id=turn_id,
+                error_type=reason,
+                attempts=failures,
+                held=held,
+            )
+            if not held and not self.closed.wait(5):
                 self.wake.set()
