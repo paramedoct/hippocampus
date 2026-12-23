@@ -68,7 +68,7 @@ def respond_with_memory(
                 ollama,
                 messages,
                 call,
-                json.dumps([asdict(note) for note in notes], ensure_ascii=False),
+                "\n\n".join(note.text for note in notes),
                 found=True,
             ), True
 
@@ -158,12 +158,15 @@ def respond_with_memory(
             call = ToolCall("search_memories", {"lookups": lookups})
             results.append(result)
             found = True
-    payload: object = results[0] if len(results) == 1 else {"lookups": results}
+    excerpts = [result["past_excerpt"] for result in results]
+    reference = "\n\n".join(
+        str(item["text"]) for item in excerpts if isinstance(item, dict)
+    )
     return continue_with_memory(
         ollama,
         messages,
         call,
-        json.dumps(payload, ensure_ascii=False),
+        reference,
         found=found,
     ), True
 
@@ -280,20 +283,9 @@ def continue_with_memory(
     )
     prompt, dialogue = split_system_prompt(messages)
     system = f"{prompt}\n\n{guidance}" if prompt else guidance
-    reply = ollama.chat(
-        [{"role": "system", "content": system}, *dialogue],
-        temperature=0,
-        tool_result=(call, result),
-    )
-    if reply.text.strip():
-        return reply
+    if result:
+        system += "\n\n" + result
     return ollama.chat(
-        [
-            {
-                "role": "system",
-                "content": f"{system}\n\n저장된 자료\n{json.dumps(result, ensure_ascii=False)}",
-            },
-            *dialogue,
-        ],
+        [{"role": "system", "content": system}, *dialogue],
         temperature=0,
     )

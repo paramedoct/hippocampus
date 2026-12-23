@@ -113,7 +113,7 @@ class ConversationTest(unittest.TestCase):
                 [call.kwargs["entity"] for call in search.call_args_list],
                 ["User", None],
             )
-            self.assertIn(note.text, chat.call_args.kwargs["tool_result"][1])
+            self.assertIn(note.text, chat.call_args.args[0][0]["content"])
 
     def test_retrieval_preserves_reply_paragraphs_and_output_limit(self) -> None:
         reply = "The zeta function is defined by the series:\n\nζ(s) = ∑ n^(-s)."
@@ -294,12 +294,10 @@ class ConversationTest(unittest.TestCase):
                         ),
                     )
                     chat.assert_called_once()
-                    _, result = chat.call_args.kwargs["tool_result"]
-                    excerpt = json.loads(result)["past_excerpt"]
-                    if selected_id == 2:
-                        self.assertEqual(excerpt["id"], 2)
-                    else:
-                        self.assertIsNone(excerpt)
+                    self.assertNotIn("tool_result", chat.call_args.kwargs)
+                    prompt = chat.call_args.args[0][0]["content"]
+                    self.assertEqual("Second interview." in prompt, selected_id == 2)
+                    self.assertNotIn("First interview.", prompt)
 
     def test_search_reindexes_an_existing_memory_once(self) -> None:
         old = Ollama("http://localhost", "lfm3:1.7b", "embeddinggemma:300m", 1)

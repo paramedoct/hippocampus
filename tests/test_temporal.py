@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import unittest
@@ -123,10 +122,8 @@ class TemporalMemoryTest(unittest.TestCase):
                 ],
             ) as chat:
                 respond_with_memory(ollama, store, [], question, 0.55, 0.04)
-            _, tool_result = chat.call_args.kwargs["tool_result"]
-            payload = json.loads(tool_result)
-            self.assertIsNone(payload["past_excerpt"])
-            self.assertEqual(payload["status"], "only_current_value_available")
+            self.assertNotIn("tool_result", chat.call_args.kwargs)
+            self.assertNotIn(current.text, chat.call_args.args[0][0]["content"])
 
             question = "2026-12-06 수업은 몇 시야?"
             call = ToolCall(
@@ -139,9 +136,5 @@ class TemporalMemoryTest(unittest.TestCase):
                 side_effect=[Reply("", None, tool_call=call), Reply("20:00", None)],
             ) as chat:
                 respond_with_memory(ollama, store, [], question, 0.55, 0.04)
-            _, tool_result = chat.call_args.kwargs["tool_result"]
-            payload = json.loads(tool_result)
-            self.assertEqual(
-                payload["date_filter"], {"basis": "event", "date": "2026-12-06"}
-            )
-            self.assertEqual(payload["past_excerpt"]["event_time"], "20:00")
+            self.assertNotIn("tool_result", chat.call_args.kwargs)
+            self.assertIn(current.text, chat.call_args.args[0][0]["content"])

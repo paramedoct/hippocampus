@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import unittest
@@ -73,8 +72,8 @@ class EntityMemoryTest(unittest.TestCase):
                 )
                 self.assertTrue(used_memory)
                 self.assertEqual(reply.text, text)
-                notes = json.loads(chat.call_args.kwargs["tool_result"][1])
-                self.assertEqual([note["text"] for note in notes], [text])
+                self.assertTrue(chat.call_args.args[0][0]["content"].endswith(text))
+                self.assertNotIn("tool_result", chat.call_args.kwargs)
 
     def test_trimmed_dialogue_is_queued_only_after_new_chat(self) -> None:
         for index in range(6):
