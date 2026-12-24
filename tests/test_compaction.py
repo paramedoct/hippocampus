@@ -17,6 +17,18 @@ class CompactTests(unittest.TestCase):
         self.assertIn("fact", str(o.chat.call_args))
         self.assertIn("answer", str(o.chat.call_args))
 
+    def test_assistant_reply_keeps_dialogue_provenance(self):
+        o = Mock()
+        o.chat.return_value = Reply('{"기억":[]}', None)
+        compact_dialogue(
+            o,
+            [(SourceTurn(1, "질문", "2026-01-01T00:00:00Z"), "답변")],
+            ZoneInfo("UTC"),
+        )
+        prompt = o.chat.call_args.args[0][0]["content"]
+        self.assertIn("assistant는 …라고 답변했다", prompt)
+        self.assertIn("독립적인 사실로 바꾸지 마라", prompt)
+
     def test_long_turn(self) -> None:
         o = Mock()
         o.chat.return_value = Reply('{"기억":["summary"]}', None)
