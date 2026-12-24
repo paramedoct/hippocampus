@@ -29,9 +29,7 @@ class MemoryViewTest(unittest.TestCase):
                 "chat",
                 side_effect=[
                     Reply(
-                        '{"memories":['
-                        '{"turn_ids":[1], "user_summary":"Friday meeting", "assistant_summary":""},'
-                        '{"turn_ids":[1], "user_summary":"Film", "assistant_summary":""}]}',
+                        '{"summary":"Friday meeting. Film"}',
                         None,
                     ),
                     Reply(

@@ -522,6 +522,15 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   padding: 10px 14px;
   background: #131522;
 }
+.recall-preview {
+  width: min(800px, 100%); max-height: 12rem; overflow: auto; margin: .4rem auto 0;
+  padding: .55rem .7rem; background: var(--panel); border: 1px solid var(--line); border-radius: 5px;
+}
+.recall-preview-heading { display: flex; justify-content: space-between; gap: .5rem; color: var(--muted); font-size: .75rem; }
+.recall-preview-row { display: flex; align-items: start; justify-content: space-between; gap: .8rem; padding-top: .4rem; font-size: .8rem; }
+.recall-preview-text { min-width: 0; overflow-wrap: anywhere; }
+.recall-preview-score { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.recall-preview-score.matched { color: var(--accent); font-weight: 700; }
 #message {
   font-size: 15px;
   line-height: 21px;

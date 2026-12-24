@@ -86,6 +86,7 @@ class WebSession:
         self.closed = False
         self.model = ollama.chat_model
         self.embedding_model = ollama.embedding_model
+        self.preview_ollama = ollama
         self._clients: dict[str, float] = {}
         self._presence_stop = Event()
         self._presence_thread: Thread | None = None
@@ -145,6 +146,27 @@ class WebSession:
             )
             self.settings = settings
 
+    def preview_recall(self, query: str) -> list[dict[str, object]]:
+        notes = self.store.notes()
+        if not query.strip() or not notes:
+            return []
+        scores = self.store.score_passages(
+            self.preview_ollama, query, [(note, note.text) for note in notes]
+        )
+        minimum = self.settings[0]
+        ranked = sorted(
+            zip(notes, scores, strict=True), key=lambda item: item[1], reverse=True
+        )
+        return [
+            {
+                "id": note.id,
+                "text": note.text,
+                "score": round(score, 4),
+                "matched": score >= minimum,
+            }
+            for note, score in ranked[:5]
+        ]
+
     def save_system_prompt(self, prompt: str) -> None:
         with self.lock:
             self._write_settings(self.prompt_path, {"system_prompt": prompt})
@@ -171,11 +193,17 @@ class WebSession:
         with self.lock:
             self.events.append(deepcopy(event))
             if event["event"] == "memory.extraction_started":
-                self.consolidation_active = event["turn_id"]
-            elif event["event"] in (
-                "memory.extraction_finished", "memory.extraction_postponed",
-                "memory.extraction_discarded",
-            ) and event.get("turn_id") == self.consolidation_active:
+                turn_id = event.get("turn_id")
+                self.consolidation_active = turn_id if type(turn_id) is int else None
+            elif (
+                event["event"]
+                in (
+                    "memory.extraction_finished",
+                    "memory.extraction_postponed",
+                    "memory.extraction_discarded",
+                )
+                and event.get("turn_id") == self.consolidation_active
+            ):
                 self.consolidation_active = None
             if event["event"] in ("turn.finished", "context.reset"):
                 self.draft = ""

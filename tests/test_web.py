@@ -406,7 +406,7 @@ class WebSessionTest(unittest.TestCase):
             "The user prefers evening classes.",
         )
         previous = "The user enjoys sketching."
-        facts = (*user_facts, summary)
+        facts = (user_facts[0],)
         compacted_conversation = "\n".join("" + v for v in facts)
         stages: list[str] = []
 
@@ -443,14 +443,16 @@ class WebSessionTest(unittest.TestCase):
                             "content": json.dumps(
                                 {
                                     "groups": [
-                                        {"source_ids": [], "text": t}
-                                        for t in json.loads(content)["new_summary"]
+                                        {"source_ids": [], "text": text}
+                                        for text in json.loads(content)[
+                                            "new_summary"
+                                        ].splitlines()
                                     ]
                                 }
                             )
                         }
                     }
-                self.assertIn("memories", payload["format"]["properties"])
+                self.assertIn("summary", payload["format"]["properties"])
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
                 self.assertIn("Okay.", content)
@@ -458,16 +460,7 @@ class WebSessionTest(unittest.TestCase):
                 return {
                     "message": {
                         "content": json.dumps(
-                            {
-                                "memories": [
-                                    {
-                                        "turn_ids": [1] if index < len(facts) - 1 else [2],
-                                        "user_summary": fact,
-                                        "assistant_summary": "",
-                                    }
-                                    for index, fact in enumerate(facts)
-                                ]
-                            }
+                            {"summary": compacted_conversation}
                         )
                     }
                 }

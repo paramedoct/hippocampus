@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from conversation.context import MAX_MESSAGE_BYTES
 from conversation.session import ConversationAction
-from ollama_client import Ollama
+from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 from web.profile import MAX_PROFILE_BYTES
 from web.session import (
@@ -23,7 +23,10 @@ from web.session import (
 
 ASSETS = Path(__file__).with_name("static")
 STATIC = {
-    "/vendor/PretendardVariable.woff2": ("vendor/PretendardVariable.woff2", "font/woff2"),
+    "/vendor/PretendardVariable.woff2": (
+        "vendor/PretendardVariable.woff2",
+        "font/woff2",
+    ),
     "/": ("index.html", "text/html"),
     "/profile-cat.png": ("profile-cat.png", "image/png"),
     "/app.css": ("app.css", "text/css"),
@@ -235,6 +238,7 @@ class WebHandler(BaseHTTPRequestHandler):
             "/api/recall/settings",
             "/api/system-prompt",
             "/api/consolidation",
+            "/api/recall/preview",
         ):
             self._json(404, {"error": "Route not found."})
             return
@@ -275,7 +279,9 @@ class WebHandler(BaseHTTPRequestHandler):
                     payload.get("client_id") if isinstance(payload, dict) else None
                 )
                 connected = (
-                    payload.get("connected", True) if isinstance(payload, dict) else None
+                    payload.get("connected", True)
+                    if isinstance(payload, dict)
+                    else None
                 )
                 if (
                     not isinstance(client_id, str)
@@ -298,18 +304,43 @@ class WebHandler(BaseHTTPRequestHandler):
             if not 0 < length <= MAX_MESSAGE_BYTES * 8:
                 raise ValueError
             payload = json.loads(self.rfile.read(length))
+            if self.path == "/api/recall/preview":
+                query = payload.get("query") if isinstance(payload, dict) else None
+                if (
+                    not isinstance(query, str)
+                    or len(query.encode()) > MAX_MESSAGE_BYTES
+                ):
+                    self._json(400, {"error": "Invalid preview query."})
+                    return
+                try:
+                    candidates = self.server.session.preview_recall(query)
+                except (OllamaError, sqlite3.Error):
+                    self._json(
+                        503, {"error": "Memory search is temporarily unavailable."}
+                    )
+                    return
+                self._json(200, {"candidates": candidates})
+                return
             if self.path == "/api/consolidation":
                 action = payload.get("action") if isinstance(payload, dict) else None
                 key = payload.get("id") if isinstance(payload, dict) else None
                 session = self.server.session
                 if action == "run":
                     session.store.prepare_consolidation()
-                elif action in ("discard", "retry") and type(key) is int and 0 < key < 2**63:
+                elif (
+                    action in ("discard", "retry")
+                    and type(key) is int
+                    and 0 < key < 2**63
+                ):
                     if not session.store.control_consolidation(key, action):
                         self._json(404, {"error": "Queue item no longer exists."})
                         return
                     if action == "discard":
-                        session.trace.emit("memory.extraction_discarded", scope="background", turn_id=key)
+                        session.trace.emit(
+                            "memory.extraction_discarded",
+                            scope="background",
+                            turn_id=key,
+                        )
                 else:
                     self._json(400, {"error": "Invalid consolidation action."})
                     return
@@ -341,7 +372,9 @@ class WebHandler(BaseHTTPRequestHandler):
                     raise ValueError
                 message = text.strip()
         except sqlite3.Error:
-            self._json(503, {"error": "The memory database is temporarily unavailable."})
+            self._json(
+                503, {"error": "The memory database is temporarily unavailable."}
+            )
             return
         except (ValueError, UnicodeError):
             self._json(

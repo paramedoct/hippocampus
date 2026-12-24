@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
@@ -8,75 +9,117 @@ from ollama_client import Reply
 
 
 class CompactTests(unittest.TestCase):
-    def test_structured_summary_preserves_user_and_assistant_provenance(self):
+    def test_structured_summary_preserves_user_and_assistant_roles(self) -> None:
         model = Mock()
         model.chat.return_value = Reply(
-            '{"memories":[{"user_summary":"달리기 페이스를 물었다",'
-            '"assistant_summary":"6분/km를 권했다", "turn_ids":[1]}]}',
-            None,
-        )
-        turns = [(SourceTurn(1, "오늘 페이스는?", "2026-01-01T00:00:00Z"), "6분/km가 좋아요.")]
-
-        self.assertEqual(
-            compact_dialogue(model, turns, ZoneInfo("UTC")),
-            '사용자는 "달리기 페이스를 물었다"라고 말했고, assistant는 "6분/km를 권했다"라고 답변했다.',
-        )
-
-    def test_raw_transcript_summary_is_rejected(self):
-        from memory.compaction import compact_passages
-        from ollama_client import OllamaError
-
-        model = Mock()
-        model.chat.return_value = Reply(
-            '{"memories":[{"user_summary":"사용자: 오늘 달리기",'
-            '"assistant_summary":"assistant: 천천히 뛰세요", "turn_ids":[1]}]}',
-            None,
-        )
-
-        with self.assertRaises(OllamaError):
-            compact_passages(
-                model,
-                [(SourceTurn(1, "오늘 달리기", "2026-01-01T00:00:00Z"), "천천히 뛰세요")],
-                ZoneInfo("UTC"),
-            )
-
-    def test_summary_must_cover_every_input_turn(self):
-        from memory.compaction import compact_passages
-        from ollama_client import OllamaError
-
-        model = Mock()
-        model.chat.return_value = Reply(
-            '{"memories":[{"user_summary":"두 번째",'
-            '"assistant_summary":"두 번째 답변"}]}',
+            '{"summary":"사용자는 달리기 페이스를 물었고, 나는 6분/km를 권했다."}',
             None,
         )
         turns = [
-            (SourceTurn(1, "첫 번째", "2026-01-01T00:00:00Z"), "첫 답변"),
-            (SourceTurn(2, "두 번째", "2026-01-01T00:00:00Z"), "두 번째 답변"),
+            (
+                SourceTurn(1, "오늘 페이스는?", "2026-01-01T00:00:00Z"),
+                "6분/km가 좋아요.",
+            )
         ]
 
-        with self.assertRaises(OllamaError):
-            compact_passages(model, turns, ZoneInfo("UTC"))
+        self.assertEqual(
+            compact_dialogue(model, turns, ZoneInfo("UTC")),
+            "사용자는 달리기 페이스를 물었고, 나는 6분/km를 권했다.",
+        )
 
-    def test_dialogue_includes_assistant_reply(self):
+    def test_summary_is_kept_as_one_passage(self) -> None:
+        from memory.compaction import compact_passages
+
+        model = Mock()
+        model.chat.return_value = Reply(
+            '{"summary":"사용자: 오늘 달리기 / assistant: 천천히 뛰세요"}',
+            None,
+        )
+
+        self.assertEqual(
+            compact_passages(
+                model,
+                [
+                    (
+                        SourceTurn(1, "오늘 달리기", "2026-01-01T00:00:00Z"),
+                        "천천히 뛰세요",
+                    )
+                ],
+                ZoneInfo("UTC"),
+            ),
+            ["사용자: 오늘 달리기 / assistant: 천천히 뛰세요"],
+        )
+
+    def test_one_memory_can_summarize_multiple_turns_without_source_ids(self) -> None:
+        from memory.compaction import compact_passages
+
+        model = Mock()
+        model.chat.return_value = Reply(
+            '{"summary":"사용자는 5km를 빠르게 뛰어 다음에는 페이스를 늦추기로 했고, 나는 6분 30초/km를 권했다."}',
+            None,
+        )
+        turns = [
+            (
+                SourceTurn(1, "5km를 생각보다 빨리 뛰었어", "2026-01-01T00:00:00Z"),
+                "다음에는 천천히 뛰세요",
+            ),
+            (
+                SourceTurn(2, "6분 30초/km로 늦출까?", "2026-01-01T00:00:00Z"),
+                "그 페이스를 권해요",
+            ),
+            (SourceTurn(3, "그렇게 해볼게", "2026-01-01T00:00:00Z"), "좋아요"),
+        ]
+
+        self.assertEqual(
+            compact_passages(model, turns, ZoneInfo("UTC")),
+            [
+                "사용자는 5km를 빠르게 뛰어 다음에는 페이스를 늦추기로 했고, 나는 6분 30초/km를 권했다."
+            ],
+        )
+        payload = json.loads(
+            model.chat.call_args.args[0][1]["content"].split("\n\n", 1)[0]
+        )
+        self.assertEqual(
+            payload["turns"],
+            [{"user": turn.text, "assistant": answer} for turn, answer in turns],
+        )
+        model.chat.assert_called_once()
+
+    def test_conversation_without_memorable_content_can_return_empty_array(
+        self,
+    ) -> None:
+        from memory.compaction import compact_passages
+
+        model = Mock()
+        model.chat.return_value = Reply('{"summary":""}', None)
+        self.assertEqual(
+            compact_passages(
+                model,
+                [(SourceTurn(1, "안녕", "2026-01-01T00:00:00Z"), "안녕하세요")],
+                ZoneInfo("UTC"),
+            ),
+            [],
+        )
+
+    def test_dialogue_includes_assistant_reply(self) -> None:
         o = Mock()
         o.chat.return_value = Reply(
-            '{"memories":[{"turn_ids":[1], "user_summary":"One", "assistant_summary":"Two"}]}',
+            '{"summary":"사용자는 One이라고 말했고, 나는 Two라고 답했다."}',
             None,
         )
         turns = [(SourceTurn(1, "fact", "2026-01-01T00:00:00Z"), "answer")]
         self.assertEqual(
             compact_dialogue(o, turns, ZoneInfo("UTC")),
-            '사용자는 "One"라고 말했고, assistant는 "Two"라고 답변했다.',
+            "사용자는 One이라고 말했고, 나는 Two라고 답했다.",
         )
         o.chat.assert_called_once()
         self.assertIn("fact", str(o.chat.call_args))
         self.assertIn("answer", str(o.chat.call_args))
 
-    def test_assistant_reply_keeps_dialogue_provenance(self):
+    def test_assistant_reply_is_included_in_summary_input(self) -> None:
         o = Mock()
         o.chat.return_value = Reply(
-            '{"memories":[{"turn_ids":[1], "user_summary":"", "assistant_summary":""}]}',
+            '{"summary":""}',
             None,
         )
         compact_dialogue(
@@ -84,14 +127,13 @@ class CompactTests(unittest.TestCase):
             [(SourceTurn(1, "질문", "2026-01-01T00:00:00Z"), "답변")],
             ZoneInfo("UTC"),
         )
-        prompt = o.chat.call_args.args[0][0]["content"]
-        self.assertIn("assistant_summary", prompt)
-        self.assertIn("assistant 답변이 있으면 assistant_summary를 생략하지 않는다", prompt)
+        payload = json.loads(o.chat.call_args.args[0][1]["content"].split("\n\n", 1)[0])
+        self.assertEqual(payload, {"turns": [{"user": "질문", "assistant": "답변"}]})
 
-    def test_recalled_assistant_reply_is_included_with_provenance(self):
+    def test_recalled_assistant_reply_is_included(self) -> None:
         model = Mock()
         model.chat.return_value = Reply(
-            '{"memories":[{"turn_ids":[1], "user_summary":"", "assistant_summary":""}]}',
+            '{"summary":""}',
             None,
         )
         turn = SourceTurn(
@@ -114,7 +156,7 @@ class CompactTests(unittest.TestCase):
     def test_long_turn(self) -> None:
         o = Mock()
         o.chat.return_value = Reply(
-            '{"memories":[{"turn_ids":[1], "user_summary":"summary", "assistant_summary":""}]}',
+            '{"summary":"사용자는 summary를 말했다."}',
             None,
         )
         compact_dialogue(
@@ -140,13 +182,13 @@ class CompactTests(unittest.TestCase):
         o = Mock()
         turns = [(SourceTurn(1, "x" * 7000, "2026-01-01T00:00:00Z"), None)]
         o.chat.return_value = Reply(
-            '{"memories":[{"turn_ids":[1], "user_summary":"", "assistant_summary":""}]}',
+            '{"summary":""}',
             None,
         )
         self.assertEqual(compact_passages(o, turns, ZoneInfo("UTC")), [])
         for reply in (
             Reply('{"text":1}', None),
-            Reply('{"memories":[1]}', None),
+            Reply('{"summary":1}', None),
             Reply("Extra.\n  NO_MEMORY", None),
             Reply(" ", None),
             Reply("abc", None, done_reason="length"),
@@ -160,9 +202,7 @@ class CompactTests(unittest.TestCase):
 
         model = Mock()
         model.chat.return_value = Reply(
-            '{"memories":['
-            '{"turn_ids":[1], "user_summary":"First", "assistant_summary":"Second"},'
-            '{"turn_ids":[2], "user_summary":"Third", "assistant_summary":""}]}',
+            '{"summary":"사용자는 First와 Third를 말했고, 나는 Second라고 답했다."}',
             None,
         )
         turns = [
@@ -171,8 +211,5 @@ class CompactTests(unittest.TestCase):
         ]
         self.assertEqual(
             compact_passages(model, turns, ZoneInfo("UTC")),
-            [
-                '사용자는 "First"라고 말했고, assistant는 "Second"라고 답변했다.',
-                "Third",
-            ],
+            ["사용자는 First와 Third를 말했고, 나는 Second라고 답했다."],
         )

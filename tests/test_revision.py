@@ -198,13 +198,7 @@ class RevisionTests(unittest.TestCase):
             turns, _ = store.pending_conversation()
             passage = "The user enjoyed warm bread at Cedar Bakery. They plan to return on Monday."
             self.model.chat.return_value = Reply(
-                json.dumps(
-                    {
-                        "memories": [
-                            {"turn_ids": [1, 2, 3], "user_summary": passage, "assistant_summary": ""}
-                        ]
-                    }
-                ),
+                json.dumps({"summary": passage}),
                 None,
             )
             version = store.memory_version()

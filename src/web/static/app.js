@@ -24,6 +24,8 @@ let consolidation = null;
 let consolidationEvent = null;
 let consolidationQueueKey = "";
 let consolidationControlBusy = false;
+let recallPreviewTimer = null;
+let recallPreviewSequence = 0;
 const tuning = byId("recall-tuning");
 let tuningEdited = false;
 let tuningSaving = false;
@@ -1038,7 +1040,49 @@ function resizeMessage() {
 byId("message").addEventListener("input", () => {
   resizeMessage();
   renderConnection();
+  scheduleRecallPreview();
 });
+
+function scheduleRecallPreview() {
+  window.clearTimeout(recallPreviewTimer);
+  const query = byId("message").value.trim();
+  const panel = byId("recall-preview");
+  const status = byId("recall-preview-status");
+  const sequence = ++recallPreviewSequence;
+  if (query.length < 3) {
+    panel.hidden = true;
+    byId("recall-preview-results").replaceChildren();
+    return;
+  }
+  panel.hidden = false;
+  status.textContent = "Searching…";
+  recallPreviewTimer = window.setTimeout(async () => {
+    try {
+      const response = await fetch("/api/recall/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const result = await response.json();
+      if (sequence !== recallPreviewSequence || byId("message").value.trim() !== query) return;
+      if (!response.ok) throw new Error(result.error || "Search unavailable");
+      const candidates = result.candidates || [];
+      status.textContent = candidates.some(item => item.matched) ? "Similarity" : "No match above threshold";
+      const rows = candidates.map(item => {
+        const row = make("div", "recall-preview-row");
+        row.append(make("span", "recall-preview-text", item.text));
+        row.append(make("span", item.matched ? "recall-preview-score matched" : "recall-preview-score", item.score.toFixed(3)));
+        return row;
+      });
+      if (!rows.length) rows.push(make("p", "memory-meta", "No saved memories yet."));
+      byId("recall-preview-results").replaceChildren(...rows);
+    } catch (error) {
+      if (sequence !== recallPreviewSequence) return;
+      status.textContent = error.message;
+    }
+  }, 350);
+}
 window.addEventListener("resize", resizeMessage);
 resizeMessage();
 byId("message").addEventListener("keydown", (event) => {
@@ -1066,6 +1110,7 @@ async function submitChatAction(path, payload) {
     if (!response.ok) throw new Error(state.error || "Unable to update the conversation.");
     if (!payload.message || input.value.trim() === payload.message) {
       input.value = "";
+      scheduleRecallPreview();
       resizeMessage();
     }
     if (!payload.message || awaitingReply) busy = 0;
