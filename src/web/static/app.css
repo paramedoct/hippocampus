@@ -418,7 +418,16 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   background: #10121b;
   container-type: inline-size;
 }
-#sky, #landscape { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+#sky { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#landscape {
+  position: absolute;
+  inset: 2px;
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
+  object-fit: contain;
+  object-position: center;
+  pointer-events: none;
+}
 #sky { background: radial-gradient(circle at 74% 25%, #fff4cc 0 3%, #ffdeae44 3.3%, transparent 17%), linear-gradient(#222b58, #6366a0 42%, #ed9c9e 78%, #ffd199); }
 #sky::after {
   content: "";
