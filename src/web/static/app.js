@@ -78,6 +78,7 @@ function setConversationStarted(started) {
 
 function beginWait() {
   lastDraft = "";
+  setConversationStarted(true);
   awaitingReply = true;
   dialogue.hidden = true;
   pager.hidden = true;
@@ -287,7 +288,6 @@ function setDialogue(text, draft, limited, preserve) {
 
 function renderDraft(text) {
   if (!text.trim() || text === lastDraft) return;
-  setConversationStarted(true);
   awaitingReply = false;
   endWait(false);
   setDialogue(text, true, false, Boolean(lastDraft));
@@ -916,7 +916,6 @@ function resizeMessage() {
 }
 
 byId("message").addEventListener("input", () => {
-  if (byId("message").value.trim()) setConversationStarted(true);
   resizeMessage();
   renderConnection();
 });
@@ -933,7 +932,6 @@ async function submitChatAction(path, payload) {
   requestSequence++;
   sending = true;
   if (payload.message) {
-    setConversationStarted(true);
     beginWait();
   }
   showError();
