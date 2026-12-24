@@ -14,7 +14,7 @@ from conversation.context import (
     trim_session_history,
 )
 from memory import MemoryStore
-from memory.recall.retrieval import recall_intent, respond_with_retrieval
+from memory.recall.retrieval import memory_write_intent, respond_with_retrieval
 from memory.recall.routing import RecallRouter
 from memory.recall.selection import RecallSelector
 from memory.recall.service import respond_with_memory
@@ -110,14 +110,14 @@ def run_conversation(
             read_only = False
             removal_request = False
             if recall_router is None and recall_selector is None:
-                lookup, read_only, removal_request = (
-                    recall_intent(client, current)
+                read_only, removal_request = (
+                    memory_write_intent(client, current)
                     if store.notes()
-                    else (True, False, False)
+                    else (False, False)
                 )
                 client.debug(
                     "memory.recall",
-                    decision="search" if lookup else "skip",
+                    decision="search",
                     read_only=read_only,
                 )
                 answer = respond_with_retrieval(
@@ -126,7 +126,6 @@ def run_conversation(
                     history,
                     current,
                     min_score=request.min_score,
-                    lookup=lookup,
                     system_prompt=request.system_prompt,
                 )
             else:

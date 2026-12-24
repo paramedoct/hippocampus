@@ -14,15 +14,15 @@ from ollama_client import Message, Ollama, OllamaError, Reply
 MEMORY_CONTEXT_BYTES = 1200
 
 
-def recall_intent(ollama: Ollama, current: str) -> tuple[bool, bool, bool]:
-    """Decide lookup and write eligibility independently of search hits."""
+def memory_write_intent(ollama: Ollama, current: str) -> tuple[bool, bool]:
+    """Decide write eligibility without gating memory search."""
     client = replace(ollama, on_chat_chunk=None, think=False)
     try:
         reply = client.chat(
             [
                 {
                     "role": "system",
-                    "content": "사용자 발화를 분류한다. 이전 경험이나 인물, 계획의 맥락이 유용하면 검색을 참으로 한다. 새 사실, 경험, 선호, 정정, 삭제 요청이 있으면 기록을 참으로 한다. 단순 질문이나 인사는 기록하지 않는다. 삭제는 사용자가 저장된 기억을 지워 달라고 명시한 경우에만 참이다. 정정은 삭제가 아니다.",
+                    "content": "사용자 발화를 분류한다. 새 사실, 경험, 선호, 정정, 삭제 요청이 있으면 기록을 참으로 한다. 단순 질문이나 인사는 기록하지 않는다. 삭제는 사용자가 저장된 기억을 지워 달라고 명시한 경우에만 참이다. 정정은 삭제가 아니다.",
                 },
                 {"role": "user", "content": current},
             ],
@@ -31,24 +31,22 @@ def recall_intent(ollama: Ollama, current: str) -> tuple[bool, bool, bool]:
             response_format={
                 "type": "object",
                 "properties": {
-                    "검색": {"type": "boolean"},
                     "기록": {"type": "boolean"},
                     "삭제": {"type": "boolean"},
                 },
-                "required": ["검색", "기록", "삭제"],
+                "required": ["기록", "삭제"],
                 "additionalProperties": False,
             },
         )
         data = json.loads(reply.text)
         if isinstance(data, dict) and all(
-            type(data.get(k)) is bool for k in ("검색", "기록")
+            type(data.get(k)) is bool for k in ("기록", "삭제")
         ):
-            removal = data.get("삭제") is True and data["기록"]
-            return data["검색"], not data["기록"], removal
+            return not data["기록"], data["삭제"] is True and data["기록"]
     except (OllamaError, ValueError):
         pass
-    ollama.debug("memory.intent_unavailable")
-    return True, True, False
+    ollama.debug("memory.write_intent_unavailable")
+    return True, False
 
 
 def respond_with_retrieval(
@@ -59,20 +57,15 @@ def respond_with_retrieval(
     *,
     min_score: float,
     system_prompt: str,
-    lookup: bool = True,
 ) -> Reply:
     try:
-        passages = (
-            recall_passages(
-                store,
-                ollama,
-                current,
-                min_score,
-                MEMORY_CONTEXT_BYTES,
-                excluded_texts=recalled_memory_texts(history),
-            )
-            if lookup
-            else []
+        passages = recall_passages(
+            store,
+            ollama,
+            current,
+            min_score,
+            MEMORY_CONTEXT_BYTES,
+            excluded_texts=recalled_memory_texts(history),
         )
     except sqlite3.Error:
         ollama.debug("memory.search", status="error", decision="error")

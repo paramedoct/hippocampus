@@ -140,6 +140,17 @@ class ConversationTest(unittest.TestCase):
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         with (
             tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                MemoryStore,
+                "notes",
+                return_value=[
+                    Memory(1, "user", "2026-01-01", "Mira teaches music.")
+                ],
+            ),
+            patch(
+                "conversation.session.memory_write_intent",
+                return_value=(True, False),
+            ) as write_intent,
             patch(
                 "memory.recall.retrieval.recall_passages", return_value=[memory]
             ) as recall,
@@ -148,6 +159,7 @@ class ConversationTest(unittest.TestCase):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
             turns = iter([TurnInput(current, 0.55, 0.04)])
             run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
+            write_intent.assert_called_once()
             recall.assert_called_once()
             chat.assert_called_once()
             messages = chat.call_args.args[0]
