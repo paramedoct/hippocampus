@@ -29,6 +29,26 @@ class CompactTests(unittest.TestCase):
         self.assertIn("assistant는 …라고 답변했다", prompt)
         self.assertIn("독립적인 사실로 바꾸지 마라", prompt)
 
+    def test_recalled_assistant_reply_is_included_with_provenance(self):
+        model = Mock()
+        model.chat.return_value = Reply('{"기억":[]}', None)
+        turn = SourceTurn(
+            1,
+            "페이스를 물었다.",
+            "2026-01-01T00:00:00Z",
+            assistant_used_memory=True,
+        )
+
+        compact_dialogue(
+            model,
+            [(turn, "assistant는 6분/km를 추천했다.")],
+            ZoneInfo("UTC"),
+        )
+
+        prompt = model.chat.call_args.args[0][1]["content"]
+        self.assertIn("사용자: 페이스를 물었다.", prompt)
+        self.assertIn("assistant: assistant는 6분/km를 추천했다.", prompt)
+
     def test_long_turn(self) -> None:
         o = Mock()
         o.chat.return_value = Reply('{"기억":["summary"]}', None)

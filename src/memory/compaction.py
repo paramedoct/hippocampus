@@ -32,7 +32,7 @@ def compact_passages(
     dialogue = []
     for turn, answer in turns:
         dialogue.append(f"사용자: {turn.text}")
-        if answer and not turn.assistant_used_memory:
+        if answer:
             dialogue.append(f"assistant: {answer}")
     payload = "대화 기록:\n" + "\n".join(dialogue)
     reply = ollama.chat(

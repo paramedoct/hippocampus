@@ -307,7 +307,7 @@ class ArchiveTests(unittest.TestCase):
                 [],
             )
 
-    def test_recalled_reply_is_kept_in_chat_and_omitted_from_memory_input(self) -> None:
+    def test_recalled_reply_is_kept_in_chat_and_memory_input(self) -> None:
         self.db.save_turn(
             "Meeting starts at 17:00.",
             "Earlier it was at 15:00.",
@@ -328,5 +328,5 @@ class ArchiveTests(unittest.TestCase):
         model = Mock()
         model.chat.return_value = Reply('{"기억":[]}', None)
         compact_passages(model, [pending], self.db.zone)
-        self.assertNotIn("15:00", str(model.chat.call_args))
+        self.assertIn("15:00", str(model.chat.call_args))
         self.assertIn("17:00", str(model.chat.call_args))
