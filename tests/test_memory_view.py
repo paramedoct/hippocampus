@@ -55,21 +55,12 @@ class MemoryViewTest(unittest.TestCase):
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
                     page.click("#tab-consolidation")
                     job = page.locator(".consolidation-job").first
-                    expect(job).to_contain_text("Merged #1, #2 → #1")
-                    expect(job.locator("details[open]")).to_have_count(0)
-                    for title, text in [
-                        ("Original conversation", "Okay"),
-                        ("Compact conversation", "Friday meeting"),
-                        ("Consolidate memory candidates", "#2 · 1.0000 · Used"),
-                        ("Save passages", "#2 was removed as a separate passage."),
-                    ]:
-                        job.get_by_text(title, exact=True).click()
-                        expect(job.locator("details[open]")).to_contain_text(text)
-                        job.get_by_text(title, exact=True).click()
-                    child = next(n for n in session.store.notes() if n.text == "Film")
-                    expect(job).to_contain_text(f"Split #1 → #{child.id}")
+                    expect(job).to_contain_text("Prompt sequence")
+                    expect(job.locator(".prompt-sequence-event")).not_to_have_count(0)
+                    expect(job).to_contain_text("한국어 기억을 통합한다")
+                    expect(job).to_contain_text("Friday meeting")
+                    expect(job).to_contain_text("Film")
                     page.set_viewport_size({"width": 390, "height": 844})
-                    job.get_by_text("Save passages", exact=True).click()
                     self.assertTrue(
                         job.evaluate("el => el.scrollWidth <= el.clientWidth")
                     )

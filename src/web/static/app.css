@@ -210,6 +210,49 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
   gap: .4rem .7rem;
 }
+.prompt-sequence {
+  position: relative; display: grid; gap: 0; margin: .75rem 0 0 .35rem;
+  padding-left: 1rem; border-left: 1px solid var(--line);
+}
+.prompt-sequence-event {
+  position: relative; margin: 0; padding: .75rem 0 .85rem .85rem;
+  background: transparent; border: 0; border-bottom: 1px solid var(--line);
+  border-radius: 0; box-shadow: none;
+}
+.prompt-sequence-event:last-child { border-bottom: 0; }
+.prompt-sequence-event::before {
+  content: ""; position: absolute; top: 1.1rem; left: -1.32rem;
+  width: .5rem; height: .5rem; border: 2px solid var(--muted);
+  border-radius: 50%; background: var(--panel);
+}
+.prompt-sequence-event[data-event="ollama.request"]::before { border-color: var(--accent); background: var(--accent); }
+.prompt-sequence-event[data-event="ollama.response"]::before { border-color: var(--blue); background: var(--blue); }
+.prompt-sequence-event[data-event^="memory.consolidation"]::before,
+.prompt-sequence-event[data-event^="memory.extraction"]::before { border-color: var(--violet); background: var(--violet); }
+.prompt-sequence-event .event-title { overflow-wrap: anywhere; }
+.prompt-sequence-event .memory-meta { margin-top: .2rem; font-size: .72rem; }
+.prompt-sequence-body {
+  display: grid; gap: .25rem; margin-top: .55rem; padding-left: .75rem;
+  border-left: 2px solid var(--line);
+}
+.prompt-sequence-message {
+  display: grid; grid-template-columns: minmax(5rem, auto) minmax(0, 1fr);
+  gap: .55rem; min-width: 0; align-items: start;
+}
+.prompt-sequence-role {
+  padding-top: .45rem; color: var(--accent); font-size: .72rem;
+  font-weight: 650; text-transform: uppercase;
+}
+.prompt-sequence-text {
+  min-width: 0; margin: 0; padding: .4rem 0; max-height: 22rem; overflow: auto;
+  background: transparent; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: .82rem;
+}
+.prompt-sequence-body .detail {
+  margin: .3rem 0 0; padding: .35rem 0 0; border: 0;
+  border-top: 1px dashed var(--line); background: transparent;
+}
+.prompt-sequence-body .detail pre { margin-top: .45rem; padding: .5rem 0; }
 .event, .detail { padding: .62rem .7rem; margin-bottom: .55rem; background: var(--layer); border: 1px solid var(--line); border-radius: 4px; }
 .event-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
 .event-badge { color: var(--blue); font-size: .875rem; text-transform: uppercase; font-weight: 650; }
@@ -220,6 +263,15 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .event-title { font-weight: 650; font-size: .9rem; }
 .detail summary { cursor: pointer; font-weight: 650; font-size: .875rem; color: var(--blue); }
 .detail pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow-y: auto; font-size: .83rem; margin: .65rem 0 0; }
+.prompt-sequence-event {
+  margin: 0; padding: .75rem 0 .85rem .85rem; background: transparent;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none;
+}
+.prompt-sequence-event:last-child { border-bottom: 0; }
+.prompt-sequence-body .detail {
+  margin: .3rem 0 0; padding: .35rem 0 0; border: 0;
+  border-top: 1px dashed var(--line); background: transparent;
+}
 .memory-meta { font-size: .78rem; }
 #memory-title { position: absolute; left: 1rem; top: 19px; font-size: 1.13rem; }
 .memory-tools {

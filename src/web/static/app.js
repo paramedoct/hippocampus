@@ -333,13 +333,6 @@ function consume(event) {
   }
 }
 
-const consolidationStages = [
-  ["source", "Original conversation"],
-  ["summary", "Compact conversation"],
-  ["revision", "Consolidate memory candidates"],
-  ["document", "Save passages"],
-];
-
 const consolidationClock = new Intl.DateTimeFormat("sv-SE", {
   dateStyle: "short", timeStyle: "medium", hourCycle: "h23",
 });
@@ -352,186 +345,85 @@ function consolidationTime(value, fallback = "Conversation") {
   return time;
 }
 
-function showStageContent(stage, content) {
-  if (!stage.details.parentNode) {
-    stage.details.firstElementChild.append(stage.heading);
-    stage.row.append(stage.details);
-  }
-  stage.content.append(content);
-}
-
-function setStage(stage, state, label) {
-  stage.row.dataset.state = state;
-  stage.status.textContent = label;
-  if (state === "running") stage.row.setAttribute("aria-current", "step");
-  else stage.row.removeAttribute("aria-current");
-}
-
-function consolidationText(label, text) {
-  const block = make("div", "consolidation-block");
-  block.append(make("h4", "", label), make("p", "consolidation-text", text));
-  return block;
-}
-
-function conversationInput({ conversation = [], earlier = [] }) {
-  const content = document.createDocumentFragment();
-  for (const [index, turn] of [...earlier, ...conversation].entries()) {
-    const item = make("div", "consolidation-turn");
-    const meta = make("p", "memory-meta");
-    if (index < earlier.length) meta.append("Context · ");
-    meta.append(consolidationTime(turn.spoken_at, ""));
-    item.append(meta, consolidationText("User", turn.user));
-    if (turn.assistant != null) item.append(consolidationText("Assistant", turn.assistant));
-    content.append(item);
-  }
-  return content;
-}
-
 function startConsolidation(event) {
-  const { turn_id: id, turns: count, legacy, context } = event;
+  const { turn_id: id, turns: count, context } = event;
   const log = byId("consolidation-log");
   const article = make("article", "consolidation-job");
   const header = make("header", "consolidation-header");
   const title = make("h3");
-  title.append(consolidationTime(context?.conversation?.[0]?.spoken_at ?? event.at));
+  title.append("Prompt sequence · ", consolidationTime(context?.conversation?.[0]?.spoken_at ?? event.at));
   const status = make("span", "consolidation-status", "Processing");
   status.setAttribute("role", "status");
   status.dataset.state = "running";
   header.append(title, status);
-  const flow = make("ol", "consolidation-flow");
-  const stages = new Map();
-  for (const [key, label] of consolidationStages) {
-    const row = make("li", "consolidation-stage");
-    const heading = make("span", "consolidation-stage-heading");
-    const stageStatus = make("span", "consolidation-status");
-    heading.append(make("span", "consolidation-stage-title", label), stageStatus);
-    const details = make("details", "consolidation-details");
-    const content = make("div", "consolidation-content");
-    details.append(make("summary"), content);
-    row.append(heading);
-    flow.append(row);
-    const stage = { row, heading, status: stageStatus, details, content };
-    stages.set(key, stage);
-    setStage(stage, "pending", "Pending");
-  }
-  const source = stages.get("source");
-  setStage(source, "complete", `${count} ${count === 1 ? "turn" : "turns"}`);
-  if (context) {
-    showStageContent(source, conversationInput(context));
-  }
-  if (legacy) setStage(stages.get("summary"), "skipped", "Skipped · legacy turn");
-  article.append(header, flow);
+  const sequence = make("div", "prompt-sequence");
+  article.append(header, sequence);
   byId("consolidation-empty").hidden = true;
   log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
-  return { id, stages, status, active: null, candidates: [] };
+  return { id, count, status, sequence };
 }
 
-function addConsolidationRecord(stage, label, text) {
-  const item = make("div", "consolidation-record");
-  item.append(consolidationText(label, text));
-  showStageContent(stage, item);
-  return item.querySelector("h4");
+function promptMessage(role, content) {
+  const item = make("div", "prompt-sequence-message");
+  item.append(make("span", "prompt-sequence-role", role || "message"));
+  const value = typeof content === "string" ? content : JSON.stringify(content, null, 2);
+  item.append(make("pre", "prompt-sequence-text", value ?? ""));
+  return item;
 }
 
-function showCandidates(job, { query, removal, candidates }) {
-  const stage = job.stages.get("revision");
-  addConsolidationRecord(stage, removal ? "Removal request" : "New summary", query);
-  for (const { id, text, score, selected } of candidates) {
-    const label = `#${id} · ${score.toFixed(4)} · `;
-    const title = addConsolidationRecord(stage, label + (selected ? "Sent" : "Excluded"), text);
-    if (selected) job.candidates.push({ id, title, label });
-  }
-}
-
-function editLabel(edit, saved) {
-  const { action, id, source_ids: sources, removed_ids: removed } = edit;
-  const target = id == null ? "New passage" : `#${id}`;
-  const from = sources.map(key => `#${key}`).join(", ");
-  if (action === "remove") return (saved ? "Removed " : "Remove ") + target;
-  if (removed.length) return (saved ? "Merged " : "Merge ") + from + " → " + target;
-  if (action === "add" && sources.length) return "Split " + from + " → " + target;
-  if (action === "add") return saved ? "Added " + target : "Add passage";
-  return (saved ? "Updated " : "Update ") + target;
-}
-
-function showEdits(stage, edits, saved) {
-  if (!edits.length) {
-    showStageContent(stage, make("p", "consolidation-text", "No changes."));
-    return "No changes";
-  }
-  const labels = edits.map(edit => {
-    const label = editLabel(edit, saved);
-    addConsolidationRecord(stage, label, edit.text || "Explicit removal");
-    if (saved && edit.action === "replace") {
-      for (const id of edit.removed_ids) {
-        addConsolidationRecord(stage, `Merged into #${edit.id}`, `#${id} was removed as a separate passage.`);
-      }
+function promptEventDetails(event) {
+  const context = event.context || {};
+  const body = make("div", "prompt-sequence-body");
+  if (event.event === "ollama.request") {
+    const request = context.request || {};
+    for (const message of Array.isArray(request.messages) ? request.messages : []) {
+      body.append(promptMessage(message.role, message.content));
     }
-    return label;
-  });
-  return labels.join(" · ");
+    if (request.input != null) body.append(promptMessage("embedding input", request.input));
+    const options = { ...request };
+    delete options.messages;
+    delete options.input;
+    if (Object.keys(options).length) {
+      body.append(rawDetail("Request options and tools", `prompt-options-${event.at}`, options));
+    }
+  } else if (event.event === "ollama.response" && context.message?.content != null) {
+    body.append(promptMessage("model response", context.message.content));
+  } else if (Object.keys(context).length) {
+    body.append(rawDetail("Event context", `prompt-context-${event.at}`, context));
+  }
+  return body;
 }
 
-function updateConsolidationStage(job, event) {
-  const stage = job.stages.get(event.stage);
-  if (!stage) return;
-  if (event.status === "running") {
-    job.active = stage;
-    setStage(stage, "running", "Running");
-    return;
-  }
-  job.active = null;
-  if (event.status === "error") {
-    setStage(stage, "error", "Interrupted");
-    addConsolidationRecord(stage, "Error", event.context?.error || "Consolidation failed.");
-    return;
-  }
-  let label = "Complete";
-  if (event.stage === "summary" && event.context) {
-    showStageContent(stage, make("p", "consolidation-text", event.context.text || "No summary generated."));
-  } else if (event.stage === "revision" && event.context) {
-    label = event.context.changes ? "Changes prepared" : "No changes";
-    if (event.context.edits) {
-      const used = new Set(event.context.edits.flatMap(edit => edit.source_ids));
-      for (const { id, title, label } of job.candidates) {
-        title.textContent = label + (used.has(id) ? "Used" : "Unchanged");
-      }
-      showEdits(stage, event.context.edits, false);
-    }
-    job.status.textContent = "Awaiting save";
-  }
-  setStage(stage, "complete", label);
+function promptSequenceEvent(event) {
+  const entry = card(event);
+  entry.classList.add("prompt-sequence-event");
+  entry.dataset.event = event.event;
+  const meta = [event.scope, event.turn == null ? "" : `turn ${event.turn}`, event.at]
+    .filter(Boolean).join(" · ");
+  if (meta) entry.append(make("p", "memory-meta", meta));
+  const details = promptEventDetails(event);
+  if (details.childElementCount) entry.append(details);
+  return entry;
 }
 
 function consumeConsolidation(event) {
   if (event.event.startsWith("memory.extraction_")) consolidationEvent = event;
   if (event.event === "memory.extraction_started") {
     consolidation = startConsolidation(event);
-  } else if (consolidation && event.event === "memory.consolidation_candidates" && event.context) {
-    showCandidates(consolidation, event.context);
-  } else if (consolidation && event.event === "memory.consolidation_stage") {
-    updateConsolidationStage(consolidation, event);
-  } else if (consolidation && event.turn_id === consolidation.id) {
-    if (event.event === "memory.extraction_finished") {
-      const stage = consolidation.stages.get("document");
-      const label = event.context?.saved ? showEdits(stage, event.context.saved, true)
-        : event.changes ? "Saved" : "No changes";
-      setStage(stage, "complete", label);
-      consolidation.status.textContent = event.changes ? "Saved" : "No changes";
-      consolidation.status.dataset.state = "complete";
-      consolidation = null;
-      if (view === "memory") refreshMemory();
-    } else if (event.event === "memory.extraction_postponed") {
-      const retry = event.held ? "On hold" : "Retry pending";
-      const stage = consolidation.stages.get("document");
-      setStage(stage, "skipped", "Not saved · " + retry);
-      addConsolidationRecord(stage, "No changes saved", event.error_type);
-      consolidation.status.textContent = `${retry} · ${event.error_type}`;
-      consolidation.status.dataset.state = "error";
-      if (consolidation.active) setStage(consolidation.active, "error", "Interrupted");
-      consolidation = null;
-    }
+  }
+  if (!consolidation) return;
+  consolidation.sequence.append(promptSequenceEvent(event));
+  if (event.event === "memory.extraction_finished" && event.turn_id === consolidation.id) {
+    consolidation.status.textContent = event.changes ? "Saved" : "No changes";
+    consolidation.status.dataset.state = "complete";
+    consolidation = null;
+    if (view === "memory") refreshMemory();
+  } else if (event.event === "memory.extraction_postponed" && event.turn_id === consolidation.id) {
+    const retry = event.held ? "On hold" : "Retry pending";
+    consolidation.status.textContent = `${retry} · ${event.error_type}`;
+    consolidation.status.dataset.state = "error";
+    consolidation = null;
   }
 }
 
