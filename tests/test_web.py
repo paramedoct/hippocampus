@@ -416,7 +416,7 @@ class WebSessionTest(unittest.TestCase):
                 self.assertIn("기억", payload["format"]["properties"])
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
-                self.assertNotIn("Okay.", content)
+                self.assertIn("Okay.", content)
                 stages.append("compact conversation")
                 return {"message": {"content": json.dumps({"기억": facts})}}
             if content == question:

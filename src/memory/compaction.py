@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from memory.types import SourceTurn
 from ollama_client import Ollama, OllamaError
 
-_PROMPT = """반드시 한국어로만 작성한다. 사용자 본인의 경험은 ‘사용자는’으로 시작한다. 사용자가 말한 사실만 3인칭으로 요약하라. 관련된 내용은 한 문단으로 합쳐 한 번만 기록하라. 주어는 사용자 또는 실제 인물 이름이다. 기억할 내용이 없으면 빈 배열을 반환하라."""
+_PROMPT = """반드시 한국어로만 작성한다. 사용자와 assistant가 나눈 대화에서 이후 대화에 유용한 사실, 결정, 질문과 답변을 요약하라. 사용자 본인의 경험은 ‘사용자는’으로 시작한다. assistant의 답변은 실제 대화에서 제공된 답변으로 보존하되, 답변 속 추측이나 일반 설명을 새로운 사실로 만들지 마라. 관련된 내용은 한 문단으로 합쳐 한 번만 기록하라. 주어는 사용자 또는 실제 인물 이름이다. 기억할 내용이 없으면 빈 배열을 반환하라."""
 _FORMAT = {
     "type": "object",
     "properties": {"기억": {"type": "array", "items": {"type": "string"}}},
@@ -29,7 +29,12 @@ def compact_passages(
 ) -> list[str]:
     if not turns:
         return []
-    payload = "사용자의 이야기: " + " ".join(turn.text for turn, _ in turns)
+    dialogue = []
+    for turn, answer in turns:
+        dialogue.append(f"사용자: {turn.text}")
+        if answer and not turn.assistant_used_memory:
+            dialogue.append(f"assistant: {answer}")
+    payload = "대화 기록:\n" + "\n".join(dialogue)
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,

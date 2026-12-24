@@ -193,7 +193,7 @@ class ArchiveTests(unittest.TestCase):
         o.chat.return_value = Reply('{"기억":["result"]}', None)
         compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
         body = o.chat.call_args.args[0][-1]["content"]
-        self.assertEqual(body.count("내일"), 1)
+        self.assertEqual(body.count("내일"), 2)
 
     def test_migrate_twice(self) -> None:
         from memory.migration import migrate_passages

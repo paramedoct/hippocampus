@@ -8,13 +8,14 @@ from ollama_client import Reply
 
 
 class CompactTests(unittest.TestCase):
-    def test_user_only(self):
+    def test_dialogue_includes_assistant_reply(self):
         o = Mock()
         o.chat.return_value = Reply('{"기억":["One.","Two."]}', None)
-        turns = [(SourceTurn(1, "fact", "2026-01-01T00:00:00Z"), "unsupported")]
+        turns = [(SourceTurn(1, "fact", "2026-01-01T00:00:00Z"), "answer")]
         self.assertEqual(compact_dialogue(o, turns, ZoneInfo("UTC")), "One.\nTwo.")
         o.chat.assert_called_once()
-        self.assertNotIn("unsupported", str(o.chat.call_args))
+        self.assertIn("fact", str(o.chat.call_args))
+        self.assertIn("answer", str(o.chat.call_args))
 
     def test_long_turn(self) -> None:
         o = Mock()
