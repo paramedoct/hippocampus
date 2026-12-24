@@ -2,8 +2,7 @@
 
 from collections.abc import Sequence
 
-from memory.compaction import summarize
-from memory.revision import plan_passages
+from memory.compaction import compact_passages
 from memory.store import MemoryStore
 from memory.types import MemoryEdit, SourceTurn
 from ollama_client import Ollama, OllamaError
@@ -14,30 +13,32 @@ def consolidate_conversation(
     turns: Sequence[tuple[SourceTurn, str | None]],
     store: MemoryStore,
 ) -> list[MemoryEdit]:
+    if not turns:
+        return []
+    turn_id = turns[-1][0].id
     ollama.debug("memory.consolidation_stage", stage="summary", status="running")
-    passages, forget = summarize(ollama, turns, store.zone)
-    ollama.debug(
-        "memory.consolidation_stage",
-        stage="summary",
-        status="complete",
-        detail={"text": "\n".join(passages)},
-    )
-    ollama.debug("memory.consolidation_stage", stage="revision", status="running")
-    passages = store.filter_pending(turns[-1][0].id, passages)
     try:
-        edits = plan_passages(ollama, store, passages, turns[-1][0].id, forget=forget)
+        passages = compact_passages(ollama, turns, store.zone)
     except OllamaError as error:
         ollama.debug(
             "memory.consolidation_stage",
-            stage="revision",
+            stage="summary",
             status="error",
             detail={"error": str(error)},
         )
         raise
+    edits = [
+        MemoryEdit("add", turn_id, text=text)
+        for text in store.filter_pending(turn_id, passages)
+    ]
     ollama.debug(
         "memory.consolidation_stage",
-        stage="revision",
+        stage="summary",
         status="complete",
-        detail={"changes": len(edits), "edits": [edit.describe() for edit in edits]},
+        detail={
+            "text": "\n".join(passages),
+            "changes": len(edits),
+            "edits": [edit.describe() for edit in edits],
+        },
     )
     return edits

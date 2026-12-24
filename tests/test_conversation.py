@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.request import Request
 
 from conversation.context import (
@@ -15,7 +15,6 @@ from conversation.context import (
 from conversation.session import TurnInput, run_conversation
 from events import Trace
 from memory import Match, Memory, MemoryStore
-from memory.compaction import summarize
 from memory.recall.routing import RecallLookup
 from memory.recall.selection import CandidateSelection, ScoreSelector, choose_memory
 from memory.recall.service import respond_with_memory
@@ -98,34 +97,11 @@ class ConversationTest(unittest.TestCase):
                 )
             )
 
+        history.insert(9, {"role": "system", "content": "[recalled memory]\nSecond."})
         trimmed = trim_session_history(history)
 
         self.assertEqual(trimmed[0], history[0])
         self.assertEqual(trimmed[1:], history[7:])
-
-    def test_removal_is_separate_from_summary(self):
-
-        with tempfile.TemporaryDirectory() as directory:
-            store = MemoryStore(Path(directory) / "db")
-            store.save_turn("Forget my address", "Okay", removal_request=True)
-            store.start_conversation()
-            client = Mock()
-            self.assertEqual(
-                summarize(client, store.pending_conversation()[0], store.zone),
-                ([], ["Forget my address"]),
-            )
-            client.chat.assert_not_called()
-
-    def test_recall_only_turn_stays_out_of_queue(self):
-        with tempfile.TemporaryDirectory() as directory:
-            store = MemoryStore(Path(directory) / "db")
-            store.save_turn("Recall", "Answer", read_only=True)
-            store.save_turn("Correction", "Okay")
-            self.assertEqual(len(store.load_recent_messages(3)), 4)
-            store.start_conversation()
-            self.assertEqual(
-                [t.text for t, _ in store.pending_conversation()[0]], ["Correction"]
-            )
 
     def test_session_context_only_trims_after_the_byte_budget_is_exceeded(self) -> None:
         history: list[Message] = []
@@ -177,17 +153,6 @@ class ConversationTest(unittest.TestCase):
         ollama = Ollama("http://localhost", "chat", "embed", 1)
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(
-                MemoryStore,
-                "notes",
-                return_value=[
-                    Memory(1, "user", "2026-01-01", "Mira teaches music.")
-                ],
-            ),
-            patch(
-                "conversation.session.memory_write_intent",
-                return_value=(True, False),
-            ) as write_intent,
             patch(
                 "memory.recall.retrieval.recall_passages", return_value=[memory]
             ) as recall,
@@ -196,7 +161,6 @@ class ConversationTest(unittest.TestCase):
             store = MemoryStore(Path(directory) / "memory.sqlite3")
             turns = iter([TurnInput(current, 0.55, 0.04)])
             run_conversation(store, ollama, lambda: next(turns, None), (0.55, 0.04))
-            write_intent.assert_called_once()
             recall.assert_called_once()
             chat.assert_called_once()
             messages = chat.call_args.args[0]

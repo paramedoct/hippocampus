@@ -1,4 +1,3 @@
-import json
 import unittest
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
@@ -76,12 +75,16 @@ class CompactTests(unittest.TestCase):
                 "사용자는 5km를 빠르게 뛰어 다음에는 페이스를 늦추기로 했고, 나는 6분 30초/km를 권했다."
             ],
         )
-        payload = json.loads(
-            model.chat.call_args.args[0][1]["content"].split("\n\n", 1)[0]
-        )
         self.assertEqual(
-            payload["turns"],
-            [{"user": turn.text, "assistant": answer} for turn, answer in turns],
+            model.chat.call_args.args[0][1:-1],
+            [
+                message
+                for turn, answer in turns
+                for message in (
+                    {"role": "user", "content": turn.text},
+                    {"role": "assistant", "content": answer},
+                )
+            ],
         )
         model.chat.assert_called_once()
 
@@ -127,8 +130,13 @@ class CompactTests(unittest.TestCase):
             [(SourceTurn(1, "질문", "2026-01-01T00:00:00Z"), "답변")],
             ZoneInfo("UTC"),
         )
-        payload = json.loads(o.chat.call_args.args[0][1]["content"].split("\n\n", 1)[0])
-        self.assertEqual(payload, {"turns": [{"user": "질문", "assistant": "답변"}]})
+        self.assertEqual(
+            o.chat.call_args.args[0][1:-1],
+            [
+                {"role": "user", "content": "질문"},
+                {"role": "assistant", "content": "답변"},
+            ],
+        )
 
     def test_recalled_assistant_reply_is_included(self) -> None:
         model = Mock()
@@ -149,9 +157,13 @@ class CompactTests(unittest.TestCase):
             ZoneInfo("UTC"),
         )
 
-        prompt = model.chat.call_args.args[0][1]["content"]
-        self.assertIn('"user": "페이스를 물었다."', prompt)
-        self.assertIn('"assistant": "assistant는 6분/km를 추천했다."', prompt)
+        self.assertEqual(
+            model.chat.call_args.args[0][1:-1],
+            [
+                {"role": "user", "content": turn.text},
+                {"role": "assistant", "content": "assistant는 6분/km를 추천했다."},
+            ],
+        )
 
     def test_long_turn(self) -> None:
         o = Mock()
@@ -172,6 +184,9 @@ class CompactTests(unittest.TestCase):
             ZoneInfo("UTC"),
         )
         o.chat.assert_called_once()
+        self.assertGreater(
+            o.chat.call_args.kwargs["generation_options"]["num_ctx"], 12000
+        )
         self.assertIn("start", str(o.chat.call_args_list))
         self.assertIn("end", str(o.chat.call_args_list))
 

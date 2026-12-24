@@ -93,9 +93,9 @@ class MemoryStore:
                 column[1]
                 for column in connection.execute("PRAGMA table_info(memory_queue)")
             }
-            if "removal_request" not in queue_columns:
+            if "recalled_context" not in queue_columns:
                 connection.execute(
-                    "ALTER TABLE memory_queue ADD COLUMN removal_request INTEGER NOT NULL DEFAULT 0"
+                    "ALTER TABLE memory_queue ADD COLUMN recalled_context TEXT NOT NULL DEFAULT '[]'"
                 )
             if "assistant_used_memory" not in queue_columns:
                 connection.execute(
@@ -156,8 +156,7 @@ class MemoryStore:
         assistant_text: str,
         *,
         recalled: bool = False,
-        read_only: bool = False,
-        removal_request: bool = False,
+        recalled_context: Sequence[Message] = (),
         assistant_used_memory: bool = False,
         spoken_at: str | None = None,
     ) -> None:
@@ -169,21 +168,21 @@ class MemoryStore:
                 WHERE spoken_at IS NOT NULL ORDER BY id DESC LIMIT ?""",
                 (RECENT_TURNS,),
             ).fetchall()
-            if not read_only:
-                connection.execute(
-                    """INSERT INTO memory_queue
-                    (text, spoken_at, context, ready, assistant_text, assistant_spoken_at, assistant_used_memory, removal_request)
+            connection.execute(
+                """INSERT INTO memory_queue
+                (text, spoken_at, context, ready, assistant_text, assistant_spoken_at,
+                 assistant_used_memory, recalled_context)
                 VALUES (?, ?, ?, 0, ?, ?, ?, ?)""",
-                    (
-                        user_text,
-                        spoken_at,
-                        json.dumps(earlier[::-1]),
-                        assistant_text,
-                        answered_at,
-                        assistant_used_memory,
-                        removal_request,
-                    ),
-                )
+                (
+                    user_text,
+                    spoken_at,
+                    json.dumps(earlier[::-1]),
+                    assistant_text,
+                    answered_at,
+                    assistant_used_memory,
+                    json.dumps(recalled_context, ensure_ascii=False),
+                ),
+            )
             connection.execute(
                 """INSERT INTO conversation_turns (user_text, assistant_text, spoken_at, recalled)
                 VALUES (?, ?, ?, ?)""",
@@ -239,7 +238,7 @@ class MemoryStore:
         with self._connection() as connection:
             rows = connection.execute(
                 """SELECT id, text, spoken_at, assistant_text, conversation_id, context,
-                assistant_spoken_at, assistant_used_memory, removal_request
+                assistant_spoken_at, assistant_used_memory, recalled_context
                 FROM memory_queue
                 WHERE ready = 1 AND COALESCE(conversation_id, id) = (
                     SELECT COALESCE(conversation_id, id) FROM memory_queue
@@ -253,7 +252,9 @@ class MemoryStore:
             earlier = [SourceTurn(*turn) for turn in json.loads(rows[0][5])]
         return [
             (
-                SourceTurn(row[0], row[1], row[2], row[6], bool(row[7]), bool(row[8])),
+                SourceTurn(
+                    row[0], row[1], row[2], row[6], bool(row[7]), tuple(json.loads(row[8]))
+                ),
                 row[3],
             )
             for row in rows

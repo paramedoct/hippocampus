@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -14,7 +13,7 @@ from conversation.context import (
     trim_session_history,
 )
 from memory import MemoryStore
-from memory.recall.retrieval import memory_write_intent, respond_with_retrieval
+from memory.recall.retrieval import respond_with_retrieval
 from memory.recall.routing import RecallRouter
 from memory.recall.selection import RecallSelector
 from memory.recall.service import respond_with_memory
@@ -62,7 +61,6 @@ def run_conversation(
     )
     if ollama.trace is not None:
         ollama.debug("memory.inventory", records=store.memory_inventory())
-    memory_think = os.getenv("HIPPOCAMPUS_MEMORY_THINK") == "1"
     worker = MemoryWorker(
         store,
         replace(
@@ -70,7 +68,6 @@ def run_conversation(
             trace_scope="background",
             timeout=ollama.timeout if ollama.timeout is not None else 180,
             on_chat_chunk=None,
-            think=memory_think,
         ),
     )
     try:
@@ -110,19 +107,10 @@ def run_conversation(
                 ),
                 detail={"history": history, "current": current},
             )
-            read_only = False
-            removal_request = False
+            # Both recall paths append new messages before the current exchange.
+            context_start = len(history)
             if recall_router is None and recall_selector is None:
-                read_only, removal_request = (
-                    memory_write_intent(client, current)
-                    if store.notes()
-                    else (False, False)
-                )
-                client.debug(
-                    "memory.recall",
-                    decision="search",
-                    read_only=read_only,
-                )
+                client.debug("memory.recall", decision="search")
                 answer = respond_with_retrieval(
                     client,
                     store,
@@ -148,8 +136,7 @@ def run_conversation(
             store.save_turn(
                 current,
                 answer.text,
-                read_only=read_only,
-                removal_request=removal_request,
+                recalled_context=history[context_start:],
                 assistant_used_memory=answer.used_memory,
                 spoken_at=request.spoken_at,
             )

@@ -59,6 +59,17 @@ class ArchiveTests(unittest.TestCase):
         finally:
             worker.close()
 
+    def test_pending_conversation_from_before_context_capture(self) -> None:
+        turns = self.queue(2)
+        with self.db._connection(write=True) as db:
+            db.execute("ALTER TABLE memory_queue DROP COLUMN recalled_context")
+            db.execute(
+                "ALTER TABLE memory_queue ADD COLUMN removal_request INTEGER NOT NULL DEFAULT 0"
+            )
+        reopened = MemoryStore(self.db.database)
+        self.assertEqual(reopened.pending_conversation()[0], turns)
+        self.assertTrue(all(not turn.recalled_context for turn, _ in turns))
+
     def test_consolidated_dialogue_is_discarded(self) -> None:
         turns = self.queue(12)
         reopened = MemoryStore(self.db.database)
@@ -83,6 +94,7 @@ class ArchiveTests(unittest.TestCase):
     def test_failed_batch_does_not_block_newer_batch(self) -> None:
         from threading import Event
         from unittest.mock import Mock, patch
+
         from memory.worker import MemoryWorker
         from ollama_client import OllamaError, Reply
 
@@ -258,7 +270,7 @@ class ArchiveTests(unittest.TestCase):
             None,
         )
         compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
-        body = o.chat.call_args.args[0][-1]["content"]
+        body = str(o.chat.call_args.args[0][1:-1])
         self.assertEqual(body.count("내일"), 2)
 
     def test_migrate_twice(self) -> None:
@@ -297,7 +309,6 @@ class ArchiveTests(unittest.TestCase):
                 '{"summary":"Independent."}',
                 None,
             ),
-            Reply('{"groups":[{"source_ids":[],"text":"Independent."}]}', None),
             Reply('{"summary":"Independent."}', None),
         ]
         version = self.db.memory_version()
@@ -312,7 +323,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(self.db.finish_passages(batch, version, edits))
         self.assertEqual([n.text for n in self.db.notes()], ["Independent."])
 
-    def test_duplicate_leaves_memory_unchanged(self) -> None:
+    def test_each_nonempty_summary_creates_a_new_memory(self) -> None:
         from unittest.mock import Mock
 
         from memory.extraction import consolidate_conversation
@@ -327,14 +338,14 @@ class ArchiveTests(unittest.TestCase):
         ] + [
             Reply('{"summary":""}', None)
         ]
-        for expected_changes in (1, 0, 0):
+        for expected_changes in (1, 1, 0):
             turns = self.queue()
             version = self.db.memory_version()
             edits = consolidate_conversation(model, turns, self.db)
             self.assertEqual(len(edits), expected_changes)
             self.assertTrue(self.db.finish_passages([turns[0][0]], version, edits))
             self.assertEqual(self.db.memory_version(), version + expected_changes)
-        self.assertEqual([note.text for note in self.db.notes()], ["Same."])
+        self.assertEqual([note.text for note in self.db.notes()], ["Same.", "Same."])
         self.assertEqual(model.chat.call_count, 3)
         self.assertEqual(self.db.pending_conversation(), ([], None))
 

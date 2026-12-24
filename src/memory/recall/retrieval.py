@@ -1,4 +1,3 @@
-import json
 import sqlite3
 from dataclasses import replace
 
@@ -9,44 +8,9 @@ from conversation.context import (
 )
 from memory.recall.search import recall_passages
 from memory.store import MemoryStore
-from ollama_client import Message, Ollama, OllamaError, Reply
+from ollama_client import Message, Ollama, Reply
 
 MEMORY_CONTEXT_BYTES = 1200
-
-
-def memory_write_intent(ollama: Ollama, current: str) -> tuple[bool, bool]:
-    """Decide write eligibility without gating memory search."""
-    client = replace(ollama, on_chat_chunk=None, think=False)
-    try:
-        reply = client.chat(
-            [
-                {
-                    "role": "system",
-                    "content": "사용자 발화를 분류한다. 새 사실, 경험, 선호, 정정, 삭제 요청이 있으면 기록을 참으로 한다. 단순 질문이나 인사는 기록하지 않는다. 삭제는 사용자가 저장된 기억을 지워 달라고 명시한 경우에만 참이다. 정정은 삭제가 아니다.",
-                },
-                {"role": "user", "content": current},
-            ],
-            temperature=0,
-            max_tokens=64,
-            response_format={
-                "type": "object",
-                "properties": {
-                    "기록": {"type": "boolean"},
-                    "삭제": {"type": "boolean"},
-                },
-                "required": ["기록", "삭제"],
-                "additionalProperties": False,
-            },
-        )
-        data = json.loads(reply.text)
-        if isinstance(data, dict) and all(
-            type(data.get(k)) is bool for k in ("기록", "삭제")
-        ):
-            return not data["기록"], data["삭제"] is True and data["기록"]
-    except (OllamaError, ValueError):
-        pass
-    ollama.debug("memory.write_intent_unavailable")
-    return True, False
 
 
 def respond_with_retrieval(

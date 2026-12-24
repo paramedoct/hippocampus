@@ -15,7 +15,6 @@ from conversation.context import DEFAULT_SYSTEM_PROMPT
 from events import Trace
 from memory.extraction import consolidate_conversation
 from memory.recall.retrieval import respond_with_retrieval
-from memory.revision import plan_passages
 from memory.store import MemoryStore
 from ollama_client import Message, Ollama, Reply
 
@@ -94,8 +93,14 @@ def run_case(case: Record, model: str) -> Record:
             return answer
 
         for q in case["dialogue"]:
+            start_index = len(history)
             a = ask(q, history)
-            db.save_turn(q, a.text, assistant_used_memory=a.used_memory)
+            db.save_turn(
+                q,
+                a.text,
+                assistant_used_memory=a.used_memory,
+                recalled_context=history[start_index:],
+            )
             history.extend(
                 [
                     {"role": "user", "content": q},
@@ -146,7 +151,7 @@ def compare_runs(baseline: Record, candidate: Record) -> Record:
 
 
 def repeat_merge() -> Iterator[Record]:
-    """Exercise the same revision and persistence path as the worker."""
+    """Exercise recall followed by one summary per conversation."""
 
     with TemporaryDirectory() as directory:
         store = MemoryStore(Path(directory) / "repeat.db")
@@ -166,18 +171,27 @@ def _repeat(store: MemoryStore) -> Iterator[Record]:
             else f"민지와 걷는 토요일 숲길 산책의 출발 시각을 오후 {i - 5}시로 변경했다."
         )
         start = time.monotonic()
-        store.save_turn(fresh, "")
+        history: list[Message] = []
+        answer = respond_with_retrieval(
+            o, store, history, fresh, min_score=config.MIN_SCORE
+        )
+        store.save_turn(
+            fresh,
+            answer.text,
+            assistant_used_memory=answer.used_memory,
+            recalled_context=history,
+        )
         store.start_conversation()
         turns, _ = store.pending_conversation()
         turn = turns[0][0]
         version = store.memory_version()
-        edits = plan_passages(o, store, [fresh], turn.id)
+        edits = consolidate_conversation(o, turns, store)
         if not store.finish_passages([turn], version, edits):
             raise RuntimeError("Snapshot changed")
         output = [note.text for note in store.notes()]
         yield {
             "step": i,
-            "selected": bool(edits[0].replaced_ids),
+            "selected": bool(turn.recalled_context),
             "fresh": fresh,
             "result": output,
             "seconds": time.monotonic() - start,

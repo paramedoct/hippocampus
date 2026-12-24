@@ -397,7 +397,6 @@ class WebSessionTest(unittest.TestCase):
         question = "Where is my pottery class?"
         control = "How do I boil rice?"
         prompt = "Keep replies short."
-        summary = "The rehearsal is scheduled to take place at Cedar Studio."
         followup = "That's the one I'm attending."
         user_facts = (
             "The user attends classes at Cedar Studio.",
@@ -430,32 +429,11 @@ class WebSessionTest(unittest.TestCase):
             assert isinstance(messages, list)
             content = messages[-1]["content"]
             if payload.get("format"):
-                properties = payload["format"]["properties"]
-                if "기록" in properties and "삭제" in properties:
-                    return {
-                        "message": {
-                            "content": json.dumps({"기록": False, "삭제": False})
-                        }
-                    }
-                if "groups" in payload["format"]["properties"]:
-                    return {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "groups": [
-                                        {"source_ids": [], "text": text}
-                                        for text in json.loads(content)[
-                                            "new_summary"
-                                        ].splitlines()
-                                    ]
-                                }
-                            )
-                        }
-                    }
-                self.assertIn("summary", payload["format"]["properties"])
-                self.assertIn(fact, content)
-                self.assertIn(followup, content)
-                self.assertIn("Okay.", content)
+                self.assertEqual(list(payload["format"]["properties"]), ["summary"])
+                self.assertEqual(
+                    [m["content"] for m in messages[1:-1]],
+                    [fact, "Okay.", followup, "Okay."],
+                )
                 stages.append("compact conversation")
                 return {
                     "message": {
@@ -481,7 +459,6 @@ class WebSessionTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(Ollama, "_post", autospec=True, side_effect=respond),
-            patch.dict("os.environ", {"HIPPOCAMPUS_MEMORY_THINK": "1"}),
         ):
             database = Path(directory) / "test.sqlite3"
             ollama = Ollama("http://localhost", "chat", "embed", 1)
@@ -534,11 +511,11 @@ class WebSessionTest(unittest.TestCase):
                     and event["status"] == "complete"
                     and isinstance(event.get("context"), dict)
                 ]
+                self.assertEqual(len(results), 1)
                 assert isinstance(results[0], dict)
-                assert isinstance(results[-1], dict)
                 self.assertEqual(results[0]["text"], compacted_conversation)
-                self.assertEqual(results[-1]["changes"], len(facts))
-                self.assertEqual([x["text"] for x in results[-1]["edits"]], list(facts))
+                self.assertEqual(results[0]["changes"], len(facts))
+                self.assertEqual([x["text"] for x in results[0]["edits"]], list(facts))
                 saved = self.wait_for_event(second, "memory.extraction_finished")[
                     "context"
                 ]["saved"]

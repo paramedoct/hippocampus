@@ -21,17 +21,17 @@ def recent_history(history: list[Message]) -> list[Message]:
 
 
 def trim_session_history(history: list[Message]) -> list[Message]:
-    persistent = [message for message in history if message["role"] == "system"]
-    dialogue = [message for message in history if message["role"] != "system"]
-    sizes = [len(message["content"].encode()) for message in dialogue]
+    dialogue = [i for i, message in enumerate(history) if message["role"] != "system"]
+    sizes = [len(history[i]["content"].encode()) for i in dialogue]
     total = sum(sizes)
     if total <= SESSION_HISTORY_BYTES:
-        return [*persistent, *dialogue]
+        return history.copy()
     start = 0
     while total > SESSION_HISTORY_AFTER_TRIM_BYTES and start + 2 < len(dialogue):
         total -= sizes[start] + sizes[start + 1]
         start += 2
-    return [*persistent, *dialogue[start:]]
+    dropped = set(dialogue[:start])
+    return [message for i, message in enumerate(history) if i not in dropped]
 
 
 def recalled_memory_texts(history: list[Message]) -> set[str]:
