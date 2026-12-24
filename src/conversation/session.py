@@ -87,7 +87,6 @@ def run_conversation(
         )
         turn = 0
         while True:
-            worker.resume()
             request = read_input()
             worker.idle.clear()
             if request is None:
@@ -95,6 +94,7 @@ def run_conversation(
             if request is ConversationAction.RESET:
                 store.start_conversation()
                 worker.retry_requested.set()
+                worker.resume()
                 history.clear()
                 ollama.debug("context.reset")
                 continue

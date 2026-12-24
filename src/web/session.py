@@ -86,8 +86,6 @@ class WebSession:
         self.model = ollama.chat_model
         self.embedding_model = ollama.embedding_model
         self._clients: dict[str, float] = {}
-        self._presence_seen = False
-        self._presence_reset_requested = False
         self._presence_stop = Event()
         self._presence_thread: Thread | None = None
         self.trace = Trace(context=True, listener=self._record)
@@ -111,8 +109,6 @@ class WebSession:
             return
         with self.lock:
             self._clients[client_id] = monotonic() if now is None else now
-            self._presence_seen = True
-            self._presence_reset_requested = False
 
     def release_client(self, client_id: str, *, now: float | None = None) -> bool:
         with self.lock:
@@ -127,18 +123,7 @@ class WebSession:
                 for client_id, seen in self._clients.items()
                 if current - seen < BROWSER_LEASE_SECONDS
             }
-            if (
-                self._clients
-                or not self._presence_seen
-                or self._presence_reset_requested
-            ):
-                return False
-            if self.pending_at is not None or self.closed:
-                return False
-            self.pending_at = current
-            self.messages.put(ConversationAction.RESET)
-            self._presence_reset_requested = True
-            return True
+        return False
 
     def _run(self, ollama: Ollama, run: ConversationRunner) -> None:
         try:
