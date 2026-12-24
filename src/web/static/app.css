@@ -430,21 +430,24 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .ridge { position: absolute; inset: 0; background: linear-gradient(#796298, #584c80); clip-path: polygon(0 51%, 15% 66%, 27% 60%, 53% 85%, 66% 69%, 72% 71%, 92% 48%, 100% 55%, 100% 100%, 0 100%); }
 .ridge.near { background: linear-gradient(#454069, #272840); transform: scaleX(-1) translateY(14%); }
 #transcript {
-  position: absolute;
-  --edge: clamp(8px, 2cqw, 16px);
-  inset: auto var(--edge) var(--edge);
-  height: clamp(86px, 16.8cqw, 134px);
-  padding: clamp(9px, 1.65cqw, 13px) clamp(14px, 2.8cqw, 23px);
-  background: linear-gradient(115deg, rgba(17, 24, 32, .91), rgba(25, 29, 44, .74));
-  backdrop-filter: blur(22px) saturate(125%);
-  border: 1px solid #ffffff26;
-  border-radius: clamp(15px, 2.6cqw, 21px);
-  box-shadow: 0 6px 24px #080b1826, inset 0 1px #ffffff08;
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 100%;
+  height: clamp(170px, 28dvh, 300px);
+  padding: 14px clamp(16px, 3vw, 28px);
+  background: linear-gradient(115deg, #111820, #191d2c);
+  border-top: 1px solid #ffffff26;
+  box-shadow: inset 0 1px #ffffff08;
   font-family: Pre, system-ui, sans-serif;
-  transition: transform .45s ease;
+  overflow: hidden;
+  transition: height .45s ease, opacity .3s ease;
 }
 #view-chat:not(.conversation-started) #transcript {
-  transform: translateY(calc(100% + var(--edge)));
+  height: 0;
+  padding-block: 0;
+  border-top: 0;
+  opacity: 0;
   pointer-events: none;
 }
 
@@ -516,17 +519,17 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   .conversation:has(#view-chat:not([hidden])) { height: auto; min-height: 0; }
   #composer { padding: 8px; }
   #message { font-size: 16px; }
+  #transcript { height: clamp(150px, 28dvh, 220px); padding-inline: 14px; }
 }
 
-#transcript { overflow: hidden; }
 #display-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pages:not([hidden]) ~ #display-name { max-width: calc(100% - 106px); }
 #pages {
   display: flex;
   align-items: center;
   position: absolute;
-  right: clamp(7px, 1.8cqw, 14px);
-  top: clamp(5px, 1.1cqw, 9px);
+  right: 14px;
+  top: 10px;
   font: 500 12px Pre, sans-serif;
   font-variant-numeric: tabular-nums;
   color: #c5ced9;
@@ -542,10 +545,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   border-radius: 9px;
 }
 #pages button:enabled:hover { background: #ffffff1c; }
-@container (max-width: 480px) {
-  #transcript { bottom: 4px; height: 82px; padding-block: 7px; border-radius: 13px; }
-  #pages { top: 3px; }
-}
 #pages button:disabled { opacity: .25; }
 #dialogue.more { cursor: pointer; }
 .story-text .math-display { overflow: visible; }
