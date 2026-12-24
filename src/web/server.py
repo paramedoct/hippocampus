@@ -234,6 +234,7 @@ class WebHandler(BaseHTTPRequestHandler):
             "/api/presence",
             "/api/recall/settings",
             "/api/system-prompt",
+            "/api/consolidation",
         ):
             self._json(404, {"error": "Route not found."})
             return
@@ -297,6 +298,24 @@ class WebHandler(BaseHTTPRequestHandler):
             if not 0 < length <= MAX_MESSAGE_BYTES * 8:
                 raise ValueError
             payload = json.loads(self.rfile.read(length))
+            if self.path == "/api/consolidation":
+                action = payload.get("action") if isinstance(payload, dict) else None
+                key = payload.get("id") if isinstance(payload, dict) else None
+                session = self.server.session
+                if action == "run":
+                    session.store.prepare_consolidation()
+                elif action in ("discard", "retry") and type(key) is int and 0 < key < 2**63:
+                    if not session.store.control_consolidation(key, action):
+                        self._json(404, {"error": "Queue item no longer exists."})
+                        return
+                    if action == "discard":
+                        session.trace.emit("memory.extraction_discarded", scope="background", turn_id=key)
+                else:
+                    self._json(400, {"error": "Invalid consolidation action."})
+                    return
+                session.messages.put(ConversationAction.CONSOLIDATION_WAKE)
+                self._json(202, {"accepted": True})
+                return
             if self.path == "/api/recall/settings":
                 try:
                     self.server.session.save_settings(recall_settings(payload))
@@ -321,6 +340,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 ):
                     raise ValueError
                 message = text.strip()
+        except sqlite3.Error:
+            self._json(503, {"error": "The memory database is temporarily unavailable."})
+            return
         except (ValueError, UnicodeError):
             self._json(
                 400,

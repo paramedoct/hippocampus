@@ -79,7 +79,13 @@
         </div>
       </div>
       <div id="view-consolidation" class="workspace-view browse-view" role="tabpanel" tabindex="0" aria-labelledby="tab-consolidation" hidden>
-        <p id="consolidation-empty" class="empty-state">The consolidation prompt sequence appears after starting a new chat.</p>
+        <header class="consolidation-header">
+          <h2>Consolidation queue</h2>
+          <button id="consolidation-run" type="button">Run now</button>
+        </header>
+        <p id="consolidation-control-status" class="empty-state" role="status"></p>
+        <div id="consolidation-queue"></div>
+        <p id="consolidation-empty" class="empty-state">No consolidation runs yet. Use Run now to process queued conversation turns.</p>
         <div id="consolidation-log"></div>
       </div>
     </section>

@@ -79,6 +79,7 @@ class WebSession:
             )
         self.messages: Queue[TurnInput | ConversationAction | None] = Queue()
         self.events: list[dict[str, object]] = []
+        self.consolidation_active: int | None = None
         self.pending_at: float | None = None
         self.draft = ""
         self.error: str | None = None
@@ -169,6 +170,13 @@ class WebSession:
     def _record(self, event: dict[str, object]) -> None:
         with self.lock:
             self.events.append(deepcopy(event))
+            if event["event"] == "memory.extraction_started":
+                self.consolidation_active = event["turn_id"]
+            elif event["event"] in (
+                "memory.extraction_finished", "memory.extraction_postponed",
+                "memory.extraction_discarded",
+            ) and event.get("turn_id") == self.consolidation_active:
+                self.consolidation_active = None
             if event["event"] in ("turn.finished", "context.reset"):
                 self.draft = ""
                 self.pending_at = None
@@ -187,8 +195,13 @@ class WebSession:
             return True
 
     def snapshot(self, after: int) -> dict[str, object]:
+        queue = self.store.consolidation_queue()
         with self.lock:
+            for job in queue:
+                if job["id"] == self.consolidation_active:
+                    job["status"] = "processing"
             return {
+                "consolidation_queue": queue,
                 "model": self.model,
                 "embedding_model": self.embedding_model,
                 "session": self.trace.session,

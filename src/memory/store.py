@@ -119,6 +119,10 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE memory_queue ADD COLUMN conversation_id INTEGER"
                 )
+            if "consolidation_held" not in queue_columns:
+                connection.execute(
+                    "ALTER TABLE memory_queue ADD COLUMN consolidation_held INTEGER NOT NULL DEFAULT 0"
+                )
             retire_memory_sources(connection)
             consolidate_entity_records(connection)
             self._fts = self._init_search(connection)
@@ -198,6 +202,14 @@ class MemoryStore:
             )
             connection.execute("DELETE FROM conversation_turns")
 
+    def prepare_consolidation(self) -> None:
+        with self._connection(write=True) as db:
+            db.execute(
+                """UPDATE memory_queue SET ready = 1, conversation_id = (
+                    SELECT MIN(id) FROM memory_queue WHERE ready = 0
+                ) WHERE ready = 0"""
+            )
+
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
         with self._connection() as connection:
             rows = connection.execute(
@@ -222,7 +234,7 @@ class MemoryStore:
         return [SourceTurn(*turn) for turn in json.loads(row[3])], SourceTurn(*row[:3])
 
     def pending_conversation(
-        self,
+        self, *, include_held: bool = False,
     ) -> tuple[list[tuple[SourceTurn, str | None]], list[SourceTurn] | None]:
         with self._connection() as connection:
             rows = connection.execute(
@@ -231,9 +243,10 @@ class MemoryStore:
                 FROM memory_queue
                 WHERE ready = 1 AND COALESCE(conversation_id, id) = (
                     SELECT COALESCE(conversation_id, id) FROM memory_queue
-                    WHERE ready = 1 ORDER BY id LIMIT 1
+                    WHERE ready = 1 AND (consolidation_held = 0 OR ?) ORDER BY id LIMIT 1
                 )
-                ORDER BY id"""
+                ORDER BY id""",
+                (include_held,),
             ).fetchall()
         earlier = None
         if rows and rows[0][4] is None:
@@ -245,6 +258,46 @@ class MemoryStore:
             )
             for row in rows
         ], earlier
+
+    def consolidation_queue(self) -> list[dict[str, object]]:
+        with self._connection() as db:
+            rows = db.execute(
+                """SELECT MIN(id), COUNT(*), MIN(spoken_at), MAX(consolidation_held), ready
+                   FROM memory_queue
+                   GROUP BY ready, CASE WHEN ready = 0 THEN 0 ELSE COALESCE(conversation_id, id) END
+                   ORDER BY MIN(id)"""
+            ).fetchall()
+        return [
+            {"id": key, "turns": count, "spoken_at": at,
+             "status": "collecting" if not ready else "held" if held else "queued"}
+            for key, count, at, held, ready in rows
+        ]
+
+    def hold_conversation(self, conversation_id: int) -> None:
+        with self._connection(write=True) as db:
+            db.execute(
+                """UPDATE memory_queue SET consolidation_held = 1
+                   WHERE ready = 1 AND COALESCE(conversation_id, id) = ?""",
+                (conversation_id,),
+            )
+
+    def retry_consolidations(self) -> None:
+        with self._connection(write=True) as db:
+            db.execute("UPDATE memory_queue SET consolidation_held = 0 WHERE ready = 1")
+
+    def control_consolidation(self, conversation_id: int, action: str) -> bool:
+        if action not in ("discard", "retry"):
+            raise ValueError("Invalid consolidation action")
+        statement = (
+            "DELETE FROM memory_queue" if action == "discard"
+            else "UPDATE memory_queue SET consolidation_held = 0"
+        )
+        with self._connection(write=True) as db:
+            result = db.execute(
+                statement + " WHERE ready = 1 AND COALESCE(conversation_id, id) = ?",
+                (conversation_id,),
+            )
+            return result.rowcount > 0
 
     def notes(self, entity: str | None = None) -> list[Memory]:
         with self._connection() as connection:
@@ -322,8 +375,9 @@ class MemoryStore:
         turns = {turn.id: turn for turn in batch}
         with self._connection(write=True) as connection:
             queued = connection.execute(
-                "SELECT id FROM memory_queue WHERE ready = 1 ORDER BY id LIMIT ?",
-                (len(batch),),
+                """SELECT id FROM memory_queue WHERE ready = 1 AND consolidation_held = 0
+                   AND id IN (SELECT value FROM json_each(?)) ORDER BY id""",
+                (json.dumps(list(turns)),),
             ).fetchall()
             if [row[0] for row in queued] != list(turns):
                 return False

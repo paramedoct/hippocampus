@@ -51,7 +51,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(held.wait(3))
             worker.resume()
             self.assertFalse(finished.wait(0.5))
-            self.assertEqual(self.db.pending_conversation()[0], queued)
+            self.assertEqual(self.db.pending_conversation(include_held=True)[0], queued)
             worker.retry_requested.set()
             worker.resume()
             self.assertTrue(finished.wait(3))
@@ -79,6 +79,66 @@ class ArchiveTests(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE name='archived_turns'"
                 ).fetchone()
             )
+
+    def test_failed_batch_does_not_block_newer_batch(self) -> None:
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from memory.worker import MemoryWorker
+        from ollama_client import OllamaError, Reply
+
+        self.queue()
+        self.db.save_turn("New conversation", "New answer")
+        self.db.start_conversation()
+        finished = Event()
+        model = Mock()
+        model.chat.side_effect = [
+            OllamaError("invalid"),
+            Reply('{"memories":[{"turn_ids":[2],"user_summary":"New memory","assistant_summary":""}]}', None),
+        ]
+        model.debug.side_effect = lambda event, **fields: (
+            finished.set() if event == "memory.extraction_finished" else None
+        )
+        with patch.dict("os.environ", {"HIPPOCAMPUS_MEMORY_RETRIES": "0"}):
+            worker = MemoryWorker(self.db, model)
+        try:
+            worker.resume()
+            self.assertTrue(finished.wait(3), "A failed batch blocked the newer conversation")
+            self.assertEqual([n.text for n in self.db.notes()], ["New memory"])
+            reopened = MemoryStore(self.db.database)
+            self.assertEqual(reopened.pending_conversation(), ([], None))
+            self.assertEqual(reopened.consolidation_queue()[0]["status"], "held")
+        finally:
+            worker.close()
+
+    def test_discarded_running_batch_cannot_save_late_result(self) -> None:
+        turns = self.queue(2)
+        batch = [turn for turn, _ in turns]
+        version = self.db.memory_version()
+        self.assertTrue(self.db.control_consolidation(batch[0].id, "discard"))
+        self.assertFalse(self.db.finish_passages(
+            batch, version, [MemoryEdit("add", batch[-1].id, text="Late result")]
+        ))
+        self.assertEqual(self.db.notes(), [])
+        self.assertEqual(self.db.consolidation_queue(), [])
+
+    def test_retry_releases_only_selected_held_conversation(self) -> None:
+        first = self.queue()[0][0].id
+        self.db.save_turn("Second conversation", "Answer")
+        self.db.start_conversation()
+        self.db.hold_conversation(first)
+        self.db.hold_conversation(first + 1)
+        self.assertTrue(self.db.control_consolidation(first + 1, "retry"))
+        pending, _ = self.db.pending_conversation()
+        self.assertEqual([turn.text for turn, _ in pending], ["Second conversation"])
+
+    def test_manual_consolidation_preserves_active_chat(self) -> None:
+        self.db.save_turn("Current conversation", "Current answer")
+        history = self.db.load_recent_messages(3)
+        self.assertEqual(self.db.consolidation_queue()[0]["status"], "collecting")
+        self.db.prepare_consolidation()
+        pending, _ = self.db.pending_conversation()
+        self.assertEqual([turn.text for turn, _ in pending], ["Current conversation"])
+        self.assertEqual(self.db.load_recent_messages(3), history)
 
     def test_upgrade_discards_sources_and_preserves_pending_timestamp(self) -> None:
         turn = self.queue()[0][0]

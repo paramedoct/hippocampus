@@ -22,6 +22,42 @@ from web.session import WebSession
 
 
 class WebSessionTest(unittest.TestCase):
+    def test_consolidation_controls_run_without_reset_and_discard(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            session = WebSession(
+                Path(directory) / "memory.sqlite3",
+                Ollama("http://localhost", "chat", "embed", 1),
+            )
+            session.store.save_turn("Current fact", "Current reply")
+            history = session.store.load_recent_messages(3)
+            with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                connection = HTTPConnection("127.0.0.1", server.server_port)
+                try:
+                    def control(payload):
+                        connection.request("POST", "/api/consolidation", json.dumps(payload),
+                                           {"Content-Type": "application/json"})
+                        response = connection.getresponse()
+                        response.read()
+                        return response.status
+
+                    self.assertEqual(control({"action": "run"}), 202)
+                    self.assertEqual(session.store.load_recent_messages(3), history)
+                    pending, _ = session.store.pending_conversation()
+                    self.assertEqual([turn.text for turn, _ in pending], ["Current fact"])
+                    key = pending[0][0].id
+                    self.assertEqual(session.snapshot(0)["consolidation_queue"][0]["id"], key)
+                    self.assertEqual(control({"action": "discard", "id": key}), 202)
+                    self.assertEqual(session.store.consolidation_queue(), [])
+                    self.assertEqual(session.store.load_recent_messages(3), history)
+                    self.assertEqual(control({"action": "discard", "id": key}), 404)
+                    self.assertEqual(control({"action": "invalid"}), 400)
+                finally:
+                    connection.close()
+                    server.shutdown()
+                    thread.join()
+
     def test_last_browser_client_does_not_reset_the_conversation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             session = WebSession(

@@ -30,6 +30,7 @@ class MemoryWorker:
 
     def _run(self) -> None:
         failures = 0
+        previous_turn = None
         while not self.closed.is_set():
             self.wake.wait()
             self.wake.clear()
@@ -38,8 +39,7 @@ class MemoryWorker:
             if self.retry_requested.is_set():
                 self.retry_requested.clear()
                 failures = 0
-            if failures > self.retry_limit:
-                continue
+                self.store.retry_consolidations()
             turn_id = None
             try:
                 conversation, earlier = self.store.pending_conversation()
@@ -47,6 +47,9 @@ class MemoryWorker:
                     continue
                 turns = [turn for turn, _ in conversation]
                 turn_id = turns[0].id
+                if turn_id != previous_turn:
+                    failures = 0
+                previous_turn = turn_id
                 self.ollama.debug(
                     "memory.extraction_started",
                     turn_id=turn_id,
@@ -92,9 +95,18 @@ class MemoryWorker:
                     continue
                 reason = "Memory snapshot changed"
             except (OllamaError, OSError, sqlite3.Error) as error:
-                reason = type(error).__name__
+                reason = str(error)
+            if turn_id is not None and not any(
+                job["id"] == turn_id for job in self.store.consolidation_queue()
+            ):
+                self.ollama.debug("memory.extraction_discarded", turn_id=turn_id)
+                failures = 0
+                self.wake.set()
+                continue
             failures += 1
             held = failures > self.retry_limit
+            if held and turn_id is not None:
+                self.store.hold_conversation(turn_id)
             self.ollama.debug(
                 "memory.extraction_postponed",
                 turn_id=turn_id,
@@ -102,5 +114,7 @@ class MemoryWorker:
                 attempts=failures,
                 held=held,
             )
-            if not held and not self.closed.wait(5):
+            if held and turn_id is not None:
+                self.wake.set()
+            elif not held and not self.closed.wait(5):
                 self.wake.set()

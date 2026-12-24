@@ -60,7 +60,9 @@ class MemoryViewTest(unittest.TestCase):
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
                     page.click("#tab-consolidation")
                     job = page.locator(".consolidation-job").first
-                    expect(job).to_contain_text("Prompt sequence")
+                    expect(job).to_contain_text("Consolidation")
+                    expect(job.locator(".consolidation-metric-value").first).to_have_text("1 turn")
+                    expect(job.locator(".consolidation-stage-summary")).to_contain_text("Summary")
                     expect(job.locator(".prompt-sequence-event")).not_to_have_count(0)
                     expect(job).to_contain_text("한국어 기억을 통합한다")
                     expect(job).to_contain_text("Friday meeting")

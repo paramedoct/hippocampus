@@ -35,6 +35,7 @@ class TurnInput:
 
 class ConversationAction(Enum):
     RESET = auto()
+    CONSOLIDATION_WAKE = auto()
 
 
 ReadInput = Callable[[], TurnInput | ConversationAction | None]
@@ -83,6 +84,9 @@ def run_conversation(
             worker.idle.clear()
             if request is None:
                 return
+            if request is ConversationAction.CONSOLIDATION_WAKE:
+                worker.resume()
+                continue
             if request is ConversationAction.RESET:
                 store.start_conversation()
                 worker.retry_requested.set()

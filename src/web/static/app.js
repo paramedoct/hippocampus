@@ -22,6 +22,8 @@ let closed = false;
 let lastDraft = "";
 let consolidation = null;
 let consolidationEvent = null;
+let consolidationQueueKey = "";
+let consolidationControlBusy = false;
 const tuning = byId("recall-tuning");
 let tuningEdited = false;
 let tuningSaving = false;
@@ -351,17 +353,44 @@ function startConsolidation(event) {
   const article = make("article", "consolidation-job");
   const header = make("header", "consolidation-header");
   const title = make("h3");
-  title.append("Prompt sequence · ", consolidationTime(context?.conversation?.[0]?.spoken_at ?? event.at));
+  title.append("Consolidation · ", consolidationTime(context?.conversation?.[0]?.spoken_at ?? event.at));
   const status = make("span", "consolidation-status", "Processing");
   status.setAttribute("role", "status");
   status.dataset.state = "running";
   header.append(title, status);
+  const overview = make("div", "consolidation-overview");
+  const queue = make("div", "consolidation-metric");
+  queue.append(make("span", "consolidation-metric-label", "Queue"));
+  queue.append(make("strong", "consolidation-metric-value", `${count} ${count === 1 ? "turn" : "turns"}`));
+  const currentStage = make("div", "consolidation-metric");
+  currentStage.append(make("span", "consolidation-metric-label", "Current stage"));
+  const currentStageValue = make("strong", "consolidation-metric-value", "Starting");
+  currentStage.append(currentStageValue);
+  const result = make("div", "consolidation-metric");
+  result.append(make("span", "consolidation-metric-label", "Result"));
+  const resultValue = make("strong", "consolidation-metric-value", "Pending");
+  result.append(resultValue);
+  overview.append(queue, currentStage, result);
+  const stageSummary = make("div", "consolidation-stage-summary");
+  const stages = new Map();
+  for (const [key, label] of [["summary", "Summary"], ["revision", "Memory update"]]) {
+    const row = make("div", "consolidation-stage-row");
+    row.dataset.stage = key;
+    row.append(make("span", "consolidation-stage-label", label));
+    const value = make("span", "consolidation-stage-value", "Waiting");
+    row.append(value);
+    stageSummary.append(row);
+    stages.set(key, { row, value });
+  }
+  const details = make("details", "consolidation-details");
+  details.append(make("summary", "consolidation-details-summary", "Prompt sequence details"));
   const sequence = make("div", "prompt-sequence");
-  article.append(header, sequence);
+  details.append(sequence);
+  article.append(header, overview, stageSummary, details);
   byId("consolidation-empty").hidden = true;
   log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
-  return { id, count, status, sequence };
+  return { id, count, status, sequence, currentStageValue, resultValue, stages };
 }
 
 function promptMessage(role, content) {
@@ -410,21 +439,104 @@ function promptSequenceEvent(event) {
 function consumeConsolidation(event) {
   if (event.event.startsWith("memory.extraction_")) consolidationEvent = event;
   if (event.event === "memory.extraction_started") {
-    consolidation = startConsolidation(event);
+    if (consolidation?.id === event.turn_id) {
+      consolidation.status.textContent = "Processing";
+      consolidation.status.dataset.state = "";
+    } else {
+      consolidation = startConsolidation(event);
+    }
   }
   if (!consolidation) return;
+  if (event.event === "memory.extraction_discarded" && event.turn_id === consolidation.id) {
+    consolidation.status.textContent = "Discarded";
+    consolidation.status.dataset.state = "";
+    consolidation.currentStageValue.textContent = "Discarded";
+    consolidation.resultValue.textContent = "Not saved";
+    consolidation = null;
+    return;
+  }
+  if (event.event === "memory.consolidation_stage") {
+    const stage = consolidation.stages.get(event.stage);
+    if (stage) {
+      const state = event.status === "running" ? "In progress"
+        : event.status === "complete" ? "Done" : event.status;
+      stage.value.textContent = state;
+      stage.row.dataset.state = event.status;
+      if (event.status === "running") consolidation.currentStageValue.textContent = stage.row.querySelector(".consolidation-stage-label").textContent;
+    }
+  }
   consolidation.sequence.append(promptSequenceEvent(event));
   if (event.event === "memory.extraction_finished" && event.turn_id === consolidation.id) {
     consolidation.status.textContent = event.changes ? "Saved" : "No changes";
     consolidation.status.dataset.state = "complete";
+    consolidation.currentStageValue.textContent = "Complete";
+    consolidation.resultValue.textContent = event.changes ? `${event.changes} change${event.changes === 1 ? "" : "s"}` : "No changes";
     consolidation = null;
     if (view === "memory") refreshMemory();
   } else if (event.event === "memory.extraction_postponed" && event.turn_id === consolidation.id) {
     const retry = event.held ? "On hold" : "Retry pending";
     consolidation.status.textContent = `${retry} · ${event.error_type}`;
     consolidation.status.dataset.state = "error";
-    consolidation = null;
+    consolidation.currentStageValue.textContent = retry;
+    consolidation.resultValue.textContent = event.error_type;
+    if (event.held) consolidation = null;
   }
+}
+
+async function controlConsolidation(action, id) {
+  if (consolidationControlBusy) return;
+  if (action === "discard" && !window.confirm(`Discard queued conversation #${id}? It will not be saved as memory.`)) return;
+  consolidationControlBusy = true;
+  const status = byId("consolidation-control-status");
+  status.textContent = "Updating queue…";
+  try {
+    const response = await fetch("/api/consolidation", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, id }), signal: AbortSignal.timeout(5000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Unable to update queue.");
+    status.textContent = action === "discard" ? "Discarded. Any in-flight result will not be saved."
+      : action === "retry" ? "Retry queued." : "Consolidation requested. Chat history is preserved.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    consolidationControlBusy = false;
+  }
+}
+
+byId("consolidation-run").addEventListener("click", () => controlConsolidation("run"));
+
+function renderConsolidationQueue(queue = []) {
+  const key = JSON.stringify(queue);
+  if (key === consolidationQueueKey) return;
+  consolidationQueueKey = key;
+  const panel = byId("consolidation-queue");
+  const labels = { collecting: "Current chat", queued: "Waiting", processing: "Processing", held: "On hold" };
+  panel.replaceChildren(...queue.map(job => {
+    const row = make("div", "consolidation-queue-row");
+    const info = make("div", "consolidation-queue-info");
+    info.append(make("strong", "", `#${job.id} · ${job.turns} turn${job.turns === 1 ? "" : "s"}`));
+    const meta = make("span", "memory-meta");
+    meta.append(`${labels[job.status] || job.status} · `, consolidationTime(job.spoken_at));
+    info.append(meta);
+    const actions = make("div", "consolidation-queue-actions");
+    if (job.status === "held") {
+      const retry = make("button", "", "Retry");
+      retry.type = "button";
+      retry.addEventListener("click", () => controlConsolidation("retry", job.id));
+      actions.append(retry);
+    }
+    if (job.status !== "collecting") {
+      const discard = make("button", "", "Discard");
+      discard.type = "button";
+      discard.addEventListener("click", () => controlConsolidation("discard", job.id));
+      actions.append(discard);
+    }
+    row.append(info, actions);
+    return row;
+  }));
+  if (!queue.length) panel.append(make("p", "empty-state", "Queue is empty."));
 }
 
 function renderResponseTime(events) {
@@ -864,6 +976,7 @@ async function poll() {
     session = state.session;
     cursor = state.cursor;
     for (const event of state.events) consume(event);
+    renderConsolidationQueue(state.consolidation_queue);
     const finished = state.events.some(event =>
       event.event === "turn.finished" || event.event === "context.reset");
     if (!finished || busy !== null) renderDraft(state.draft || "");
