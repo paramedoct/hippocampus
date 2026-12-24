@@ -7,7 +7,7 @@ MEMORY_DB = Path("/var/lib/hippocampus/memory.sqlite3")
 OLLAMA_URL = "http://127.0.0.1:11434"
 CHAT_MODEL = "hf.co/LGAI-EXAONE/EXAONE-4.0-1.2B-GGUF:Q4_K_M"
 EMBEDDING_MODEL = "hf.co/LiquidAI/LFM2.5-Embedding-350M-GGUF:Q8_0"
-GENERATION_OPTIONS = {
+GENERATION_OPTIONS: dict[str, object] = {
     "temperature": 0.1,
     "top_k": 40,
     "top_p": 0.95,

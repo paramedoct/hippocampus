@@ -257,7 +257,11 @@ class Ollama:
         response_format: dict[str, object] | None = None,
         tools: list[dict[str, object]] | None = None,
         tool_result: tuple[ToolCall, str] | None = None,
+        think: bool | None = None,
+        generation_options: dict[str, object] | None = None,
     ) -> Reply:
+        if think is None:
+            think = self.think
         request_messages: list[object] = list(messages)
         if tool_result is not None:
             call, result = tool_result
@@ -281,10 +285,11 @@ class Ollama:
             )
         options: dict[str, object] = {
             "num_ctx": context_tokens,
-            "num_predict": -1 if self.think else max_tokens,
+            "num_predict": -1 if think else max_tokens,
             "temperature": temperature,
             "seed": seed,
             **self.generation_options,
+            **(generation_options or {}),
         }
         data = self._post(
             "/api/chat",
@@ -293,12 +298,12 @@ class Ollama:
                 "messages": request_messages,
                 "stream": (self.on_chat_chunk is not None and response_format is None)
                 or (
-                    self.think
+                    think
                     and self.trace_scope == "background"
                     and self.trace is not None
                     and self.trace.context
                 ),
-                "think": self.think,
+                "think": think,
                 **({"format": response_format} if response_format else {}),
                 **({"tools": tools} if tools else {}),
                 "options": options,
@@ -320,7 +325,7 @@ class Ollama:
             if len(requested_calls) != len(calls):
                 raise OllamaError("Malformed tool call")
         done_reason = data.get("done_reason")
-        if self.think and response_format is not None and done_reason == "length":
+        if think and response_format is not None and done_reason == "length":
             return replace(self, think=False).chat(
                 messages,
                 temperature=temperature,
@@ -329,7 +334,8 @@ class Ollama:
                 response_format=response_format,
                 tools=tools,
                 tool_result=tool_result,
-                generation_options=self.generation_options,
+                context_tokens=context_tokens,
+                generation_options=generation_options,
             )
         return Reply(
             message["content"],
