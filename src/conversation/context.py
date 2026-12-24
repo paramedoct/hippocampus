@@ -7,6 +7,10 @@ RECENT_TURNS = 3
 SESSION_HISTORY_BYTES = 10_000
 SESSION_HISTORY_AFTER_TRIM_BYTES = 7_500
 RECALLED_MEMORY_PREFIX = "[recalled memory]\n"
+ASSISTANT_ROLE_GUIDANCE = (
+    "대화에서 role이 assistant인 발화는 네가 이전에 생성한 답변이다. "
+    "그 발화를 회고할 때는 네가 한 답변이라고 1인칭으로 인식하라."
+)
 
 
 def recent_history(history: list[Message]) -> list[Message]:
@@ -59,7 +63,12 @@ def build_messages(
         raise ValueError(f"User message exceeds {MAX_MESSAGE_BYTES} UTF-8 bytes")
     messages: list[Message] = []
     if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
+        messages.append(
+            {
+                "role": "system",
+                "content": f"{ASSISTANT_ROLE_GUIDANCE}\n\n{system_prompt}",
+            }
+        )
     return [*messages, *history, {"role": "user", "content": current}]
 
 

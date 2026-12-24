@@ -7,7 +7,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.request import Request
 
-from conversation.context import append_recalled_context, trim_session_history
+from conversation.context import (
+    append_recalled_context,
+    build_messages,
+    trim_session_history,
+)
 from conversation.session import TurnInput, run_conversation
 from events import Trace
 from memory import Match, Memory, MemoryStore
@@ -28,6 +32,12 @@ def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, ob
 
 
 class ConversationTest(unittest.TestCase):
+    def test_context_explains_assistant_role_for_self_recognition(self) -> None:
+        messages = build_messages([], "누가 답변했어?", "짧게 답하세요.")
+
+        self.assertIn("role이 assistant인 발화", messages[0]["content"])
+        self.assertIn("네가 이전에 생성한 답변", messages[0]["content"])
+
     def test_recalled_memory_is_added_to_session_context_once(self) -> None:
         history: list[Message] = []
 
