@@ -99,10 +99,17 @@ def _consolidate(
         raise OllamaError("Invalid memory consolidation") from error
     groups = result.get("groups") if isinstance(result, dict) else None
     removed = result.get("remove_ids", []) if isinstance(result, dict) else []
+    if isinstance(removed, list):
+        # Deleting the same memory twice has the same effect as deleting it once.
+        # Small local models occasionally repeat an ID in structured output.
+        unique_removed = []
+        for target in removed:
+            if target not in unique_removed:
+                unique_removed.append(target)
+        removed = unique_removed
     if (
         not isinstance(removed, list)
         or not all(type(i) is int and i in removable for i in removed)
-        or len(set(removed)) != len(removed)
     ):
         raise OllamaError("Invalid removal targets")
     if (

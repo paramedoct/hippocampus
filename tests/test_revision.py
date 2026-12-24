@@ -51,6 +51,17 @@ class RevisionTests(unittest.TestCase):
             [MemoryEdit("add", 9, text="New")],
         )
 
+    def test_duplicate_removal_targets_are_idempotent(self):
+        self.store.notes.return_value = [Memory(7, "user", "", "Old")]
+        self.store.score_passages.side_effect = lambda *_: [0.9]
+        self.model.chat.return_value = Reply(
+            '{"groups":[],"remove_ids":[7,7]}', None
+        )
+        self.assertEqual(
+            plan_passages(self.model, self.store, [], 9, forget=["Forget Old"]),
+            [MemoryEdit("remove", 9, 7)],
+        )
+
     def test_ranked_candidate_limit(self):
         self.store.notes.return_value = [
             Memory(i, "user", "", str(i)) for i in range(1, 7)
