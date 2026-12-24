@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 from typing import TypedDict
 from urllib.error import HTTPError, URLError
@@ -52,6 +52,7 @@ class Ollama:
     trace_turn: int | None = None
     on_chat_chunk: Callable[[str | None], None] | None = None
     think: bool = False
+    generation_options: dict[str, object] = field(default_factory=dict)
 
     def debug(
         self, event: str, *, detail: dict[str, object] | None = None, **fields: object
@@ -278,6 +279,13 @@ class Ollama:
                     {"role": "tool", "tool_name": call.name, "content": result},
                 ]
             )
+        options: dict[str, object] = {
+            "num_ctx": context_tokens,
+            "num_predict": -1 if self.think else max_tokens,
+            "temperature": temperature,
+            "seed": seed,
+            **self.generation_options,
+        }
         data = self._post(
             "/api/chat",
             {
@@ -293,12 +301,7 @@ class Ollama:
                 "think": self.think,
                 **({"format": response_format} if response_format else {}),
                 **({"tools": tools} if tools else {}),
-                "options": {
-                    "num_ctx": context_tokens,
-                    "num_predict": -1 if self.think else max_tokens,
-                    "temperature": temperature,
-                    "seed": seed,
-                },
+                "options": options,
             },
         )
         message = data.get("message")
@@ -326,6 +329,7 @@ class Ollama:
                 response_format=response_format,
                 tools=tools,
                 tool_result=tool_result,
+                generation_options=self.generation_options,
             )
         return Reply(
             message["content"],

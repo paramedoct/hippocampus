@@ -42,6 +42,13 @@ ConversationRunner = Callable[
     [MemoryStore, Ollama, ReadInput, tuple[float, float]], None
 ]
 
+CHAT_GENERATION_OPTIONS = {
+    "temperature": 0.3,
+    "top_k": 50,
+    "repeat_penalty": 1.15,
+    "repeat_last_n": -1,
+}
+
 
 def run_conversation(
     store: MemoryStore,
@@ -97,7 +104,11 @@ def run_conversation(
             history = trim_session_history(history)
             turn += 1
             started = perf_counter()
-            client = replace(ollama, trace_turn=turn)
+            client = replace(
+                ollama,
+                trace_turn=turn,
+                generation_options=CHAT_GENERATION_OPTIONS,
+            )
             client.debug(
                 "context.selected",
                 messages=len(history),
@@ -111,7 +122,9 @@ def run_conversation(
             removal_request = False
             if recall_router is None and recall_selector is None:
                 read_only, removal_request = (
-                    memory_write_intent(client, current)
+                    memory_write_intent(
+                        replace(client, generation_options={}), current
+                    )
                     if store.notes()
                     else (False, False)
                 )

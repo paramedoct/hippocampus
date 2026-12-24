@@ -32,6 +32,43 @@ def memory_tool_request(name: str, arguments: dict[str, object]) -> dict[str, ob
 
 
 class ConversationTest(unittest.TestCase):
+    def test_chat_merges_generation_options(self) -> None:
+        payloads: list[dict[str, object]] = []
+
+        def respond(request: Request, *, timeout: float) -> io.BytesIO:
+            assert isinstance(request.data, bytes)
+            payloads.append(json.loads(request.data))
+            return io.BytesIO(
+                json.dumps({"message": {"content": "ok"}}).encode()
+            )
+
+        with patch("ollama_client.urlopen", side_effect=respond):
+            Ollama(
+                "http://localhost",
+                "chat",
+                "embed",
+                1,
+                generation_options={
+                    "temperature": 0.3,
+                    "top_k": 50,
+                    "repeat_penalty": 1.15,
+                    "repeat_last_n": -1,
+                },
+            ).chat([{"role": "user", "content": "hello"}], temperature=0)
+
+        self.assertEqual(
+            payloads[0]["options"],
+            {
+                "num_ctx": 4096,
+                "num_predict": -1,
+                "temperature": 0.3,
+                "seed": 0,
+                "top_k": 50,
+                "repeat_penalty": 1.15,
+                "repeat_last_n": -1,
+            },
+        )
+
     def test_context_explains_assistant_role_for_self_recognition(self) -> None:
         messages = build_messages([], "누가 답변했어?", "짧게 답하세요.")
 
