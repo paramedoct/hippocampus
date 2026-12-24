@@ -80,6 +80,7 @@ class RevisionTests(unittest.TestCase):
             [None],
             [{"source_ids": [99], "text": "bad"}],
             [{"source_ids": [True], "text": "bad"}],
+            [{"source_ids": [1], "text": "- 목록 항목"}],
         ]:
             self.model.chat.return_value = Reply(json.dumps({"groups": groups}), None)
             with self.assertRaises(OllamaError):
@@ -185,7 +186,16 @@ class RevisionTests(unittest.TestCase):
             store.start_conversation()
             turns, _ = store.pending_conversation()
             passage = "The user enjoyed warm bread at Cedar Bakery. They plan to return on Monday."
-            self.model.chat.return_value = Reply(json.dumps({"기억": [passage]}), None)
+            self.model.chat.return_value = Reply(
+                json.dumps(
+                    {
+                        "memories": [
+                            {"turn_ids": [1, 2, 3], "user_summary": passage, "assistant_summary": ""}
+                        ]
+                    }
+                ),
+                None,
+            )
             version = store.memory_version()
             edits = consolidate_conversation(self.model, turns, store)
             self.assertTrue(

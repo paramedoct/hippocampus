@@ -30,7 +30,10 @@ class ArchiveTests(unittest.TestCase):
         model = Mock()
         model.chat.side_effect = [
             OllamaError("invalid"),
-            Reply('{"기억":[]}', None),
+            Reply(
+                '{"memories":[{"turn_ids":[1], "user_summary":"", "assistant_summary":""}]}',
+                None,
+            ),
         ]
         held, finished = Event(), Event()
 
@@ -190,7 +193,10 @@ class ArchiveTests(unittest.TestCase):
         self.db.start_conversation()
         turns = MemoryStore(self.db.database).pending_conversation()[0]
         o = Mock()
-        o.chat.return_value = Reply('{"기억":["result"]}', None)
+        o.chat.return_value = Reply(
+            '{"memories":[{"turn_ids":[1], "user_summary":"result", "assistant_summary":""}]}',
+            None,
+        )
         compact_dialogue(o, turns, ZoneInfo("Asia/Seoul"))
         body = o.chat.call_args.args[0][-1]["content"]
         self.assertEqual(body.count("내일"), 2)
@@ -227,9 +233,17 @@ class ArchiveTests(unittest.TestCase):
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
         model.chat.side_effect = [
-            Reply('{"기억":["First.","Independent."]}', None),
+            Reply(
+                '{"memories":[{"turn_ids":[2], "user_summary":"First.", "assistant_summary":""},'
+                '{"turn_ids":[2], "user_summary":"Independent.", "assistant_summary":""}]}',
+                None,
+            ),
             Reply('{"groups":[{"source_ids":[],"text":"Independent."}]}', None),
-            Reply('{"기억":["First.","Independent."]}', None),
+            Reply(
+                '{"memories":[{"turn_ids":[2], "user_summary":"First.", "assistant_summary":""},'
+                '{"turn_ids":[2], "user_summary":"Independent.", "assistant_summary":""}]}',
+                None,
+            ),
         ]
         version = self.db.memory_version()
         edits = consolidate_conversation(model, pending, self.db)
@@ -252,8 +266,11 @@ class ArchiveTests(unittest.TestCase):
         model = Mock(embedding_model="offline")
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
-        model.chat.side_effect = [Reply('{"기억":["Same."]}', None)] * 2 + [
-            Reply('{"기억":[]}', None)
+        model.chat.side_effect = [
+            Reply('{"memories":[{"turn_ids":[1], "user_summary":"Same.", "assistant_summary":""}]}', None),
+            Reply('{"memories":[{"turn_ids":[2], "user_summary":"Same.", "assistant_summary":""}]}', None),
+        ] + [
+            Reply('{"memories":[{"turn_ids":[3], "user_summary":"", "assistant_summary":""}]}', None)
         ]
         for expected_changes in (1, 0, 0):
             turns = self.queue()
@@ -278,7 +295,10 @@ class ArchiveTests(unittest.TestCase):
         model = Mock(embedding_model="offline")
         model.embed.return_value = (1.0,)
         model.embed_many.side_effect = lambda texts: [(1.0,)] * len(texts)
-        model.chat.return_value = Reply('{"기억":["Old first",1]}', None)
+        model.chat.return_value = Reply(
+            '{"memories":[{"turn_ids":[2], "user_summary":"Old first", "assistant_summary":""},1]}',
+            None,
+        )
         with self.assertRaises(OllamaError):
             consolidate_conversation(model, pending, self.db)
         self.assertEqual(self.db.pending_conversation()[0], pending)
@@ -326,7 +346,10 @@ class ArchiveTests(unittest.TestCase):
         from ollama_client import Reply
 
         model = Mock()
-        model.chat.return_value = Reply('{"기억":[]}', None)
+        model.chat.return_value = Reply(
+            '{"memories":[{"turn_ids":[1], "user_summary":"", "assistant_summary":""}]}',
+            None,
+        )
         compact_passages(model, [pending], self.db.zone)
         self.assertIn("15:00", str(model.chat.call_args))
         self.assertIn("17:00", str(model.chat.call_args))

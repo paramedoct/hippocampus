@@ -96,7 +96,7 @@ class ReplayTests(unittest.TestCase):
         replies = iter(
             [
                 "reply",
-                '{"기억":["memory"]}',
+                '{"memories":[{"turn_ids":[1], "user_summary":"memory", "assistant_summary":""}]}',
             ]
         )
 

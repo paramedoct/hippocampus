@@ -39,7 +39,22 @@ _FORMAT = {
 _PROMPT = """한국어 기억을 통합한다. 기존 기억과 새 요약을 비교해 현재 상태를 작성한다.
 같은 경험, 상태, 계획에 속한 내용은 하나의 기억으로 합친다. 서로 독립된 내용은 여러 기억으로 분리한다.
 기존 기억의 사실은 새 요약에서 명시적으로 바뀌지 않는 한 보존한다. 각 결과에는 사용한 기존 기억 ID를 source_ids로 적는다.
-무관한 기억은 결과에서 생략한다. 하나의 기억을 분리하면 각 결과에 같은 번호를 반복한다. 실제 인물과 주어를 명시한다. 새 내용만 남으면 source_ids는 빈 배열이다. 기억에 없는 설명이나 추측은 추가하지 않는다."""
+무관한 기억은 결과에서 생략한다. 하나의 기억을 분리하면 각 결과에 같은 번호를 반복한다. 실제 인물과 주어를 명시한다. 새 내용만 남으면 source_ids는 빈 배열이다. 기억에 없는 설명이나 추측은 추가하지 않는다.
+text는 Markdown 없는 자연스러운 한국어 한 문단으로만 작성한다. 제목, 목록, 번호, 표, 화살표, 강조 표시, 메타 설명을 사용하지 않는다."""
+
+
+def _is_plain_memory(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or "\n" in stripped or "\r" in stripped:
+        return False
+    if stripped.startswith(("#", "- ", "* ", "+ ", "> ")):
+        return False
+    if "**" in stripped or "__" in stripped or "`" in stripped:
+        return False
+    if "|" in stripped or "→" in stripped or "->" in stripped:
+        return False
+    first = stripped.split(".", 1)[0]
+    return not (first.isdigit() and "." in stripped)
 
 
 def _consolidate(
@@ -109,6 +124,7 @@ def _consolidate(
             or len(set(ids)) != len(ids)
             or not isinstance(text, str)
             or not text.strip()
+            or not _is_plain_memory(text)
         ):
             raise OllamaError("Invalid memory group")
         for key in ids:

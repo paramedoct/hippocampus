@@ -414,12 +414,27 @@ class WebSessionTest(unittest.TestCase):
                             )
                         }
                     }
-                self.assertIn("기억", payload["format"]["properties"])
+                self.assertIn("memories", payload["format"]["properties"])
                 self.assertIn(fact, content)
                 self.assertIn(followup, content)
                 self.assertIn("Okay.", content)
                 stages.append("compact conversation")
-                return {"message": {"content": json.dumps({"기억": facts})}}
+                return {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "memories": [
+                                    {
+                                        "turn_ids": [1] if index < len(facts) - 1 else [2],
+                                        "user_summary": fact,
+                                        "assistant_summary": "",
+                                    }
+                                    for index, fact in enumerate(facts)
+                                ]
+                            }
+                        )
+                    }
+                }
             if content == question:
                 self.assertIn(prompt, messages[0]["content"])
                 self.assertIn(user_facts[0], messages[0]["content"])

@@ -28,7 +28,12 @@ class MemoryViewTest(unittest.TestCase):
                 Ollama,
                 "chat",
                 side_effect=[
-                    Reply('{"기억":["Friday meeting","Film"]}', None),
+                    Reply(
+                        '{"memories":['
+                        '{"turn_ids":[1], "user_summary":"Friday meeting", "assistant_summary":""},'
+                        '{"turn_ids":[1], "user_summary":"Film", "assistant_summary":""}]}',
+                        None,
+                    ),
                     Reply(
                         '{"groups":[{"source_ids":[1,2],"text":"Friday meeting"},{"source_ids":[1],"text":"Film"}]}',
                         None,

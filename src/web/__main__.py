@@ -13,7 +13,12 @@ def main() -> int:
     url = config.OLLAMA_URL
     if "://" not in url:
         url = f"http://{url}"
-    ollama = Ollama(url, config.CHAT_MODEL, config.EMBEDDING_MODEL)
+    ollama = Ollama(
+        url,
+        config.CHAT_MODEL,
+        config.EMBEDDING_MODEL,
+        generation_options=config.GENERATION_OPTIONS,
+    )
     try:
         settings = recall_settings(
             {"min_score": config.MIN_SCORE, "min_gap": config.MIN_GAP}

@@ -7,13 +7,71 @@ from zoneinfo import ZoneInfo
 from memory.types import SourceTurn
 from ollama_client import Ollama, OllamaError
 
-_PROMPT = """반드시 한국어로만 작성한다. 사용자와 assistant가 나눈 대화에서 이후 대화에 유용한 사실, 결정, 질문과 답변을 요약하라. 사용자 본인의 경험은 ‘사용자는’으로 시작한다. assistant의 답변을 기록할 때는 반드시 ‘assistant는 …라고 답변했다’처럼 대화의 출처를 포함하라. assistant의 답변을 ‘…은/는 …이다’처럼 독립적인 사실로 바꾸지 마라. 답변 속 추측이나 일반 설명을 새로운 사실로 만들지 마라. 질문과 답변이 기억할 가치가 있으면 ‘사용자는 …를 물었고 assistant는 …라고 답변했다’ 형식으로 하나의 기억에 묶어라. 관련된 내용은 한 문단으로 합쳐 한 번만 기록하라. 주어는 사용자 또는 실제 인물 이름이다. 기억할 내용이 없으면 빈 배열을 반환하라."""
+_PROMPT = """반드시 한국어로만 작성한다. 입력 대화에서 이후 대화에 유용한 사실, 결정, 경험, 질문과 답변을 memory로 정리한다.
+출력은 memories 배열만 포함하는 JSON이어야 한다. 각 항목은 turn_ids, user_summary와 assistant_summary를 가진다.
+입력에 있는 모든 turn id를 하나 이상의 항목에 반드시 포함한다. 관련된 여러 turn은 같은 항목의 turn_ids에 묶을 수 있다.
+user_summary에는 사용자 발화의 핵심을 짧게 쓴다. assistant_summary에는 해당 답변의 핵심을 짧게 쓴다. assistant 답변이 있으면 assistant_summary를 생략하지 않는다.
+질문과 답변은 같은 항목에 묶고, 답변의 추측이나 일반 설명은 새로운 사실로 바꾸지 않는다. 관련된 내용은 한 항목으로 합친다.
+user_summary와 assistant_summary 안에는 대화 원문을 복사하지 않는다. ‘사용자:’ 또는 ‘assistant:’ 같은 역할 표시는 쓰지 않는다. 기억할 내용이 없으면 memories를 빈 배열로 반환한다."""
 _FORMAT = {
     "type": "object",
-    "properties": {"기억": {"type": "array", "items": {"type": "string"}}},
-    "required": ["기억"],
+    "properties": {
+        "memories": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "turn_ids": {"type": "array", "items": {"type": "integer"}},
+                    "user_summary": {"type": "string"},
+                    "assistant_summary": {"type": "string"},
+                },
+                "required": ["turn_ids", "user_summary", "assistant_summary"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["memories"],
     "additionalProperties": False,
 }
+
+
+def _contains_role_label(text: str) -> bool:
+    return "사용자:" in text or "assistant:" in text
+
+
+def _format_memory(item: object) -> tuple[tuple[int, ...], str | None]:
+    if not isinstance(item, dict) or set(item) != {
+        "turn_ids",
+        "user_summary",
+        "assistant_summary",
+    }:
+        raise OllamaError("Invalid structured memory")
+    turn_ids = item["turn_ids"]
+    user = item["user_summary"]
+    assistant = item["assistant_summary"]
+    if (
+        not isinstance(turn_ids, list)
+        or not turn_ids
+        or not all(type(turn_id) is int for turn_id in turn_ids)
+        or len(set(turn_ids)) != len(turn_ids)
+        or not isinstance(user, str)
+        or not isinstance(assistant, str)
+    ):
+        raise OllamaError("Invalid structured memory")
+    user = user.strip()
+    assistant = assistant.strip()
+    if not user and not assistant:
+        return tuple(turn_ids), None
+    if _contains_role_label(user) or _contains_role_label(assistant):
+        raise OllamaError("Raw transcript memory")
+    if user and assistant:
+        return (
+            tuple(turn_ids),
+            f'사용자는 "{user}"라고 말했고, assistant는 "{assistant}"라고 답변했다.',
+        )
+    if user:
+        return tuple(turn_ids), user
+    return tuple(turn_ids), f"assistant는 {assistant}라고 답변했다."
 
 
 def summarize(
@@ -29,12 +87,15 @@ def compact_passages(
 ) -> list[str]:
     if not turns:
         return []
-    dialogue = []
-    for turn, answer in turns:
-        dialogue.append(f"사용자: {turn.text}")
-        if answer:
-            dialogue.append(f"assistant: {answer}")
-    payload = "대화 기록:\n" + "\n".join(dialogue)
+    payload = json.dumps(
+        {
+            "turns": [
+                {"id": turn.id, "user": turn.text, "assistant": answer or ""}
+                for turn, answer in turns
+            ]
+        },
+        ensure_ascii=False,
+    )
     reply = ollama.chat(
         [{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
         temperature=0,
@@ -48,12 +109,22 @@ def compact_passages(
         result = json.loads(reply.text)
     except ValueError as error:
         raise OllamaError("Invalid summary") from error
-    items = result.get("기억") if isinstance(result, dict) else None
-    if not isinstance(items, list) or not all(
-        isinstance(x, str) and x.strip() for x in items
-    ):
+    items = result.get("memories") if isinstance(result, dict) else None
+    if not isinstance(items, list) or set(result) != set(_FORMAT["required"]):
         raise OllamaError("Invalid passages")
-    return [item.strip() for item in items]
+    input_ids = {turn.id for turn, _ in turns}
+    covered_ids: set[int] = set()
+    passages: list[str] = []
+    for item in items:
+        turn_ids, formatted = _format_memory(item)
+        if set(turn_ids) - input_ids:
+            raise OllamaError("Invalid structured memory coverage")
+        covered_ids.update(turn_ids)
+        if formatted:
+            passages.append(formatted)
+    if covered_ids != input_ids:
+        raise OllamaError("Incomplete structured memory coverage")
+    return passages
 
 
 def compact_dialogue(
