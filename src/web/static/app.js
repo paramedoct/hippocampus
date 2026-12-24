@@ -375,16 +375,11 @@ function startConsolidation(event) {
   result.append(resultValue);
   overview.append(queue, currentStage, result);
   const stageSummary = make("div", "consolidation-stage-summary");
-  const stages = new Map();
-  for (const [key, label] of [["summary", "Summary"], ["revision", "Memory update"]]) {
-    const row = make("div", "consolidation-stage-row");
-    row.dataset.stage = key;
-    row.append(make("span", "consolidation-stage-label", label));
-    const value = make("span", "consolidation-stage-value", "Waiting");
-    row.append(value);
-    stageSummary.append(row);
-    stages.set(key, { row, value });
-  }
+  const row = make("div", "consolidation-stage-row");
+  row.dataset.stage = "summary";
+  const value = make("span", "consolidation-stage-value", "Waiting");
+  row.append(make("span", "consolidation-stage-label", "Summary"), value);
+  stageSummary.append(row);
   const details = make("details", "consolidation-details");
   details.append(make("summary", "consolidation-details-summary", "Prompt sequence details"));
   const sequence = make("div", "prompt-sequence");
@@ -393,7 +388,7 @@ function startConsolidation(event) {
   byId("consolidation-empty").hidden = true;
   log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
-  return { id, count, status, sequence, currentStageValue, resultValue, stages };
+  return { id, count, status, sequence, currentStageValue, resultValue, stage: { row, value } };
 }
 
 function promptMessage(role, content) {
@@ -463,15 +458,12 @@ function consumeConsolidation(event) {
     }
   }
   if (!consolidation) return;
-  if (event.event === "memory.consolidation_stage") {
-    const stage = consolidation.stages.get(event.stage);
-    if (stage) {
-      const state = event.status === "running" ? "In progress"
-        : event.status === "complete" ? "Done" : event.status;
-      stage.value.textContent = state;
-      stage.row.dataset.state = event.status;
-      if (event.status === "running") consolidation.currentStageValue.textContent = stage.row.querySelector(".consolidation-stage-label").textContent;
-    }
+  if (event.event === "memory.consolidation_stage" && event.stage === "summary") {
+    const { row, value } = consolidation.stage;
+    value.textContent = event.status === "running" ? "In progress"
+      : event.status === "complete" ? "Done" : event.status;
+    row.dataset.state = event.status;
+    if (event.status === "running") consolidation.currentStageValue.textContent = "Summary";
   }
   consolidation.sequence.append(promptSequenceEvent(event));
   if (event.event === "memory.extraction_finished" && event.turn_id === consolidation.id) {

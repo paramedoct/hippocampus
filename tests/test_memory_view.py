@@ -7,7 +7,8 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from ollama_client import Ollama, Reply
+from conversation.session import ConversationAction
+from ollama_client import Ollama
 from web.server import WebServer
 from web.session import WebSession
 
@@ -22,21 +23,11 @@ class MemoryViewTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             patch.object(Ollama, "embed", return_value=(1.0,)),
             patch.object(
-                Ollama, "embed_many", side_effect=lambda xs: [(1.0,)] * len(xs)
-            ),
-            patch.object(
                 Ollama,
-                "chat",
-                side_effect=[
-                    Reply(
-                        '{"summary":"Friday meeting. Film"}',
-                        None,
-                    ),
-                    Reply(
-                        '{"groups":[{"source_ids":[1,2],"text":"Friday meeting"},{"source_ids":[1],"text":"Film"}]}',
-                        None,
-                    ),
-                ],
+                "_request_stream",
+                return_value={
+                    "message": {"content": '{"summary":"Friday meeting. Film"}'}
+                },
             ),
             sync_playwright() as playwright,
         ):
@@ -46,9 +37,19 @@ class MemoryViewTest(unittest.TestCase):
                 session.store.remember(
                     client, "user", "2026-12-22T15:00:00Z", text, entities=(text,)
                 )
-            session.store.save_turn("Friday instead", "Okay")
+            session.store.save_turn(
+                "Friday instead",
+                "Okay",
+                recalled_context=[
+                    {
+                        "role": "system",
+                        "content": "[recalled memory]\nMonday meeting and film",
+                    }
+                ],
+            )
             session.store.start_conversation()
             session.thread.start()
+            session.submit(ConversationAction.CONSOLIDATION_WAKE)
             with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
                 thread = Thread(target=server.serve_forever)
                 thread.start()
@@ -59,10 +60,16 @@ class MemoryViewTest(unittest.TestCase):
                     page.click("#tab-consolidation")
                     job = page.locator(".consolidation-job").first
                     expect(job).to_contain_text("Consolidation")
-                    expect(job.locator(".consolidation-metric-value").first).to_have_text("1 turn")
-                    expect(job.locator(".consolidation-stage-summary")).to_contain_text("Summary")
+                    expect(
+                        job.locator(".consolidation-metric-value").first
+                    ).to_have_text("1 turn")
+                    expect(job.locator(".consolidation-stage-summary")).to_contain_text(
+                        "Summary"
+                    )
                     expect(job.locator(".prompt-sequence-event")).not_to_have_count(0)
-                    expect(job).to_contain_text("한국어 기억을 통합한다")
+                    expect(job.locator(".consolidation-stage-row")).to_have_count(1)
+                    expect(job).to_contain_text("Monday meeting and film")
+                    expect(job).to_contain_text("과거 대화를 회상하는 기록자다")
                     expect(job).to_contain_text("Friday meeting")
                     expect(job).to_contain_text("Film")
                     page.set_viewport_size({"width": 390, "height": 844})
