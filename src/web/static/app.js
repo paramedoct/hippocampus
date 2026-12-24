@@ -351,6 +351,7 @@ function startConsolidation(event) {
   const { turn_id: id, turns: count, context } = event;
   const log = byId("consolidation-log");
   const article = make("article", "consolidation-job");
+  article.dataset.turnId = String(id);
   const header = make("header", "consolidation-header");
   const title = make("h3");
   title.append("Consolidation · ", consolidationTime(context?.conversation?.[0]?.spoken_at ?? event.at));
@@ -436,8 +437,21 @@ function promptSequenceEvent(event) {
   return entry;
 }
 
+function removeConsolidation(id) {
+  const log = byId("consolidation-log");
+  for (const article of [...log.children]) {
+    if (article.dataset.turnId === String(id)) article.remove();
+  }
+  if (consolidation?.id === id) consolidation = null;
+  byId("consolidation-empty").hidden = log.childElementCount > 0;
+}
+
 function consumeConsolidation(event) {
   if (event.event.startsWith("memory.extraction_")) consolidationEvent = event;
+  if (event.event === "memory.extraction_discarded") {
+    removeConsolidation(event.turn_id);
+    return;
+  }
   if (event.event === "memory.extraction_started") {
     if (consolidation?.id === event.turn_id) {
       consolidation.status.textContent = "Processing";
@@ -447,14 +461,6 @@ function consumeConsolidation(event) {
     }
   }
   if (!consolidation) return;
-  if (event.event === "memory.extraction_discarded" && event.turn_id === consolidation.id) {
-    consolidation.status.textContent = "Discarded";
-    consolidation.status.dataset.state = "";
-    consolidation.currentStageValue.textContent = "Discarded";
-    consolidation.resultValue.textContent = "Not saved";
-    consolidation = null;
-    return;
-  }
   if (event.event === "memory.consolidation_stage") {
     const stage = consolidation.stages.get(event.stage);
     if (stage) {
@@ -496,6 +502,7 @@ async function controlConsolidation(action, id) {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Unable to update queue.");
+    if (action === "discard") removeConsolidation(id);
     status.textContent = action === "discard" ? "Discarded. Any in-flight result will not be saved."
       : action === "retry" ? "Retry queued." : "Consolidation requested. Chat history is preserved.";
   } catch (error) {
