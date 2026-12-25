@@ -30,6 +30,8 @@ STATIC = {
     "/": ("index.html", "text/html"),
     "/profile-cat.png": ("profile-cat.png", "image/png"),
     "/app.css": ("app.css", "text/css"),
+    "/hud.js": ("hud.js", "text/javascript"),
+    "/topics.js": ("topics.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/response.js": ("response.js", "text/javascript"),
     "/vendor/markdown-it-15.0.3.min.js": (
@@ -40,15 +42,20 @@ STATIC = {
 }
 
 
-class WebServer(ThreadingHTTPServer):
-    def __init__(self, host: IPv4Address, port: int, session: WebSession) -> None:
-        self.session = session
+def page(name: str) -> bytes:
+    return (ASSETS / name).read_bytes().replace(
+        b"      <!-- shared hud -->", (ASSETS / "hud.html").read_bytes()
+    )
+
+
+class BaseServer(ThreadingHTTPServer):
+    def __init__(self, host: IPv4Address, port: int, handler: type[BaseHTTPRequestHandler]) -> None:
         self.bind_host = host
-        super().__init__((str(host), port), WebHandler)
+        super().__init__((str(host), port), handler)
 
 
-class WebHandler(BaseHTTPRequestHandler):
-    server: WebServer
+class BaseHandler(BaseHTTPRequestHandler):
+    server: BaseServer
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -98,13 +105,23 @@ class WebHandler(BaseHTTPRequestHandler):
             status, "application/json", json.dumps(payload, ensure_ascii=False).encode()
         )
 
+
+class WebServer(BaseServer):
+    def __init__(self, host: IPv4Address, port: int, session: WebSession) -> None:
+        self.session = session
+        super().__init__(host, port, WebHandler)
+
+
+class WebHandler(BaseHandler):
+    server: WebServer
+
     def do_GET(self) -> None:
         if not self._allowed():
             return
         url = urlsplit(self.path)
         if url.path in STATIC:
             name, mime = STATIC[url.path]
-            self._send(200, mime, (ASSETS / name).read_bytes())
+            self._send(200, mime, page(name) if url.path == "/" else (ASSETS / name).read_bytes())
         elif url.path == "/api/profile":
             self._json(200, dict(self.server.session.profile.current))
         elif url.path == "/api/state":
