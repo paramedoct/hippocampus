@@ -33,16 +33,34 @@ class Monitor:
         self.minimum = minimum
         self.error = ""
         self.stop = Event()
+        self.phase = "starting"
+        self.phase_started = monotonic()
+        self.last_response_ms: float | None = None
+        self.last_embedding_ms: float | None = None
+
+    def _set_phase(self, phase: str) -> None:
+        self.phase = phase
+        self.phase_started = monotonic()
 
     def process(self) -> None:
         while not self.stop.is_set():
             try:
+                self._set_phase("embedding")
+                started = monotonic()
                 count = self.store.assign(self.client, self.minimum)
+                self.last_embedding_ms = round((monotonic() - started) * 1000, 1)
                 self.error = ""
-                if count < BATCH_SIZE and not self.store.summarize(self.client):
-                    self.stop.wait(2)
+                if count < BATCH_SIZE:
+                    self._set_phase("compacting")
+                    started = monotonic()
+                    summarized = self.store.summarize(self.client)
+                    self.last_response_ms = round((monotonic() - started) * 1000, 1)
+                    if not summarized:
+                        self._set_phase("idle")
+                        self.stop.wait(2)
             except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
                 self.error = type(error).__name__
+                self._set_phase("error")
                 logger.warning("Topic processing paused: %s", self.error)
                 self.stop.wait(15)
 
@@ -67,6 +85,12 @@ class Monitor:
             "model": self.client.chat_model,
             "embedding_model": self.client.embedding_model,
             "host_metrics": host_metrics(int(monotonic() // 2)),
+            "processing": {
+                "phase": self.phase,
+                "elapsed_ms": round((monotonic() - self.phase_started) * 1000, 1),
+                "last_response_ms": self.last_response_ms,
+                "last_embedding_ms": self.last_embedding_ms,
+            },
         }
 
 

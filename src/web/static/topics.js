@@ -209,10 +209,17 @@ async function poll() {
         ? `Watching · ${memoryClock.format(new Date(state.checked * 1000))}`
         : "Waiting";
     byId("status-recall").textContent = `${state.topics.length} topics · threshold ${Number(state.min_score).toFixed(2)}`;
-    const compacting = state.topics.some(topic => topic.pending);
-    const processing = Boolean(state.pending) || compacting;
-    byId("status-background").textContent = state.error ? "Error" : processing ? "Active" : "Idle";
-    byId("status-consolidation").textContent = state.error ? state.error : compacting ? "Processing" : "Idle";
+    const work = state.processing || {};
+    const phase = work.phase || "idle";
+    const elapsed = Number(work.elapsed_ms);
+    const response = Number(work.last_response_ms);
+    byId("time-total").textContent = phase === "compacting"
+      ? `Generating · ${(elapsed / 1000).toFixed(1)} s`
+      : Number.isFinite(response) ? `${(response / 1000).toFixed(1)} s` : "-";
+    byId("status-background").textContent = state.error || phase === "error"
+      ? "Error" : phase === "embedding" ? "Embedding" : phase === "compacting" ? "Compacting" : "Idle";
+    byId("status-consolidation").textContent = state.error || phase === "error"
+      ? state.error || "Error" : phase === "compacting" ? "Processing" : phase === "embedding" ? "Embedding" : "Idle";
     if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
     if (JSON.stringify(topics) !== JSON.stringify(state.topics)) {
       topics = state.topics;
