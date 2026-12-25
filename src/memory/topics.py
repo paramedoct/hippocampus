@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import struct
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Iterator, Sequence
 
 from memory.store import MemoryStore
 from ollama_client import Ollama, OllamaError
@@ -24,6 +25,9 @@ class Entry:
     message: str
 
 
+BATCH_SIZE = 32
+
+
 class Topics:
     def __init__(self, path: Path, model: str) -> None:
         self.path = path
@@ -32,7 +36,7 @@ class Topics:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS progress (
-                    id INTEGER PRIMARY KEY CHECK(id=1), cursor TEXT, model TEXT NOT NULL
+                    id INTEGER PRIMARY KEY CHECK(id=1), cursor TEXT, checked INTEGER, model TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS topics (
                     id INTEGER PRIMARY KEY, vector_sum TEXT NOT NULL,
@@ -44,11 +48,13 @@ class Topics:
                     id INTEGER PRIMARY KEY, cursor TEXT UNIQUE NOT NULL,
                     timestamp INTEGER NOT NULL, boot TEXT NOT NULL,
                     source TEXT NOT NULL, message TEXT NOT NULL,
-                    topic INTEGER REFERENCES topics(id), score REAL, threshold REAL
+                    topic INTEGER REFERENCES topics(id), score REAL, threshold REAL, vector BLOB
                 );
                 CREATE INDEX IF NOT EXISTS topic_entries ON entries(topic, id);
             """)
-            db.execute("INSERT OR IGNORE INTO progress(id, model) VALUES(1, ?)", (model,))
+            db.execute(
+                "INSERT OR IGNORE INTO progress(id, model) VALUES(1, ?)", (model,)
+            )
             if db.execute("SELECT model FROM progress").fetchone()[0] != model:
                 raise ValueError("Journal vectors require the original embedding model")
 
@@ -82,12 +88,15 @@ class Topics:
             raise ValueError("Invalid model or threshold")
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM entries WHERE topic IS NULL ORDER BY id LIMIT 32"
+                "SELECT * FROM entries WHERE topic IS NULL ORDER BY id LIMIT ?",
+                (BATCH_SIZE,),
             ).fetchall()
             if not rows:
                 return 0
             texts = [
-                MemoryStore._document_input(self.model, f"{r['source']}: {r['message']}")
+                MemoryStore._document_input(
+                    self.model, f"{r['source']}: {r['message']}"
+                )
                 for r in rows
             ]
             vectors = client.embed_many(texts)
@@ -99,7 +108,12 @@ class Topics:
                 for row in db.execute("SELECT id, vector_sum FROM topics ORDER BY id")
             }
             for row, vector in zip(rows, vectors, strict=True):
-                if db.execute("SELECT topic FROM entries WHERE id=?", (row["id"],)).fetchone()[0] is not None:
+                if (
+                    db.execute(
+                        "SELECT topic FROM entries WHERE id=?", (row["id"],)
+                    ).fetchone()[0]
+                    is not None
+                ):
                     continue
                 best = None
                 score = None
@@ -128,8 +142,14 @@ class Topics:
                         (json.dumps(values), row["timestamp"], best),
                     )
                 db.execute(
-                    "UPDATE entries SET topic=?,score=?,threshold=? WHERE id=?",
-                    (best, score, threshold, row["id"]),
+                    "UPDATE entries SET topic=?,score=?,threshold=?,vector=? WHERE id=?",
+                    (
+                        best,
+                        score,
+                        threshold,
+                        struct.pack(f"<{len(vector)}f", *vector),
+                        row["id"],
+                    ),
                 )
             return len(rows)
 
@@ -149,11 +169,15 @@ class Topics:
                    WHERE topic=? AND id>? ORDER BY id LIMIT 32""",
                 (topic["id"], topic["summarized"]),
             ):
-                observations.append({
-                    "time": datetime.fromtimestamp(row["timestamp"] / 1e6, timezone.utc).isoformat(),
-                    "source": row["source"],
-                    "message": row["message"],
-                })
+                observations.append(
+                    {
+                        "time": datetime.fromtimestamp(
+                            row["timestamp"] / 1e6, timezone.utc
+                        ).isoformat(),
+                        "source": row["source"],
+                        "message": row["message"],
+                    }
+                )
                 through = row["id"]
                 if sum(len(str(item).encode()) for item in observations) >= 3000:
                     break
@@ -163,26 +187,43 @@ class Topics:
         reply = client.chat(
             [
                 {"role": "system", "content": SUMMARY_PROMPT},
-                {"role": "user", "content": payload + "\n제목과 요약 모두 한국어로 작성하세요."},
+                {
+                    "role": "user",
+                    "content": payload + "\n제목과 요약 모두 한국어로 작성하세요.",
+                },
             ],
             temperature=0,
             response_format=SUMMARY_FORMAT,
             think=False,
-            generation_options={"num_predict": 384, "num_ctx": max(4096, len(payload.encode()) + 1024)},
+            generation_options={
+                "num_predict": 384,
+                "num_ctx": max(4096, len(payload.encode()) + 1024),
+            },
         )
         if reply.done_reason == "length":
             raise OllamaError("Incomplete topic summary")
         result = json.loads(reply.text)
         if not isinstance(result, dict):
-            raise ValueError("Invalid topic summary")
+            raise OllamaError("Invalid topic summary")
         title, summary = result.get("title"), result.get("summary")
-        if not isinstance(title, str) or not isinstance(summary, str) or not title.strip() or not summary.strip():
+        if (
+            not isinstance(title, str)
+            or not isinstance(summary, str)
+            or not title.strip()
+            or not summary.strip()
+        ):
             raise ValueError("Missing topic title or summary")
         with self.connect() as db:
             db.execute(
                 """UPDATE topics SET title=?,summary=?,summarized=?
                    WHERE id=? AND summarized=?""",
-                (title.strip()[:100], summary.strip()[:1200], through, topic["id"], topic["summarized"]),
+                (
+                    title.strip()[:100],
+                    summary.strip()[:1200],
+                    through,
+                    topic["id"],
+                    topic["summarized"],
+                ),
             )
         return True
 
