@@ -9,9 +9,12 @@ const displayName = byId("display-name");
 const profileEditor = byId("profile-editor");
 const profileName = byId("profile-name");
 const profileError = byId("profile-error");
+const queuePanel = byId("consolidation-queue");
+const queueCount = byId("queue-count");
 let topics = [];
 let selected = null;
 let dirty = false;
+let processingPhase = "idle";
 
 function node(tag, text, style = "") {
   const el = document.createElement(tag);
@@ -62,6 +65,35 @@ function render() {
     days.get(day).append(row);
   }
   if (!rows.length) list.append(node("p", query ? "No matching topics." : "Waiting for journal entries…", "empty-state"));
+  renderQueue();
+}
+
+function renderQueue() {
+  const queued = topics.filter(topic => topic.pending);
+  queueCount.textContent = queued.length ? queued.length : "";
+  queuePanel.replaceChildren();
+  for (const topic of queued) {
+    const row = node("button", "", "queue-row");
+    row.type = "button";
+    row.dataset.id = topic.id;
+    row.setAttribute("aria-pressed", String(topic.id === selected));
+    const info = node("span", "", "queue-info");
+    info.append(
+      node("span", topic.summary || `Topic #${topic.id}`, "queue-preview"),
+      node("span", `${topic.count} entries`, "memory-meta"),
+    );
+    const badge = node("span", processingPhase === "compacting" ? "Processing" : "Queued", "memory-badge");
+    badge.dataset.state = processingPhase === "compacting" ? "processing" : "queued";
+    row.append(node("time", memoryClock.format(new Date(topic.updated / 1000))), info, badge);
+    row.onclick = () => {
+      selected = topic.id;
+      search.value = "";
+      render();
+      openInspector();
+    };
+    queuePanel.append(row);
+  }
+  if (!queued.length) queuePanel.append(node("p", "Queue is empty.", "empty-state"));
 }
 
 const memoryOrder = byId("memory-order");
@@ -211,6 +243,7 @@ async function poll() {
     byId("status-recall").textContent = `${state.topics.length} topics · threshold ${Number(state.min_score).toFixed(2)}`;
     const work = state.processing || {};
     const phase = work.phase || "idle";
+    processingPhase = phase;
     const elapsed = Number(work.elapsed_ms);
     const response = Number(work.last_response_ms);
     const queuedTopics = state.topics.filter(topic => topic.pending).length;
@@ -229,6 +262,7 @@ async function poll() {
       if (byId("view-memory").hidden) showSummary();
       else render();
     }
+    renderQueue();
   } catch {
     byId("connection").dataset.state = "error";
     byId("connection").querySelector("span").textContent = "Disconnected";
