@@ -1,4 +1,5 @@
 ## HIPPOCAMPUS
-- Explicit memory through recursive compaction
-- Context maintenance
+- Explicit memory through increamental compaction
+- Context retention
+- Continuous introspection
 <br></br>
