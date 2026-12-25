@@ -10,7 +10,7 @@ from ollama_client import Reply
 class CompactTests(unittest.TestCase):
     def test_journal_summary_disables_thinking(self) -> None:
         model = Mock()
-        model.chat.return_value = Reply('{"summary":"system ready"}', None)
+        model.chat.return_value = Reply("system ready", None)
 
         compact_journal(
             model,
@@ -20,11 +20,9 @@ class CompactTests(unittest.TestCase):
 
         self.assertFalse(model.chat.call_args.kwargs["think"])
 
-    def test_journal_summary_accepts_complete_json_at_length_limit(self) -> None:
+    def test_journal_summary_accepts_plain_text_at_length_limit(self) -> None:
         model = Mock()
-        model.chat.return_value = Reply(
-            '{"summary":"system ready"}', None, done_reason="length"
-        )
+        model.chat.return_value = Reply("system ready", None, done_reason="length")
 
         self.assertEqual(
             compact_journal(
@@ -43,7 +41,7 @@ class CompactTests(unittest.TestCase):
 
     def test_journal_summary_falls_back_when_model_output_is_incomplete(self) -> None:
         model = Mock()
-        model.chat.return_value = Reply("{\"summary\":", None, done_reason="length")
+        model.chat.return_value = Reply("", None, done_reason="length")
 
         self.assertEqual(
             compact_journal(

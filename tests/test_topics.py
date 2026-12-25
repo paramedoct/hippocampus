@@ -84,10 +84,10 @@ class TopicTest(unittest.TestCase):
         ):
             self.store.enqueue([Entry("1", 1, "boot", "wifi", "offline")])
             self.store.assign(self.client, 0.5)
-            chat.return_value = Reply("{}", 1)
-            with self.assertRaises(ValueError):
+            chat.return_value = Reply("", 1)
+            with self.assertRaises(OllamaError):
                 self.store.summarize(self.client)
-            chat.return_value = Reply('{"summary":"lost connection"}', 1)
+            chat.return_value = Reply("lost connection", 1)
             self.assertTrue(self.store.summarize(self.client))
             self.assertFalse(self.store.summarize(self.client))
             self.store.enqueue([Entry("2", 2, "boot", "wifi", "online")])
@@ -144,7 +144,7 @@ class TopicTest(unittest.TestCase):
             patch.object(
                 Ollama,
                 "chat",
-                return_value=Reply('{"summary":"system ready"}', 1),
+                return_value=Reply("system ready", 1),
             ),
         ):
             self.assertEqual(
