@@ -1,10 +1,11 @@
 [Unit]
 Description=Hippocampus web service
-Wants=ollama.service
+Wants=ollama.service hippocampus-journal.service
 After=ollama.service
 
 [Service]
 DynamicUser=yes
+UMask=0077
 # Read PMIC temperature through the Raspberry Pi firmware mailbox.
 SupplementaryGroups=video
 DevicePolicy=closed

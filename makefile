@@ -11,6 +11,7 @@ override app_dir := /usr/local/lib/hippocampus
 venv_dir := $(app_dir)/venv
 service := hippocampus.service
 unit_path := /etc/systemd/system/$(service)
+collector_path := /etc/systemd/system/hippocampus-journal.service
 command_path := /usr/local/bin/hippocampus
 
 .PHONY: all clean
@@ -35,6 +36,7 @@ all:
 		> "$$build_dir/hippocampus"
 	install -D -m 0755 -- "$$build_dir/hippocampus" "$$DESTDIR$(command_path)"
 	install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(service)" "$$DESTDIR$(unit_path)"
+	install -D -m 0644 -- "$(ROOT_DIR)/systemd/hippocampus-journal.service" "$$DESTDIR$(collector_path)"
 	if [ -z "$$DESTDIR" ]; then
 		systemctl daemon-reload
 		systemctl enable $(service)
@@ -53,7 +55,7 @@ clean:
 	if [ -z "$$DESTDIR" ] && [ -e "$(unit_path)" ]; then
 		systemctl disable --now $(service)
 	fi
-	rm -f -- "$$DESTDIR$(unit_path)" "$$DESTDIR$(command_path)"
+	rm -f -- "$$DESTDIR$(collector_path)" "$$DESTDIR$(unit_path)" "$$DESTDIR$(command_path)"
 	rm -rf -- "$$DESTDIR$(app_dir)"
 	if [ -z "$$DESTDIR" ]; then
 		systemctl daemon-reload
