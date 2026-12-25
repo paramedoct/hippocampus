@@ -3,6 +3,7 @@ from pathlib import Path
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 8765
 MEMORY_DB = Path("/var/lib/hippocampus/memory.sqlite3")
+JOURNAL_DB = MEMORY_DB.with_name("journal.sqlite3")
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 CHAT_MODEL = "hf.co/LGAI-EXAONE/EXAONE-4.0-1.2B-GGUF:Q4_K_M"

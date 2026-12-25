@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from time import sleep, time
 
+import config
 from memory.topics import Entry, Topics
 
 
@@ -25,10 +27,16 @@ def entry(line: bytes) -> Entry:
     cursor = row["__CURSOR"]
     if not isinstance(cursor, str) or not cursor:
         raise ValueError("Missing journal cursor")
-    source = row.get("_SYSTEMD_UNIT") or row.get("SYSLOG_IDENTIFIER") or row.get("_TRANSPORT")
+    source = (
+        row.get("_SYSTEMD_UNIT")
+        or row.get("SYSLOG_IDENTIFIER")
+        or row.get("_TRANSPORT")
+    )
     message = row.get("MESSAGE")
     return Entry(
-        cursor, int(row["__REALTIME_TIMESTAMP"]), str(row["_BOOT_ID"]),
+        cursor,
+        int(row["__REALTIME_TIMESTAMP"]),
+        str(row["_BOOT_ID"]),
         str(source or "system")[:128],
         redact(message) if isinstance(message, str) else "[binary or unavailable]",
     )
@@ -37,7 +45,10 @@ def entry(line: bytes) -> Entry:
 def collect(store: Topics) -> None:
     cursor = store.cursor()
     command = [
-        "/usr/bin/journalctl", "--system", "--no-pager", "--output=json",
+        "/usr/bin/journalctl",
+        "--system",
+        "--no-pager",
+        "--output=json",
         "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_TRANSPORT,MESSAGE",
         "--cursor=" + cursor if cursor else "--since=1 hour ago",
     ]
@@ -50,7 +61,10 @@ def collect(store: Topics) -> None:
                 if index == 0 and cursor:
                     if item.cursor == cursor:
                         continue
-                    print("Journal cursor unavailable; possible gap in coverage", flush=True)
+                    print(
+                        "Journal cursor unavailable; possible gap in coverage",
+                        flush=True,
+                    )
                 batch.append(item)
                 if len(batch) == 256:
                     store.enqueue(batch)
@@ -61,3 +75,19 @@ def collect(store: Topics) -> None:
         if process.wait():
             raise OSError("Unable to read the system journal")
     store.enqueue(batch)
+
+
+def main() -> None:
+    store = Topics(config.JOURNAL_DB, config.EMBEDDING_MODEL)
+    while True:
+        try:
+            collect(store)
+            with store.connect() as db:
+                db.execute("UPDATE progress SET checked=?", (int(time()),))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Journal collection failed: {type(error).__name__}", flush=True)
+        sleep(30)
+
+
+if __name__ == "__main__":
+    main()
