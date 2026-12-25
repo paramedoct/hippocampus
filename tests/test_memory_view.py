@@ -145,7 +145,12 @@ class MemoryViewTest(unittest.TestCase):
             patch.object(Ollama, "embed", return_value=(1.0,)),
             sync_playwright() as playwright,
         ):
-            client = Ollama("http://localhost", "chat", "embed", 1)
+            client = Ollama(
+                "http://localhost",
+                "hf.co/LiquidAI/LFM3-1.8B-GGUF:Q4_K_M",
+                "hf.co/LiquidAI/LFM2.5-Embedding-350M-GGUF:Q8_0",
+                1,
+            )
             session = WebSession(Path(directory) / "memory.sqlite3", client)
             for time, text in [
                 ("14:59", "Tea before midnight"),
@@ -205,7 +210,10 @@ class MemoryViewTest(unittest.TestCase):
                     expect(card).to_have_css("border-radius", "0px")
                     card.locator("time").click()
                     expect(page.locator("#memory-dialog")).to_be_visible()
-                    expect(page.locator("#memory-dialog #embedding-model")).to_have_text("embed")
+                    models = page.locator("#memory-dialog .hud-models")
+                    expect(models.locator("#model")).to_have_text("LFM3:1.8B")
+                    expect(models.locator("#embedding-model")).to_have_text("LFM2.5-Embedding:350M")
+                    expect(models.locator("[title]")).to_have_count(0)
                     detail = page.locator("#memory-detail")
                     expect(detail).to_contain_text("Coffee")
                     expect(detail.locator("details, .memory-badge")).to_have_count(0)

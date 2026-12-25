@@ -1130,6 +1130,15 @@ function renderHostMetrics(metrics) {
   byId("host-temp").textContent = Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : "-";
 }
 
+function displayModelName(name) {
+  if (!name) return "-";
+  if (!/^hf\.co\//i.test(name)) return name;
+  return name.split("/").at(-1)
+    .replace(/[:-](?:I?Q\d[\w-]*|BF16|F16|F32)$/i, "")
+    .replace(/[-.]GGUF$/i, "")
+    .replace(/-(\d+(?:\.\d+)?[BM])$/i, ":$1");
+}
+
 async function poll() {
   const sequence = requestSequence;
   try {
@@ -1143,8 +1152,8 @@ async function poll() {
     connected = true;
     closed = state.closed;
     busy = state.busy_ms;
-    byId("model").textContent = state.model || "-";
-    byId("embedding-model").textContent = state.embedding_model || "-";
+    byId("model").textContent = displayModelName(state.model);
+    byId("embedding-model").textContent = displayModelName(state.embedding_model);
     renderHostMetrics(state.host_metrics);
     if (state.recall_settings && !tuningEdited && !tuningSaving) {
       tuning.elements.namedItem("min_score").value = state.recall_settings.min_score;
