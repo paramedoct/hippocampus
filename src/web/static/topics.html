@@ -10,18 +10,60 @@
   <script src="/topics.js" defer></script>
 </head>
 <body>
-  <main class="workspace journal">
-    <section class="panel" aria-labelledby="topics-title">
-      <header class="panel-heading">
-        <h2 id="topics-title">Topics <span id="topic-count" class="memory-meta"></span></h2>
-        <input type="search" id="topic-search" aria-label="Search topics" placeholder="Search topics…">
-      </header>
-      <div class="inspection-content" id="topics" aria-live="polite"></div>
+  <main class="workspace stage-workspace">
+    <section class="panel conversation" aria-labelledby="chat-heading">
+      <div id="memory-tools" hidden>
+        <input id="memory-search" type="search" aria-label="Search topics" placeholder="Search topics…">
+        <button id="memory-order" type="button" aria-label="Oldest first" aria-pressed="false" title="Newest first · Show oldest first">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M3 6h10M3 12h7M3 18h4"/>
+            <path class="direction" d="M17 4v16m-4-4 4 4 4-4"/>
+          </svg>
+        </button>
+      </div>
+      <nav class="overlay" aria-label="Journal menu">
+        <h1 class="visually-hidden" id="chat-heading">Memory workspace</h1>
+        <div class="tabs" role="tablist" aria-label="Workspace views">
+          <button id="tab-chat" type="button" role="tab" aria-controls="view-chat" aria-selected="true" title="Journal" aria-label="Journal">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H11l-5 4z M7 9h10M7 13h6"/></svg>
+          </button>
+          <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1" title="Memory" aria-label="Memory">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+          </button>
+        </div>
+      </nav>
+      <div id="view-chat" class="workspace-view chat-view conversation-started" role="tabpanel" aria-labelledby="tab-chat" tabindex="0">
+        <div class="scene">
+          <div id="journal-art">
+            <span id="sky" aria-hidden="true"><span class="ridge"></span><span class="ridge near"></span></span>
+            <img id="landscape" alt="" hidden>
+          </div>
+        </div>
+        <div id="transcript" tabindex="0">
+          <div id="pages" hidden>
+            <button id="previous-page" type="button" aria-label="Previous summary">‹</button>
+            <span id="page-count"></span>
+            <button id="next-page" type="button" aria-label="Next summary">›</button>
+          </div>
+          <strong id="display-name">hippocampus</strong>
+          <div id="dialogue" class="bubble story-text" aria-live="polite"></div>
+        </div>
+        <div id="composer" class="composer">
+          <output id="journal-input" class="memory-meta">Waiting for journal entries…</output>
+        </div>
+      </div>
+      <div id="view-memory" class="workspace-view browse-view memory-view" role="tabpanel" tabindex="0" aria-labelledby="tab-memory" hidden>
+        <header class="memory-heading">
+          <h3>Queue <span id="queue-count"></span></h3>
+          <span id="last-scan" class="memory-meta"></span>
+        </header>
+        <div id="consolidation-queue"></div>
+        <div id="topics" class="memory-list"></div>
+      </div>
     </section>
     <section class="panel inspector" aria-labelledby="inspect-heading">
       <!-- shared hud -->
-      <div class="inspection-content">
-        <p class="memory-meta" id="last-scan"></p>
+      <div class="inspection-content" id="topic-detail">
         <form id="threshold">
           <label for="minimum">Minimum similarity</label>
           <input id="minimum" type="number" required min="-1" max="1" step="any">
@@ -32,5 +74,6 @@
       </div>
     </section>
   </main>
+  <dialog id="memory-dialog" aria-labelledby="inspect-heading"></dialog>
 </body>
 </html>
