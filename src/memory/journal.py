@@ -8,7 +8,7 @@ import subprocess
 from time import sleep, time
 
 import config
-from memory.topics import Entry, Topics
+from memory.topics import IGNORED_SOURCES, Entry, Topics
 
 
 def redact(message: str) -> str:
@@ -58,6 +58,8 @@ def collect(store: Topics) -> None:
         try:
             for index, line in enumerate(process.stdout):
                 item = entry(line)
+                if item.source in IGNORED_SOURCES:
+                    continue
                 if index == 0 and cursor:
                     if item.cursor == cursor:
                         continue

@@ -57,6 +57,23 @@ class TopicTest(unittest.TestCase):
         self.store.enqueue([item])
         self.assertEqual(self.store.cursor(), "a")
 
+    def test_prune_self_generated_sources_requeues_remaining_entries(self) -> None:
+        self.store.enqueue(
+            [
+                Entry("keep", 1, "boot", "kernel", "online"),
+                Entry("drop", 2, "boot", "ollama.service", "model trace"),
+            ]
+        )
+        with patch.object(Ollama, "embed_many", return_value=[(1, 0), (0, 1)]):
+            self.store.assign(self.client, 0.5)
+        self.assertEqual(self.store.prune_sources({"ollama.service"}), 1)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM topics").fetchone()[0], 0)
+            self.assertEqual(
+                db.execute("SELECT topic FROM entries WHERE cursor='keep'").fetchone()[0],
+                None,
+            )
+
     def test_summary_retry_and_incremental_update(self) -> None:
         from ollama_client import Reply
 

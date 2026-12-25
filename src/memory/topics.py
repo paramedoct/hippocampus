@@ -27,6 +27,9 @@ class Entry:
 
 
 BATCH_SIZE = 32
+IGNORED_SOURCES = frozenset(
+    {"ollama.service", "hippocampus.service", "hippocampus-journal.service"}
+)
 
 
 class Topics:
@@ -83,6 +86,24 @@ class Topics:
                 [(e.cursor, e.timestamp, e.boot, e.source, e.message) for e in entries],
             )
             db.execute("UPDATE progress SET cursor=?", (entries[-1].cursor,))
+
+    def prune_sources(self, sources: Sequence[str] = IGNORED_SOURCES) -> int:
+        """Remove self-generated logs and rebuild topic assignments once."""
+        values = tuple(dict.fromkeys(sources))
+        if not values:
+            return 0
+        placeholders = ",".join("?" for _ in values)
+        with self.connect() as db:
+            removed = db.execute(
+                f"DELETE FROM entries WHERE source IN ({placeholders})", values
+            ).rowcount
+            if not removed:
+                return 0
+            db.execute("DELETE FROM topics")
+            db.execute(
+                """UPDATE entries SET topic=NULL,score=NULL,threshold=NULL,vector=NULL"""
+            )
+        return removed
 
     def assign(self, client: Ollama, threshold: float) -> int:
         if client.embedding_model != self.model or not -1 <= threshold <= 1:

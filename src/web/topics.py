@@ -12,7 +12,7 @@ from time import monotonic, time
 from urllib.parse import urlsplit
 
 import config
-from memory.topics import BATCH_SIZE, Topics
+from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 from web.profile import ProfileStore
@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 class Monitor:
     def __init__(self, path: Path, client: Ollama, minimum: float) -> None:
         self.store = Topics(path, client.embedding_model)
+        self.store.prune_sources(IGNORED_SOURCES)
         self.client = client
         self.settings = path.with_suffix(".settings.json")
         if self.settings.exists():
