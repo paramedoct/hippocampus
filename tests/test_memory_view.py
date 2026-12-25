@@ -82,7 +82,13 @@ class MemoryViewTest(unittest.TestCase):
                     expect(page.locator(".memory-record.selected")).to_contain_text(
                         "Friday meeting. Film"
                     )
-                    expect(page.locator(".memory-workflow")).to_contain_text("Generated")
+                    detail = page.locator("#memory-detail")
+                    expect(detail.locator(".memory-workflow, .memory-badge")).to_have_count(0)
+                    expect(detail).not_to_contain_text("Saved memory")
+                    source = detail.locator("details")
+                    expect(source.locator(".source-preview")).to_be_hidden()
+                    source.locator("summary").click()
+                    expect(source.locator(".source-preview")).to_contain_text("Friday instead")
                     expect(page.locator("#memory-detail .memory-edit")).to_be_visible()
                     expect(page.locator("#memory-detail .memory-delete")).to_be_visible()
                     expect(page.locator("#memory-detail")).not_to_contain_text("Edit memory")
@@ -185,7 +191,19 @@ class MemoryViewTest(unittest.TestCase):
                     expect(card).to_have_css("border-radius", "0px")
                     card.locator("time").click()
                     expect(page.locator("#memory-dialog")).to_be_visible()
-                    expect(page.locator("#memory-detail")).to_contain_text("Coffee")
+                    detail = page.locator("#memory-detail")
+                    expect(detail).to_contain_text("Coffee")
+                    expect(detail.locator("details, .memory-badge")).to_have_count(0)
+                    expect(detail).not_to_contain_text("Saved memory")
+                    meta = detail.locator("#record-actions .memory-meta")
+                    expect(meta).to_contain_text("Dec 23, 2026 · 00:10")
+                    self.assertTrue(meta.evaluate(
+                        """el => {
+                            const info = el.getBoundingClientRect();
+                            const edit = document.querySelector('.memory-edit').getBoundingClientRect();
+                            return info.right <= edit.left && info.bottom > edit.top && info.top < edit.bottom;
+                        }"""
+                    ))
                     expect(page.locator("#consolidation-run")).to_be_hidden()
                     page.keyboard.press("Escape")
                     expect(page.locator("#memory-dialog")).to_be_hidden()

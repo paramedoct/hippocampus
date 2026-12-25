@@ -99,10 +99,8 @@
         <button id="close-memory" type="button" aria-label="Close details">×</button>
       </header>
       <div id="memory-detail" hidden>
-        <div id="memory-content" class="inspection-content"></div>
-        <p id="consolidation-control-status" class="empty-state" role="status"></p>
-        <p id="memory-action-status" class="empty-state" role="status" hidden></p>
         <div id="record-actions" class="detail-actions" hidden>
+          <p class="memory-meta"></p>
           <button class="memory-edit" type="button" aria-label="Edit memory passage" title="Edit memory passage">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4"/></svg>
           </button>
@@ -110,6 +108,9 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
           </button>
         </div>
+        <div id="memory-content" class="inspection-content"></div>
+        <p id="consolidation-control-status" class="empty-state" role="status"></p>
+        <p id="memory-action-status" class="empty-state" role="status" hidden></p>
         <div id="queue-actions" class="detail-actions" hidden>
           <button id="consolidation-run" type="button" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>

@@ -571,8 +571,8 @@ function queueCounts(job) {
 }
 
 function memoryBadge(job) {
-  const badge = make("span", "memory-badge", job ? queueLabels[job.status] : "Saved");
-  badge.dataset.state = job?.status || "saved";
+  const badge = make("span", "memory-badge", queueLabels[job.status]);
+  badge.dataset.state = job.status;
   return badge;
 }
 
@@ -658,13 +658,7 @@ function renderMemoryDetail() {
     content.append(make("p", "empty-state", "No items to display."));
     return;
   }
-  const source = record && memorySources.get(record.id);
-  const { title, preview } = job || source || {};
-  const header = make("div", "memory-heading");
-  const fallback = job ? "Conversation" : "Saved memory";
-  const heading = title && title !== preview ? title : fallback;
-  header.append(make("h3", "queue-preview", heading), memoryBadge(job));
-  const meta = make("p", "memory-meta");
+  const meta = record ? recordActions.querySelector(".memory-meta") : make("p", "memory-meta");
   const date = new Date(item.spoken_at ?? NaN);
   meta.textContent = `#${item.id}`;
   if (Number.isFinite(date.getTime())) {
@@ -672,29 +666,41 @@ function renderMemoryDetail() {
     time.dateTime = item.spoken_at;
     meta.append(" · ", time);
   }
-  content.append(header, meta);
-  if (preview) content.append(make("p", "source-preview", `“${preview}”`));
-  if (job || source) {
-    const workflow = make("ol", "memory-workflow");
-    const summary = { collecting: "Ready to run", held: "On hold", processing: "Generating…", queued: "Ready to run", requested: "Queued" };
-    const steps = [
-      ["Conversation", queueCounts(job || source)],
-      ["Summary", job ? summary[job.status] : "Generated"],
-      ["Saved memory", job ? "Pending" : "Saved"],
-    ];
-    for (const [label, value] of steps) {
-      const step = make("li", "", label);
-      step.append(make("span", "memory-meta", value));
-      workflow.append(step);
-    }
-    workflow.classList.toggle("pending", Boolean(job));
-    content.append(workflow);
-  }
   if (record) {
     const body = make("div", "memory-summary");
     renderResponse(body, record.text);
     content.append(body);
+    const source = memorySources.get(record.id);
+    if (source?.preview) {
+      const details = make("details", "memory-source");
+      details.append(make("summary", "", `Conversation · ${queueCounts(source)}`));
+      if (source.title && source.title !== source.preview) {
+        details.append(make("p", "source-preview", source.title));
+      }
+      details.append(make("p", "source-preview", `“${source.preview}”`));
+      content.append(details);
+    }
+    return;
   }
+
+  const header = make("div", "memory-heading");
+  const heading = job.title && job.title !== job.preview ? job.title : "Conversation";
+  header.append(make("h3", "queue-preview", heading), memoryBadge(job));
+  content.append(header, meta);
+  if (job.preview) content.append(make("p", "source-preview", `“${job.preview}”`));
+  const workflow = make("ol", "memory-workflow");
+  const summary = { collecting: "Ready to run", held: "On hold", processing: "Generating…", queued: "Ready to run", requested: "Queued" };
+  const steps = [
+    ["Conversation", queueCounts(job)],
+    ["Summary", summary[job.status]],
+    ["Saved memory", "Pending"],
+  ];
+  for (const [label, value] of steps) {
+    const step = make("li", "", label);
+    step.append(make("span", "memory-meta", value));
+    workflow.append(step);
+  }
+  content.append(workflow);
 }
 
 function renderResponseTime(events) {
