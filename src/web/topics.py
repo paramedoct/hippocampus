@@ -69,16 +69,11 @@ class Monitor:
         with self.store.connect() as db:
             checked = db.execute("SELECT checked FROM progress").fetchone()[0]
             topics = db.execute(
-                """SELECT id,summary,count,updated,
-                   EXISTS(SELECT 1 FROM entries WHERE topic=t.id AND id>t.summarized) AS pending
-                   FROM topics t ORDER BY updated DESC,id DESC"""
+                """SELECT id,summary,count,updated
+                   FROM topics ORDER BY updated DESC,id DESC"""
             ).fetchall()
-            pending = db.execute(
-                "SELECT count(*) FROM entries WHERE topic IS NULL"
-            ).fetchone()[0]
         return {
             "topics": [dict(row) for row in topics],
-            "pending": pending,
             "checked": checked,
             "error": self.error
             or ("Collector delayed" if checked and time() - checked > 120 else ""),
