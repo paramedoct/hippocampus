@@ -13,6 +13,7 @@ from time import monotonic
 from config import MIN_GAP, MIN_SCORE
 from conversation.context import DEFAULT_SYSTEM_PROMPT
 from conversation.session import (
+    ConsolidationRun,
     ConversationAction,
     ConversationRunner,
     TurnInput,
@@ -77,9 +78,10 @@ class WebSession:
             self.system_prompt = parse_system_prompt(
                 json.loads(self.prompt_path.read_text(encoding="utf-8"))
             )
-        self.messages: Queue[TurnInput | ConversationAction | None] = Queue()
+        self.messages: Queue[TurnInput | ConversationAction | ConsolidationRun | None] = Queue()
         self.events: list[dict[str, object]] = []
         self.consolidation_active: int | None = None
+        self.requested_runs: set[int] = set()
         self.pending_at: float | None = None
         self.draft = ""
         self.error: str | None = None
@@ -195,16 +197,16 @@ class WebSession:
             if event["event"] == "memory.extraction_started":
                 turn_id = event.get("turn_id")
                 self.consolidation_active = turn_id if type(turn_id) is int else None
-            elif (
-                event["event"]
-                in (
-                    "memory.extraction_finished",
-                    "memory.extraction_postponed",
-                    "memory.extraction_discarded",
-                )
-                and event.get("turn_id") == self.consolidation_active
+            elif event["event"] in (
+                "memory.extraction_finished",
+                "memory.extraction_postponed",
+                "memory.extraction_discarded",
             ):
-                self.consolidation_active = None
+                turn_id = event.get("turn_id")
+                if type(turn_id) is int:
+                    self.requested_runs.discard(turn_id)
+                if turn_id == self.consolidation_active:
+                    self.consolidation_active = None
             if event["event"] in ("turn.finished", "context.reset"):
                 self.draft = ""
                 self.pending_at = None
@@ -222,12 +224,20 @@ class WebSession:
             self.messages.put(request)
             return True
 
+    def request_consolidation(self, key: int) -> None:
+        with self.lock:
+            if key not in self.requested_runs:
+                self.requested_runs.add(key)
+                self.messages.put(ConsolidationRun(key))
+
     def snapshot(self, after: int) -> dict[str, object]:
         queue = self.store.consolidation_queue()
         with self.lock:
             for job in queue:
                 if job["id"] == self.consolidation_active:
                     job["status"] = "processing"
+                elif job["id"] in self.requested_runs:
+                    job["status"] = "requested"
             return {
                 "consolidation_queue": queue,
                 "model": self.model,

@@ -34,10 +34,14 @@ class TurnInput:
 
 class ConversationAction(Enum):
     RESET = auto()
-    CONSOLIDATION_WAKE = auto()
 
 
-ReadInput = Callable[[], TurnInput | ConversationAction | None]
+@dataclass(frozen=True)
+class ConsolidationRun:
+    conversation_id: int
+
+
+ReadInput = Callable[[], TurnInput | ConversationAction | ConsolidationRun | None]
 ConversationRunner = Callable[
     [MemoryStore, Ollama, ReadInput, tuple[float, float]], None
 ]
@@ -79,21 +83,19 @@ def run_conversation(
         turn = 0
         while True:
             request = read_input()
-            worker.idle.clear()
             if request is None:
                 return
-            if request is ConversationAction.CONSOLIDATION_WAKE:
-                worker.resume()
+            if isinstance(request, ConsolidationRun):
+                worker.request(request.conversation_id)
                 continue
             if request is ConversationAction.RESET:
                 store.start_conversation()
-                worker.retry_requested.set()
-                worker.resume()
                 history.clear()
                 recalls.clear()
                 ollama.debug("context.reset")
                 continue
 
+            worker.idle.clear()
             # Apply committed batches on the conversation thread before recall.
             expired = {
                 id(message)
@@ -160,6 +162,7 @@ def run_conversation(
                     {"role": "assistant", "content": answer.text},
                 )
             )
+            worker.idle.set()
             client.debug(
                 "turn.finished",
                 elapsed_ms=round((perf_counter() - started) * 1000, 1),

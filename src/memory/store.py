@@ -217,24 +217,26 @@ class MemoryStore:
         turns: int | None = None,
         *,
         discard: bool = False,
-    ) -> bool:
+    ) -> int | None:
         # Check the selection and act under one lock so new turns cannot be discarded.
         with self._connection(write=True) as db:
             first, count = db.execute(
                 "SELECT MIN(id), COUNT(*) FROM memory_queue WHERE ready = 0"
             ).fetchone()
-            if conversation_id is not None and (first, count) != (conversation_id, turns):
-                return False
+            if first is None or (
+                conversation_id is not None and (first, count) != (conversation_id, turns)
+            ):
+                return None
             if discard:
                 if conversation_id is None:
-                    return False
+                    return None
                 db.execute("DELETE FROM memory_queue WHERE ready = 0")
             else:
                 db.execute(
                     "UPDATE memory_queue SET ready = 1, conversation_id = ? WHERE ready = 0",
                     (first,),
                 )
-            return True
+            return int(first)
 
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
         with self._connection() as connection:
@@ -260,7 +262,7 @@ class MemoryStore:
         return [SourceTurn(*turn) for turn in json.loads(row[3])], SourceTurn(*row[:3])
 
     def pending_conversation(
-        self, *, include_held: bool = False,
+        self, *, include_held: bool = False, conversation_id: int | None = None,
     ) -> tuple[list[tuple[SourceTurn, str | None]], list[SourceTurn] | None]:
         with self._connection() as connection:
             rows = connection.execute(
@@ -269,10 +271,12 @@ class MemoryStore:
                 FROM memory_queue
                 WHERE ready = 1 AND COALESCE(conversation_id, id) = (
                     SELECT COALESCE(conversation_id, id) FROM memory_queue
-                    WHERE ready = 1 AND (consolidation_held = 0 OR ?) ORDER BY id LIMIT 1
+                    WHERE ready = 1 AND (consolidation_held = 0 OR ?)
+                      AND (? IS NULL OR COALESCE(conversation_id, id) = ?)
+                    ORDER BY id LIMIT 1
                 )
                 ORDER BY id""",
-                (include_held,),
+                (include_held, conversation_id, conversation_id),
             ).fetchall()
         earlier = None
         if rows and rows[0][4] is None:
@@ -313,28 +317,33 @@ class MemoryStore:
             for key, count, at, held, ready, recall, title, preview in rows
         ]
 
-    def hold_conversation(self, conversation_id: int) -> None:
+    def hold_conversation(self, conversation_id: int) -> bool:
         with self._connection(write=True) as db:
-            db.execute(
+            result = db.execute(
                 """UPDATE memory_queue SET consolidation_held = 1
                    WHERE ready = 1 AND COALESCE(conversation_id, id) = ?""",
                 (conversation_id,),
             )
-
-    def retry_consolidations(self) -> None:
-        with self._connection(write=True) as db:
-            db.execute("UPDATE memory_queue SET consolidation_held = 0 WHERE ready = 1")
+            return result.rowcount > 0
 
     def control_consolidation(self, conversation_id: int, action: str) -> bool:
-        if action not in ("discard", "retry"):
+        if action not in ("discard", "retry", "run"):
             raise ValueError("Invalid consolidation action")
+        if action == "run":
+            with self._connection() as db:
+                return db.execute(
+                    """SELECT 1 FROM memory_queue WHERE ready = 1 AND consolidation_held = 0
+                       AND COALESCE(conversation_id, id) = ? LIMIT 1""",
+                    (conversation_id,),
+                ).fetchone() is not None
         statement = (
             "DELETE FROM memory_queue" if action == "discard"
             else "UPDATE memory_queue SET consolidation_held = 0"
         )
         with self._connection(write=True) as db:
             result = db.execute(
-                statement + " WHERE ready = 1 AND COALESCE(conversation_id, id) = ?",
+                statement + " WHERE ready = 1 AND COALESCE(conversation_id, id) = ?"
+                + (" AND consolidation_held = 1" if action == "retry" else ""),
                 (conversation_id,),
             )
             return result.rowcount > 0

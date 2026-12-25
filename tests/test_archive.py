@@ -19,9 +19,9 @@ class ArchiveTests(unittest.TestCase):
         self.db.start_conversation()
         return self.db.pending_conversation()[0]
 
-    def test_failed_batch_is_held_until_reset(self) -> None:
+    def test_failed_batch_is_held_until_manual_retry(self) -> None:
         from threading import Event
-        from unittest.mock import Mock, patch
+        from unittest.mock import Mock
 
         from memory.worker import MemoryWorker
         from ollama_client import OllamaError, Reply
@@ -44,16 +44,16 @@ class ArchiveTests(unittest.TestCase):
                 finished.set()
 
         model.debug.side_effect = observe
-        with patch.dict("os.environ", {"HIPPOCAMPUS_MEMORY_RETRIES": "0"}):
-            worker = MemoryWorker(self.db, model)
+        worker = MemoryWorker(self.db, model)
         try:
-            worker.resume()
+            key = queued[0][0].id
+            worker.request(key)
             self.assertTrue(held.wait(3))
-            worker.resume()
+            self.db.start_conversation()
             self.assertFalse(finished.wait(0.5))
             self.assertEqual(self.db.pending_conversation(include_held=True)[0], queued)
-            worker.retry_requested.set()
-            worker.resume()
+            self.assertTrue(self.db.control_consolidation(key, "retry"))
+            worker.request(key)
             self.assertTrue(finished.wait(3))
             self.assertEqual(self.db.pending_conversation()[0], [])
         finally:
@@ -93,13 +93,13 @@ class ArchiveTests(unittest.TestCase):
 
     def test_failed_batch_does_not_block_newer_batch(self) -> None:
         from threading import Event
-        from unittest.mock import Mock, patch
+        from unittest.mock import Mock
 
         from memory.worker import MemoryWorker
         from ollama_client import OllamaError, Reply
 
-        self.queue()
-        self.db.save_turn("New conversation", "New answer")
+        first = self.queue()[0][0].id
+        second = self.db.save_turn("New conversation", "New answer")
         self.db.start_conversation()
         finished = Event()
         model = Mock()
@@ -110,10 +110,10 @@ class ArchiveTests(unittest.TestCase):
         model.debug.side_effect = lambda event, **fields: (
             finished.set() if event == "memory.extraction_finished" else None
         )
-        with patch.dict("os.environ", {"HIPPOCAMPUS_MEMORY_RETRIES": "0"}):
-            worker = MemoryWorker(self.db, model)
+        worker = MemoryWorker(self.db, model)
         try:
-            worker.resume()
+            worker.request(first)
+            worker.request(second)
             self.assertTrue(finished.wait(3), "A failed batch blocked the newer conversation")
             self.assertEqual([n.text for n in self.db.notes()], ["New memory"])
             reopened = MemoryStore(self.db.database)

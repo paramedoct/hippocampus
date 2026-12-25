@@ -512,6 +512,13 @@ class WebSessionTest(unittest.TestCase):
                 self.assertIn(fact, str(restored))
                 self.assertTrue(second.submit(ConversationAction.RESET))
                 self.wait_for_event(second, "context.reset")
+                self.assertEqual(second.store.load_recent_messages(3), [])
+                self.assertEqual(stages, [])
+                (job,) = second.store.consolidation_queue()
+                self.assertEqual(job["status"], "queued")
+                key = job["id"]
+                assert isinstance(key, int)
+                second.request_consolidation(key)
                 self.assertEqual(
                     self.wait_for_event(second, "memory.extraction_finished")[
                         "changes"

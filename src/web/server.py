@@ -327,7 +327,10 @@ class WebHandler(BaseHTTPRequestHandler):
                 session = self.server.session
                 turns = payload.get("turns") if isinstance(payload, dict) else None
                 if action == "run" and key is None and turns is None:
-                    session.store.prepare_consolidation()
+                    key = session.store.prepare_consolidation()
+                    if key is None:
+                        self._json(404, {"error": "No current chat to run."})
+                        return
                 elif (
                     action in ("run", "discard")
                     and type(key) is int
@@ -343,7 +346,7 @@ class WebHandler(BaseHTTPRequestHandler):
                         )
                         return
                 elif (
-                    action in ("discard", "retry")
+                    action in ("run", "discard", "retry")
                     and turns is None
                     and type(key) is int
                     and 0 < key < 2**63
@@ -360,7 +363,8 @@ class WebHandler(BaseHTTPRequestHandler):
                         scope="background",
                         turn_id=key,
                     )
-                session.messages.put(ConversationAction.CONSOLIDATION_WAKE)
+                else:
+                    session.request_consolidation(key)
                 self._json(202, {"accepted": True})
                 return
             if self.path == "/api/recall/settings":

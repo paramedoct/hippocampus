@@ -6,7 +6,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 import config
-from conversation.session import ConversationAction, TurnInput, run_conversation
+from conversation.session import ConsolidationRun, ConversationAction, TurnInput, run_conversation
 from events import Trace
 from memory.extraction import consolidate_conversation
 from memory.recall.search import recall_passages
@@ -100,6 +100,23 @@ class ConsolidationTests(unittest.TestCase):
             self.assertEqual(added.text, summary)
             self.assertEqual(db.pending_conversation(), ([], None))
 
+    def test_reset_keeps_waiting_and_held_chats_without_requesting_a_run(self):
+        with TemporaryDirectory() as directory, patch("conversation.session.MemoryWorker") as worker:
+            db = MemoryStore(Path(directory) / "notes.db")
+            held = db.save_turn("First", "One")
+            db.start_conversation()
+            db.hold_conversation(held)
+            waiting = db.save_turn("Second", "Two")
+            inputs = iter([ConversationAction.RESET, ConversationAction.RESET])
+            model = Ollama("http://localhost", "chat", "embed")
+            run_conversation(db, model, lambda: next(inputs, None), (0.5, 0.1))
+            worker.return_value.request.assert_not_called()
+            self.assertEqual(db.load_recent_messages(3), [])
+            self.assertEqual(
+                [(job["id"], job["status"]) for job in db.consolidation_queue()],
+                [(held, "held"), (waiting, "queued")],
+            )
+
     def test_run_now_releases_only_compacted_recall_from_live_history(self):
         with TemporaryDirectory() as directory:
             db = MemoryStore(Path(directory) / "notes.db")
@@ -111,9 +128,10 @@ class ConsolidationTests(unittest.TestCase):
 
             def inputs():
                 yield TurnInput("First", 0.5, 0.1)
-                db.prepare_consolidation()
+                key = db.prepare_consolidation()
+                assert key is not None
                 yield TurnInput("Second", 0.5, 0.1)
-                yield ConversationAction.CONSOLIDATION_WAKE
+                yield ConsolidationRun(key)
                 self.assertTrue(completed.wait(5))
                 yield TurnInput("Third", 0.5, 0.1)
 
