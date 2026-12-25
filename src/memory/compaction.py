@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from zoneinfo import ZoneInfo
 
@@ -88,11 +89,21 @@ JOURNAL_FORMAT: dict[str, object] = {
 }
 
 
+def sanitize_journal_summary(text: str) -> str:
+    text = re.sub(r"(?is)<think>.*?</think>", " ", text)
+    text = re.sub(r"(?i)</?think>", " ", text)
+    text = re.sub(r"(?im)^\s*```(?:json)?\s*$", "", text)
+    text = re.sub(r"`{3,}", "", text)
+    text = re.sub(r"\{+\s*$", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def compact_journal(
     client: Ollama, previous: str, observations: list[dict[str, str]]
 ) -> str:
     payload = json.dumps(
-        {"previous": previous, "entries": observations}, ensure_ascii=False
+        {"previous": sanitize_journal_summary(previous), "entries": observations},
+        ensure_ascii=False,
     )
     reply = client.chat(
         [
@@ -112,10 +123,20 @@ def compact_journal(
     )
     if reply.done_reason == "length":
         raise OllamaError("Incomplete topic summary")
-    result = json.loads(reply.text)
+    raw = sanitize_journal_summary(reply.text)
+    try:
+        result = json.loads(raw)
+    except ValueError:
+        start, end = raw.find("{"), raw.rfind("}")
+        if start < 0 or end <= start:
+            raise OllamaError("Invalid topic summary")
+        try:
+            result = json.loads(raw[start : end + 1])
+        except ValueError as error:
+            raise OllamaError("Invalid topic summary") from error
     if not isinstance(result, dict):
         raise OllamaError("Invalid topic summary")
     summary = result.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         raise ValueError("Missing topic summary")
-    return summary.strip()[:1200]
+    return sanitize_journal_summary(summary)[:1200]

@@ -97,6 +97,14 @@ class TopicTest(unittest.TestCase):
             self.assertIn("online", prompt)
             self.assertNotIn("offline", prompt)
 
+    def test_summary_removes_model_thinking_tags(self) -> None:
+        from memory.compaction import sanitize_journal_summary
+
+        self.assertEqual(
+            sanitize_journal_summary("fact </think>```\nnext``` {"),
+            "fact next",
+        )
+
     def test_centroid_and_threshold(self) -> None:
         self.store.enqueue(
             [Entry(str(i), i, "boot", "kernel", str(i)) for i in range(3)]

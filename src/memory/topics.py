@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from memory.compaction import compact_journal
+from memory.compaction import compact_journal, sanitize_journal_summary
 from memory.store import MemoryStore
 from ollama_client import Ollama, OllamaError
 
@@ -104,6 +104,17 @@ class Topics:
                 """UPDATE entries SET topic=NULL,score=NULL,threshold=NULL,vector=NULL"""
             )
         return removed
+
+    def sanitize_summaries(self) -> None:
+        with self.connect() as db:
+            rows = db.execute("SELECT id,summary FROM topics").fetchall()
+            for row in rows:
+                cleaned = sanitize_journal_summary(row["summary"])
+                if cleaned != row["summary"]:
+                    db.execute(
+                        "UPDATE topics SET summary=? WHERE id=?",
+                        (cleaned, row["id"]),
+                    )
 
     def assign(self, client: Ollama, threshold: float) -> int:
         if client.embedding_model != self.model or not -1 <= threshold <= 1:

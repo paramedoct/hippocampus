@@ -26,6 +26,7 @@ class Monitor:
     def __init__(self, path: Path, client: Ollama, minimum: float) -> None:
         self.store = Topics(path, client.embedding_model)
         self.store.prune_sources(IGNORED_SOURCES)
+        self.store.sanitize_summaries()
         self.client = client
         self.settings = path.with_suffix(".settings.json")
         if self.settings.exists():
