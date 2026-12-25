@@ -39,12 +39,10 @@ pre, code { font-family: inherit; }
   display: grid; gap: .1rem; margin-top: .3rem; font-size: .8rem; overflow-wrap: anywhere;
 }
 .host-metrics {
-  display: grid; grid-template-columns: repeat(5, max-content); gap: .1rem .3em;
+  display: grid; grid-template-columns: max-content 1fr; gap: .1rem .3em;
   margin: .1rem 0 0; color: var(--muted); font-size: .8rem;
 }
-.host-metrics .capacity { display: grid; grid-template-columns: subgrid; }
-.host-metrics .capacity span { text-align: right; }
-.host-metrics dd { grid-column: 2 / -1; margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.host-metrics dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
 .connection { color: var(--muted); font-size: .8rem; }
 .connection, .pill { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
 .pill {

@@ -106,11 +106,12 @@ class MemoryViewTest(unittest.TestCase):
                     self.assertTrue(header.evaluate(
                         """el => {
                             const [ram, sd, cpu, pmic] = [...el.querySelectorAll('.host-metrics dd')]
-                                .map(row => row.getBoundingClientRect());
-                            const [used, total, sdUsed, sdTotal] = [...el.querySelectorAll('.capacity span')]
-                                .map(value => value.getBoundingClientRect().right);
-                            return used === sdUsed && total === sdTotal
-                                && ram.left === sd.left && sd.left === cpu.left && cpu.left === pmic.left
+                                .map(row => {
+                                    const range = document.createRange();
+                                    range.selectNodeContents(row);
+                                    return range.getBoundingClientRect();
+                                });
+                            return ram.left === sd.left && sd.left === cpu.left && cpu.left === pmic.left
                                 && ram.bottom <= sd.top && sd.bottom <= cpu.top && cpu.bottom <= pmic.top;
                         }"""
                     ))

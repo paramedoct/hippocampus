@@ -1128,7 +1128,7 @@ function renderCapacity(id, used, total) {
     return;
   }
   const gib = bytes => (bytes / 2 ** 30).toFixed(1);
-  row.replaceChildren(make("span", "", gib(used)), " / ", make("span", "", gib(total)), " GiB");
+  row.textContent = `${gib(used)} / ${gib(total)} GiB`;
 }
 
 function renderHostMetrics(metrics) {
