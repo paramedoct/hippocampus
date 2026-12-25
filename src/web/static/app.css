@@ -186,7 +186,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .memory-badge[data-state="held"], .memory-badge[data-state="processing"] { color: var(--amber); }
 .memory-record:hover, .queue-row:hover { background: #28333e; }
 .memory-record.selected, .queue-row[aria-pressed="true"] { background: #223637; box-shadow: inset 3px 0 var(--accent); }
-.inspector:has(#memory-detail:not([hidden])) { font-family: Pre, system-ui, sans-serif; }
 #memory-detail { font-size: .875rem; overflow-wrap: anywhere; }
 #memory-detail .memory-summary { margin: 8px 0; }
 .source-preview { margin-top: 5px; white-space: pre-wrap; }
