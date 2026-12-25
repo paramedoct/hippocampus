@@ -1136,7 +1136,8 @@ function displayModelName(name) {
   return name.split("/").at(-1)
     .replace(/[:-](?:I?Q\d[\w-]*|BF16|F16|F32)$/i, "")
     .replace(/[-.]GGUF$/i, "")
-    .replace(/-(\d+(?:\.\d+)?[BM])$/i, ":$1");
+    .replace(/-(\d+(?:\.\d+)?[BM])$/i, ":$1")
+    .replace(/([a-z])-(\d+(?:\.\d+)*)(?=:|$)/i, "$1$2");
 }
 
 async function poll() {
