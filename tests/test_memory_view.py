@@ -20,7 +20,10 @@ class MemoryViewTest(unittest.TestCase):
             self.skipTest("Install Playwright and Chromium for browser tests")
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch("web.server.host_metrics", return_value={}),
+            patch("web.server.host_metrics", return_value={
+                "ram_used_bytes": 2**30, "ram_total_bytes": 8 * 2**30,
+                "cpu_temp_c": 34.5, "pmic_temp_c": 35.1,
+            }),
             patch.object(Ollama, "embed", return_value=(1.0,)),
             patch.object(
                 Ollama,
@@ -94,8 +97,16 @@ class MemoryViewTest(unittest.TestCase):
                                 && chat.top >= status.bottom && embed.top >= chat.bottom;
                         }"""
                     ))
-                    expect(page.locator("#host-ram")).to_be_visible()
-                    expect(page.locator("#host-temp")).to_be_visible()
+                    expect(header.locator("#host-ram")).to_have_text("1.0 / 8.0 GiB")
+                    expect(header.locator("#host-temp")).to_have_text("34.5 °C")
+                    expect(header.locator("#host-pmic")).to_have_text("35.1 °C")
+                    self.assertTrue(header.evaluate(
+                        """el => {
+                            const rect = id => el.querySelector(id).getBoundingClientRect();
+                            return rect('#host-ram').bottom <= rect('#host-temp').top
+                                && rect('#host-temp').bottom <= rect('#host-pmic').top;
+                        }"""
+                    ))
                     expect(page.locator("#memory-detail #consolidation-run")).to_have_text("Run now")
                     expect(page.locator("#memory-title, .saved-heading")).to_have_count(0)
                     expect(page.locator(".queue-row").first).to_have_css("border-radius", "0px")

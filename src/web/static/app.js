@@ -1123,10 +1123,12 @@ function renderConnection() {
 
 function renderHostMetrics(metrics) {
   const gib = (bytes) => (bytes / 2 ** 30).toFixed(1);
-  const { ram_used_bytes: used, ram_total_bytes: total, cpu_temp_c: temperature } = metrics || {};
+  const temperature = value => Number.isFinite(value) ? `${value.toFixed(1)} °C` : "-";
+  const { ram_used_bytes: used, ram_total_bytes: total } = metrics || {};
   byId("host-ram").textContent = Number.isFinite(used) && Number.isFinite(total)
     ? `${gib(used)} / ${gib(total)} GiB` : "-";
-  byId("host-temp").textContent = Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : "-";
+  byId("host-temp").textContent = temperature(metrics?.cpu_temp_c);
+  byId("host-pmic").textContent = temperature(metrics?.pmic_temp_c);
 }
 
 function displayModelName(name) {
