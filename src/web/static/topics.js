@@ -203,12 +203,16 @@ async function poll() {
     const status = byId("connection");
     status.dataset.state = state.error ? "error" : "ready";
     status.querySelector("span").textContent = state.error || "Ready";
-    byId("journal-input-status").textContent = state.error
+    byId("status-journal").textContent = state.error
       ? state.error
       : state.checked
         ? `Watching · ${memoryClock.format(new Date(state.checked * 1000))}`
         : "Waiting";
-    byId("recall-status").textContent = `${state.topics.length} topics · threshold ${Number(state.min_score).toFixed(2)}`;
+    byId("status-recall").textContent = `${state.topics.length} topics · threshold ${Number(state.min_score).toFixed(2)}`;
+    const compacting = state.topics.some(topic => topic.pending);
+    const processing = Boolean(state.pending) || compacting;
+    byId("status-background").textContent = state.error ? "Error" : processing ? "Active" : "Idle";
+    byId("status-consolidation").textContent = state.error ? state.error : compacting ? "Processing" : "Idle";
     if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
     if (JSON.stringify(topics) !== JSON.stringify(state.topics)) {
       topics = state.topics;

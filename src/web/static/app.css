@@ -540,16 +540,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   padding: 10px 14px;
   background: #131522;
 }
-#journal-status {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: .2rem .7rem;
-  width: min(800px, 100%);
-  padding: .35rem .2rem;
-  color: var(--muted);
-  font: .78rem/1.4 Pre, system-ui, sans-serif;
-}
-#journal-status strong { color: var(--text); font-weight: 500; }
 .recall-preview {
   width: min(800px, 100%); max-height: 12rem; overflow: auto; margin: .4rem auto 0;
   padding: .55rem .7rem; background: var(--panel); border: 1px solid var(--line); border-radius: 5px;

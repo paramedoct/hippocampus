@@ -48,12 +48,6 @@
           <button id="display-name" type="button" title="Edit name">hippocampus</button>
           <div id="dialogue" class="bubble story-text" aria-live="polite"></div>
         </div>
-        <div id="composer" class="composer">
-          <div id="journal-status" aria-live="polite">
-            <span>journalctl</span><strong id="journal-input-status">Waiting</strong>
-            <span>Recall</span><strong id="recall-status">-</strong>
-          </div>
-        </div>
       </div>
       <div id="view-memory" class="workspace-view browse-view memory-view" role="tabpanel" tabindex="0" aria-labelledby="tab-memory" hidden>
         <div id="topics" class="memory-list"></div>
@@ -62,6 +56,19 @@
     <section class="panel inspector" aria-labelledby="inspect-heading">
       <!-- shared hud -->
       <div class="inspection-content" id="topic-detail">
+        <section class="metrics" role="group" aria-label="Journal processing">
+          <div class="diagnostic-row metric-total"><span>Response</span><strong id="time-total">-</strong></div>
+          <div class="diagnostic-row"><span>Prefill</span><strong id="time-prefill">-</strong></div>
+          <div class="diagnostic-row"><span>Generate</span><strong id="time-decode">-</strong></div>
+          <div class="diagnostic-row"><span>Other</span><strong id="time-other">-</strong></div>
+        </section>
+        <section class="hud-diagnostics" aria-label="Journal and memory status">
+          <div class="diagnostic-row"><span>journalctl input</span><strong id="status-journal">Waiting</strong></div>
+          <div class="diagnostic-row"><span>Recall</span><strong id="status-recall">-</strong></div>
+          <div class="diagnostic-row"><span>Tokens cached</span><strong id="status-cache">-</strong></div>
+          <div class="diagnostic-row"><span>Background memory</span><strong id="status-background">Idle</strong></div>
+          <div class="diagnostic-row"><span>Consolidation</span><strong id="status-consolidation">Idle</strong></div>
+        </section>
         <details class="recall-tuning">
           <summary>Recall settings</summary>
           <form id="threshold">
