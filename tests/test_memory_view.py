@@ -20,6 +20,7 @@ class MemoryViewTest(unittest.TestCase):
             self.skipTest("Install Playwright and Chromium for browser tests")
         with (
             tempfile.TemporaryDirectory() as directory,
+            patch("web.server.host_metrics", return_value={}),
             patch.object(Ollama, "embed", return_value=(1.0,)),
             patch.object(
                 Ollama,
@@ -53,6 +54,7 @@ class MemoryViewTest(unittest.TestCase):
                     }
                 ],
             )
+            session.events.append({"event": "context.selected", "turn": 7})
             session.thread.start()
             with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
                 thread = Thread(target=server.serve_forever)
@@ -61,7 +63,13 @@ class MemoryViewTest(unittest.TestCase):
                     browser = playwright.chromium.launch()
                     page = browser.new_page()
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
+                    header = page.locator(".hud-heading")
+                    expect(header.locator("#selection")).to_have_text("#7")
+                    expect(header.locator("#connection")).to_have_text("Ready")
+                    chat_header = header.screenshot()
                     page.click("#tab-memory")
+                    expect(header.locator("#selection")).to_be_visible()
+                    self.assertTrue(header.screenshot() == chat_header, "HUD changed across tabs")
                     expect(page.locator("#tab-consolidation")).to_have_count(0)
                     queue = page.locator("#consolidation-queue")
                     expect(queue).to_contain_text("Current chat")

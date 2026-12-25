@@ -323,7 +323,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 #close-memory { display: none; }
 #memory-dialog {
   width: 100%; max-width: none; margin: auto 0 0; padding: 0; border: 0;
-  background: transparent; color: var(--text); font-family: Pre, system-ui, sans-serif;
+  background: transparent; color: var(--text);
 }
 #memory-dialog::backdrop { background: #0009; }
 #memory-dialog .inspector { max-height: 85dvh; }
@@ -331,7 +331,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   display: block; color: var(--muted); background: transparent; border: 0;
   width: 32px; height: 32px; font-size: 21px;
 }
-.workspace:has(#view-memory:not([hidden])) .inspector { font-family: Pre, system-ui, sans-serif; }
 #memory-search { min-width: 0; padding: 7px 10px; font-size: .92rem; }
 #memory-order {
   display: grid; place-items: center; padding: 0; border: 1px solid transparent;

@@ -1089,7 +1089,6 @@ function selectTab(name, focus = false) {
   if (view === name) return;
   view = name;
   byId("chat-detail").hidden = name !== "chat";
-  byId("selection").hidden = name !== "chat";
   memoryDetail.hidden = name !== "memory";
   byId("memory-tools").hidden = name !== "memory";
   if (name === "chat") memoryDialog.close();
