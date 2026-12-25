@@ -67,6 +67,7 @@ class MemoryViewTest(unittest.TestCase):
                     expect(page.locator("#connection")).to_have_text("Ready")
                     expect(page.locator("#model")).to_have_text("chat")
                     expect(page.locator("#embedding-model")).to_have_text("embed")
+                    expect(page.locator(".hud-models")).to_have_text("chat embed", use_inner_text=True)
                     self.assertTrue(page.locator(".hud-heading").evaluate(
                         """el => {
                             const rect = id => el.querySelector(id).getBoundingClientRect();

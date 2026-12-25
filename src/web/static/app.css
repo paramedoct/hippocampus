@@ -36,10 +36,8 @@ pre, code { font-family: inherit; }
 .hud-title { display: flex; align-items: center; gap: .5rem; }
 .hud-title .connection { margin-left: auto; }
 .hud-models {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .1rem .65rem;
-  margin: .3rem 0 0; color: var(--muted); font-size: .8rem;
+  display: grid; gap: .1rem; margin-top: .3rem; font-size: .8rem; overflow-wrap: anywhere;
 }
-.hud-models dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .runtime { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .65rem; margin-top: .2rem; }
 .host-metrics { color: var(--muted); font-size: .8rem; }
 .host-metrics strong { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }

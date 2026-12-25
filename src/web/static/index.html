@@ -91,12 +91,10 @@
             <span id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>Connecting</span></span>
             <button id="close-memory" type="button" aria-label="Close details">×</button>
           </div>
-          <dl class="hud-models">
-            <dt title="Language model">LLM</dt>
-            <dd id="model">-</dd>
-            <dt title="Embedding model">Embed</dt>
-            <dd id="embedding-model">-</dd>
-          </dl>
+          <div class="hud-models">
+            <div id="model">-</div>
+            <div id="embedding-model">-</div>
+          </div>
           <div class="runtime host-metrics">
             <span>RAM <strong id="host-ram">-</strong></span>
             <span>CPU <strong id="host-temp">-</strong></span>
