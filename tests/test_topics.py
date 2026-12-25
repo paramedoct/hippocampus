@@ -32,3 +32,13 @@ class TopicTest(unittest.TestCase):
             embed.assert_called_once_with(["source: " + e.message for e in entries])
         with restarted.connect() as db:
             self.assertEqual([r[0] for r in db.execute("SELECT count FROM topics ORDER BY id")], [2,1])
+
+    def test_journal_cursor_and_redaction(self) -> None:
+        from memory.journal import entry
+
+        item = entry(b'{"__CURSOR":"a","__REALTIME_TIMESTAMP":"123","_BOOT_ID":"boot",'
+                     b'"_SYSTEMD_UNIT":"example.service","MESSAGE":"failed token=private"}')
+        self.assertEqual(item.message, "failed")
+        self.assertEqual(item.source, "example.service")
+        self.store.enqueue([item])
+        self.assertEqual(self.store.cursor(), "a")
