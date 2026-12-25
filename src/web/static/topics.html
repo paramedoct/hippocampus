@@ -45,7 +45,7 @@
             <span id="page-count"></span>
             <button id="next-page" type="button" aria-label="Next summary">›</button>
           </div>
-          <strong id="display-name">hippocampus</strong>
+          <button id="display-name" type="button" title="Edit name">hippocampus</button>
           <div id="dialogue" class="bubble story-text" aria-live="polite"></div>
         </div>
       </div>
@@ -68,5 +68,13 @@
     </section>
   </main>
   <dialog id="memory-dialog" aria-labelledby="inspect-heading"></dialog>
+  <dialog id="profile-editor" aria-label="Edit profile">
+    <input id="profile-name" type="text" aria-label="Display name" required>
+    <p id="profile-error" role="alert" hidden></p>
+    <div class="profile-actions">
+      <button id="profile-cancel" type="button" aria-label="Cancel" title="Cancel"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6L18 18M6 18L18 6"/></svg></button>
+      <button id="profile-save" type="button" aria-label="Save" title="Save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12L10 18L20 6"/></svg></button>
+    </div>
+  </dialog>
 </body>
 </html>

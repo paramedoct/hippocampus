@@ -15,7 +15,7 @@ import config
 from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
-from web.profile import ProfileStore
+from web.profile import MAX_PROFILE_BYTES, ProfileStore
 from web.server import ASSETS, STATIC, BaseHandler, BaseServer, page
 from web.session import WebSession, recall_settings
 
@@ -103,6 +103,25 @@ class TopicHandler(BaseHandler):
 
     def do_POST(self) -> None:
         if not self._allowed():
+            return
+        if self.path == "/api/profile":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if not 0 < length <= MAX_PROFILE_BYTES:
+                self._json(413, {"error": "Profile request is too large."})
+                return
+            try:
+                profile = self.server.profile.save(
+                    json.loads(self.rfile.read(length))
+                )
+            except (ValueError, RecursionError) as error:
+                self._json(400, {"error": str(error)})
+            except OSError:
+                self._json(503, {"error": "Unable to save the profile."})
+            else:
+                self._json(200, {"display_name": profile["display_name"]})
             return
         if self.path != "/api/recall/settings":
             self._json(404, {"error": "Unknown route"})

@@ -5,6 +5,10 @@ const search = byId("memory-search");
 const minimum = byId("minimum");
 const list = byId("topics");
 const panel = byId("topic-detail");
+const displayName = byId("display-name");
+const profileEditor = byId("profile-editor");
+const profileName = byId("profile-name");
+const profileError = byId("profile-error");
 let topics = [];
 let selected = null;
 let dirty = false;
@@ -115,7 +119,6 @@ function showSummary() {
   byId("page-count").textContent = `${position + 1} / ${summaries.length}`;
   byId("previous-page").disabled = position === 0;
   byId("next-page").disabled = position >= summaries.length - 1;
-  byId("display-name").textContent = "hippocampus";
   const summary = topic?.summary || "Waiting for the first journal summary…";
   if (byId("dialogue").textContent !== summary) {
     byId("dialogue").textContent = summary;
@@ -126,12 +129,55 @@ function showSummary() {
 byId("previous-page").onclick = () => { position--; showSummary(); };
 byId("next-page").onclick = () => { position++; showSummary(); };
 request("/api/profile").then(profile => {
+  displayName.textContent = profile.display_name;
   if (profile.photo_base64) {
     byId("landscape").src = "data:image/png;base64," + profile.photo_base64;
     byId("landscape").hidden = false;
     byId("sky").hidden = true;
   }
 }).catch(() => {});
+async function saveProfile(changes) {
+  const response = await fetch("/api/profile", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(changes),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Unable to save the profile.");
+  return result;
+}
+displayName.onclick = () => {
+  profileName.value = displayName.textContent;
+  profileError.hidden = true;
+  profileEditor.showModal();
+  profileName.select();
+};
+async function saveName() {
+  const name = profileName.value.trim();
+  if (!name || [...name].length > 32) {
+    profileError.textContent = "Enter a display name of 1–32 characters.";
+    profileError.hidden = false;
+    profileName.focus();
+    return;
+  }
+  const controls = profileEditor.querySelectorAll("input, button");
+  controls.forEach(control => control.disabled = true);
+  try {
+    const result = await saveProfile({display_name: name});
+    displayName.textContent = result.display_name;
+    profileEditor.close();
+  } catch (error) {
+    profileError.textContent = error.message;
+    profileError.hidden = false;
+  } finally {
+    controls.forEach(control => control.disabled = false);
+  }
+}
+byId("profile-cancel").onclick = () => profileEditor.close();
+byId("profile-save").onclick = saveName;
+profileName.onkeydown = event => {
+  if (event.key === "Enter" && !event.isComposing) saveName();
+};
 minimum.oninput = () => { dirty = true; };
 byId("threshold").onsubmit = async event => {
   event.preventDefault();
