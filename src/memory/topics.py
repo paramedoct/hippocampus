@@ -105,6 +105,32 @@ class Topics:
             )
         return removed
 
+    @staticmethod
+    def _title(db: sqlite3.Connection, topic: int) -> str:
+        first = db.execute(
+            "SELECT timestamp FROM entries WHERE topic=? ORDER BY id LIMIT 1", (topic,)
+        ).fetchone()
+        sources = [
+            row[0]
+            for row in db.execute(
+                """SELECT DISTINCT source FROM entries
+                   WHERE topic=? ORDER BY source LIMIT 4""",
+                (topic,),
+            )
+        ]
+        if first is None or not sources:
+            return f"Topic #{topic}"
+        day = datetime.fromtimestamp(first[0] / 1e6, timezone.utc).date().isoformat()
+        return f"{day} · {', '.join(sources)}"
+
+    def refresh_titles(self) -> None:
+        with self.connect() as db:
+            for row in db.execute("SELECT id FROM topics"):
+                db.execute(
+                    "UPDATE topics SET title=? WHERE id=?",
+                    (self._title(db, row[0]), row[0]),
+                )
+
     def assign(self, client: Ollama, threshold: float) -> int:
         if client.embedding_model != self.model or not -1 <= threshold <= 1:
             raise ValueError("Invalid model or threshold")
@@ -203,13 +229,13 @@ class Topics:
                 through = row["id"]
                 if sum(len(str(item).encode()) for item in observations) >= 3000:
                     break
-        title, summary = compact_journal(client, topic["summary"], observations)
+        summary = compact_journal(client, topic["summary"], observations)
         with self.connect() as db:
             db.execute(
                 """UPDATE topics SET title=?,summary=?,summarized=?
                    WHERE id=? AND summarized=?""",
                 (
-                    title,
+                    self._title(db, topic["id"]),
                     summary,
                     through,
                     topic["id"],

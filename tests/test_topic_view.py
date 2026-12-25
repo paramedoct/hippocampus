@@ -30,7 +30,7 @@ class TopicViewTest(unittest.TestCase):
                 patch.object(
                     Ollama,
                     "chat",
-                    return_value=Reply('{"title":"WiFi","summary":"Offline"}', 1),
+                    return_value=Reply('{"summary":"Offline"}', 1),
                 ),
             ):
                 monitor.store.assign(client, 0.5)

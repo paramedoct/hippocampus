@@ -86,7 +86,7 @@ class TopicTest(unittest.TestCase):
             chat.return_value = Reply("{}", 1)
             with self.assertRaises(ValueError):
                 self.store.summarize(self.client)
-            chat.return_value = Reply('{"title":"wifi","summary":"lost connection"}', 1)
+            chat.return_value = Reply('{"summary":"lost connection"}', 1)
             self.assertTrue(self.store.summarize(self.client))
             self.assertFalse(self.store.summarize(self.client))
             self.store.enqueue([Entry("2", 2, "boot", "wifi", "online")])
