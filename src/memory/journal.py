@@ -25,11 +25,7 @@ def entry(line: bytes) -> Entry:
     cursor = row["__CURSOR"]
     if not isinstance(cursor, str) or not cursor:
         raise ValueError("Missing journal cursor")
-    source = (
-        row.get("_SYSTEMD_UNIT")
-        or row.get("SYSLOG_IDENTIFIER")
-        or row.get("_TRANSPORT")
-    )
+    source = row.get("SYSLOG_IDENTIFIER") or row.get("_COMM")
     message = row.get("MESSAGE")
     return Entry(
         cursor,
@@ -48,7 +44,7 @@ def read(cursor: str | None, limit: int = 32) -> list[Entry]:
         "--system",
         "--no-pager",
         "--output=json",
-        "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_TRANSPORT,MESSAGE",
+        "--output-fields=SYSLOG_IDENTIFIER,_COMM,MESSAGE",
         "--cursor=" + cursor if cursor else "--since=1 hour ago",
     ]
     batch: list[Entry] = []

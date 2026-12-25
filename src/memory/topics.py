@@ -30,7 +30,7 @@ class Entry:
 
 BATCH_SIZE = 32
 IGNORED_SOURCES = frozenset(
-    {"ollama.service", "hippocampus.service", "hippocampus-journal.service"}
+    {"ollama"}
 )
 
 

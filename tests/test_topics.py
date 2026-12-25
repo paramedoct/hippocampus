@@ -50,10 +50,10 @@ class TopicTest(unittest.TestCase):
 
         item = entry(
             b'{"__CURSOR":"a","__REALTIME_TIMESTAMP":"123","_BOOT_ID":"boot",'
-            b'"_SYSTEMD_UNIT":"example.service","MESSAGE":"failed token=private"}'
+            b'"SYSLOG_IDENTIFIER":"example","MESSAGE":"failed token=private"}'
         )
         self.assertEqual(item.message, "failed")
-        self.assertEqual(item.source, "example.service")
+        self.assertEqual(item.source, "example")
         self.store.enqueue([item])
         self.assertEqual(self.store.cursor(), "a")
 
