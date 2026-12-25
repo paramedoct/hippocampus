@@ -42,3 +42,23 @@ class TopicTest(unittest.TestCase):
         self.assertEqual(item.source, "example.service")
         self.store.enqueue([item])
         self.assertEqual(self.store.cursor(), "a")
+
+    def test_summary_retry_and_incremental_update(self) -> None:
+        from ollama_client import Reply
+
+        with patch.object(Ollama, "embed_many", return_value=[(1,0)]), patch.object(Ollama, "chat") as chat:
+            self.store.enqueue([Entry("1", 1, "boot", "wifi", "offline")])
+            self.store.assign(self.client, .5)
+            chat.return_value = Reply("{}", 1)
+            with self.assertRaises(ValueError):
+                self.store.summarize(self.client)
+            chat.return_value = Reply('{"title":"wifi","summary":"lost connection"}', 1)
+            self.assertTrue(self.store.summarize(self.client))
+            self.assertFalse(self.store.summarize(self.client))
+            self.store.enqueue([Entry("2", 2, "boot", "wifi", "online")])
+            self.store.assign(self.client, .5)
+            self.store.summarize(self.client)
+            prompt = chat.call_args.args[0][-1]["content"]
+            self.assertIn("lost connection", prompt)
+            self.assertIn("online", prompt)
+            self.assertNotIn("offline", prompt)
