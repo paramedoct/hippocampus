@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Hippocampus · Topics</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/hud.js" defer></script>
+  <script src="/topics.js" defer></script>
+</head>
+<body>
+  <main class="workspace journal">
+    <section class="panel" aria-labelledby="topics-title">
+      <header class="panel-heading">
+        <h2 id="topics-title">Topics <span id="topic-count" class="memory-meta"></span></h2>
+        <input type="search" id="topic-search" aria-label="Search topics" placeholder="Search topics…">
+      </header>
+      <div class="inspection-content" id="topics" aria-live="polite"></div>
+    </section>
+    <section class="panel inspector" aria-labelledby="inspect-heading">
+      <!-- shared hud -->
+      <div class="inspection-content">
+        <p class="memory-meta" id="last-scan"></p>
+        <form id="threshold">
+          <label for="minimum">Minimum similarity</label>
+          <input id="minimum" type="number" required min="-1" max="1" step="any">
+          <button class="pill follow">Save</button>
+        </form>
+        <p id="feedback" role="status" class="memory-meta"></p>
+        <div id="evidence"></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

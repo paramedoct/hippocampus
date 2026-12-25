@@ -1,0 +1,64 @@
+import tempfile
+import unittest
+from ipaddress import IPv4Address
+from pathlib import Path
+from threading import Thread
+from unittest.mock import patch
+
+from memory.topics import Entry
+from ollama_client import Ollama, Reply
+from web.topics import Monitor, TopicServer
+
+
+class TopicViewTest(unittest.TestCase):
+    def test_dashboard(self) -> None:
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ModuleNotFoundError:
+            self.skipTest("Install Playwright and Chromium for browser tests")
+
+        client = Ollama("http://localhost", "chat", "embed", 1)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            sync_playwright() as playwright,
+        ):
+            database = Path(directory) / "journal.db"
+            monitor = Monitor(database, client, 0.5)
+            monitor.store.enqueue([Entry("a", 1234567, "boot", "wifi", "<b>lost</b>")])
+            with (
+                patch.object(Ollama, "embed_many", return_value=[(1.0,)]),
+                patch.object(
+                    Ollama,
+                    "chat",
+                    return_value=Reply('{"title":"WiFi","summary":"Offline"}', 1),
+                ),
+            ):
+                monitor.store.assign(client, 0.5)
+                monitor.store.summarize(client)
+
+            with TopicServer(IPv4Address("127.0.0.1"), 0, monitor) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    browser = playwright.chromium.launch()
+                    page = browser.new_page()
+                    page.goto(f"http://127.0.0.1:{server.server_port}/")
+                    expect(page.locator(".topic-row")).to_contain_text("Offline")
+                    expect(page.locator("#evidence pre")).to_have_text("<b>lost</b>")
+                    expect(page.locator("#model")).to_have_text("chat")
+                    expect(page.locator("#minimum")).to_have_value("0.5")
+                    page.fill("#minimum", "0.8")
+                    page.click("#threshold button")
+                    expect(page.locator("#feedback")).to_have_text("Saved")
+                    self.assertEqual(Monitor(database, client, 0.5).minimum, 0.8)
+                    page.set_viewport_size({"width": 360, "height": 780})
+                    self.assertTrue(
+                        page.evaluate("document.body.scrollWidth <= innerWidth")
+                    )
+                    page.fill("#topic-search", "other")
+                    expect(page.locator(".topic-row")).to_have_count(0)
+                    expect(page.locator("#evidence")).to_be_empty()
+                    browser.close()
+                finally:
+                    server.shutdown()
+                    thread.join()
