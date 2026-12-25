@@ -65,7 +65,9 @@ class MemoryViewTest(unittest.TestCase):
                     expect(page.locator("#model")).to_have_text("chat")
                     expect(page.locator("#host-ram")).to_be_visible()
                     expect(page.locator("#host-temp")).to_be_visible()
-                    expect(page.locator("#consolidation-run")).to_have_text("")
+                    expect(page.locator("#memory-detail #consolidation-run")).to_have_text("Run now")
+                    expect(page.locator("#memory-title, .saved-heading")).to_have_count(0)
+                    expect(page.locator(".queue-row").first).to_have_css("border-radius", "0px")
                     page.click("#new-conversation")
                     page.click("#tab-memory")
                     rows = page.locator(".queue-row")
@@ -157,7 +159,7 @@ class MemoryViewTest(unittest.TestCase):
                     self.assertEqual(session.store.load_recent_messages(3), history)
                     days = page.locator("#memory-list h3")
                     times = page.locator("#memory-list time")
-                    expect(days).to_have_text(["2026-12-23", "2026-12-22"])
+                    expect(days).to_have_text(["Dec 23, 2026", "Dec 22, 2026"])
                     expect(times).to_have_text(["00:10", "00:00", "23:59"])
                     page.set_viewport_size({"width": 390, "height": 844})
                     self.assertTrue(
@@ -165,12 +167,28 @@ class MemoryViewTest(unittest.TestCase):
                             "el => el.scrollWidth <= el.clientWidth"
                         )
                     )
-                    page.fill("#memory-search", "  tEA ")
+                    search = page.locator("#memory-search")
+                    self.assertTrue(search.evaluate(
+                        """el => {
+                            const input = el.getBoundingClientRect();
+                            const tabs = document.querySelector('.overlay').getBoundingClientRect();
+                            return input.right <= tabs.left && input.top < tabs.bottom;
+                        }"""
+                    ))
+                    card = page.locator(".memory-record").first
+                    expect(card).to_have_css("border-radius", "0px")
+                    card.locator("time").click()
+                    expect(page.locator("#memory-dialog")).to_be_visible()
+                    expect(page.locator("#memory-detail")).to_contain_text("Coffee")
+                    expect(page.locator("#consolidation-run")).to_be_hidden()
+                    page.keyboard.press("Escape")
+                    expect(page.locator("#memory-dialog")).to_be_hidden()
+                    search.fill("  tEA ")
                     order = page.locator("#memory-order")
                     order.press("Enter")
                     expect(times).to_have_text(["23:59", "00:00"])
                     page.click("#tab-chat")
-                    expect(page.locator("#memory-title")).to_be_hidden()
+                    expect(page.locator("#memory-search")).to_be_hidden()
                     page.click("#tab-memory")
                     expect(times).to_have_text(["23:59", "00:00"])
                     order.press("Space")
@@ -185,14 +203,14 @@ class MemoryViewTest(unittest.TestCase):
                     )
                     page.fill("#memory-edit-text", "Water")
                     page.click("#memory-edit-save")
-                    expect(days).to_have_text(["2026-12-22"])
+                    expect(days).to_have_text(["Dec 22, 2026"])
                     page.once("dialog", lambda dialog: dialog.accept())
                     page.click(".memory-delete")
                     expect(page.locator("#memory-list")).to_have_text(
                         "No matching passages."
                     )
                     page.fill("#memory-search", "")
-                    expect(days).to_have_text(["2026-12-23"])
+                    expect(days).to_have_text(["Dec 23, 2026"])
                     expect(page.locator("#memory-list")).to_contain_text("Water")
                     self.assertEqual(len(session.store.memory_records()), 2)
                     page.route(

@@ -521,8 +521,8 @@ discardButton.addEventListener("click", () => controlConsolidation("discard", se
 function updateQueueActions() {
   const state = selectedJob?.status;
   const label = state === "held" ? "Retry" : "Run now";
-  runButton.title = label;
-  runButton.setAttribute("aria-label", label);
+  byId("queue-actions").hidden = !selectedJob;
+  runButton.querySelector("span").textContent = label;
   runButton.disabled = consolidationControlBusy || !["collecting", "queued", "held"].includes(state);
   discardButton.disabled = consolidationControlBusy || !selectedJob;
 }
@@ -598,11 +598,20 @@ function renderQueue() {
   selectMemory(jobs.find(item => item.id === selectedJob?.id), selectedRecord);
 }
 
+const memoryDialog = byId("memory-dialog");
+const inspector = memoryDetail.closest(".inspector");
+const workspace = inspector.parentElement;
+const compactView = window.matchMedia("(max-width: 760px)");
+byId("close-memory").addEventListener("click", () => memoryDialog.close());
+memoryDialog.addEventListener("close", () => workspace.append(inspector));
+compactView.addEventListener("change", () => memoryDialog.close());
+
 function inspectMemory(job, record) {
   pendingRecordId = null;
   selectMemory(job, record);
-  if (window.matchMedia("(max-width: 760px)").matches) {
-    memoryDetail.scrollIntoView({ block: "nearest" });
+  if (compactView.matches) {
+    memoryDialog.append(inspector);
+    memoryDialog.showModal();
   }
 }
 
@@ -626,13 +635,14 @@ function selectMemory(job, record) {
 }
 
 function renderMemoryDetail() {
+  const content = byId("memory-content");
   const record = selectedRecord;
   const job = selectedJob;
   const item = job || record;
-  memoryDetail.replaceChildren();
-  memoryDetail.scrollTop = 0;
+  content.replaceChildren();
+  content.scrollTop = 0;
   if (!item) {
-    memoryDetail.append(make("p", "empty-state", "No items to display."));
+    content.append(make("p", "empty-state", "No items to display."));
     return;
   }
   const source = record && memorySources.get(record.id);
@@ -642,9 +652,15 @@ function renderMemoryDetail() {
   const heading = title && title !== preview ? title : fallback;
   header.append(make("h3", "queue-preview", heading), memoryBadge(job));
   const meta = make("p", "memory-meta");
-  meta.append(`#${item.id} · `, consolidationTime(item.spoken_at));
-  memoryDetail.append(header, meta);
-  if (preview) memoryDetail.append(make("p", "source-preview", `“${preview}”`));
+  const date = new Date(item.spoken_at ?? NaN);
+  meta.textContent = `#${item.id}`;
+  if (Number.isFinite(date.getTime())) {
+    const time = make("time", "", `${memoryDate.format(date)} · ${memoryClock.format(date)}`);
+    time.dateTime = item.spoken_at;
+    meta.append(" · ", time);
+  }
+  content.append(header, meta);
+  if (preview) content.append(make("p", "source-preview", `“${preview}”`));
   if (job || source) {
     const workflow = make("ol", "memory-workflow");
     const summary = { collecting: "Ready to run", held: "On hold", processing: "Generating…", queued: "Ready to run", requested: "Queued" };
@@ -659,14 +675,14 @@ function renderMemoryDetail() {
       workflow.append(step);
     }
     workflow.classList.toggle("pending", Boolean(job));
-    memoryDetail.append(workflow);
+    content.append(workflow);
   }
   if (record) {
     const body = make("div", "memory-summary");
     renderResponse(body, record.text);
     const edit = make("button", "pill follow", "Edit memory");
     edit.addEventListener("click", () => openMemoryEditor(record));
-    memoryDetail.append(body, edit);
+    content.append(body, edit);
   }
 }
 
@@ -862,8 +878,14 @@ function renderTurn(events) {
 
 const memorySearch = byId("memory-search");
 const memoryOrder = byId("memory-order");
-const memoryDate = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short" });
+const memoryDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
 const memoryClock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const narrowSearch = window.matchMedia("(max-width: 480px), (min-width: 761px) and (max-width: 900px)");
+function updateSearchHint() {
+  memorySearch.placeholder = narrowSearch.matches ? "Search…" : "Search queue and memories…";
+}
+narrowSearch.addEventListener("change", updateSearchHint);
+updateSearchHint();
 
 function filterMemory() {
   byId("view-memory").scrollTop = 0;
@@ -894,7 +916,6 @@ function renderMemory() {
 
   const list = byId("memory-list");
   visibleRecords = rows.map(row => row.record);
-  byId("saved-count").textContent = rows.length;
   const current = visibleRecords.find(record => record.id === selectedRecord?.id);
   if (!rows.length) {
     selectMemory(selectedJob, null);
@@ -1017,7 +1038,6 @@ async function refreshMemory() {
   memoryLoaded = Array.isArray(snapshot?.records);
   if (!memoryLoaded) {
     visibleRecords = [];
-    byId("saved-count").textContent = "";
     selectMemory(selectedJob, null);
     byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory."));
     return;
@@ -1067,6 +1087,8 @@ function selectTab(name, focus = false) {
   byId("chat-detail").hidden = name !== "chat";
   byId("selection").hidden = name !== "chat";
   memoryDetail.hidden = name !== "memory";
+  byId("memory-tools").hidden = name !== "memory";
+  if (name === "chat") memoryDialog.close();
   for (const tab of tabs) {
     const active = tab.id === `tab-${name}`;
     tab.setAttribute("aria-selected", String(active));
