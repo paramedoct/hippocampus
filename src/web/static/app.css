@@ -654,7 +654,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .topic-row { width: 100%; text-align: left; color: var(--text); overflow-wrap: anywhere; }
 .topic-row .memory-summary { display: block; white-space: pre-wrap; }
 #topic-detail { overflow-wrap: anywhere; }
-#last-scan { text-align: right; }
 #threshold { display: flex; align-items: center; gap: .55rem; font-size: .85rem; }
 #threshold input { width: 5rem; margin-left: auto; }
 #evidence h3 { margin: .85rem 0 .2rem; font-size: 1rem; }

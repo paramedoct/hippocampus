@@ -29,13 +29,11 @@ async function request(path, options = {}) {
 }
 
 async function showEntries(topic) {
-  const key = topic ? [topic.id, topic.count, topic.pending, topic.title].join("/") : "";
+  const key = topic ? [topic.id, topic.count].join("/") : "";
   if (detailKey === key) return;
   detailKey = key;
   evidence.replaceChildren();
   if (!topic) return;
-  evidence.append(node("h3", topic.title || "Processing topic"),
-    node("p", "Latest entries · up to 100", "memory-meta"));
   try {
     const { entries } = await request("/api/topics/" + topic.id);
     if (detailKey !== key) return;
@@ -78,7 +76,7 @@ function render() {
     row.setAttribute("aria-pressed", String(topic.id === selected));
     const body = node("span", "");
     body.append(node("strong", topic.title || `Topic #${topic.id}`),
-      node("span", ` · ${topic.count} entries${topic.pending ? " · Summary pending" : ""}`, "memory-meta"),
+      node("span", ` · ${topic.count} entries`, "memory-meta"),
       node("span", topic.summary, "memory-summary"));
     row.append(node("time", memoryClock.format(date)), body);
     row.onclick = () => {
@@ -193,34 +191,13 @@ async function poll() {
     byId("embedding-model").textContent = displayModelName(state.embedding_model);
     renderHostMetrics(state.host_metrics);
     const status = byId("connection");
-    status.dataset.state = state.error ? "error" : state.pending || !state.checked ? "busy" : "ready";
-    status.querySelector("span").textContent = state.error || (state.pending ? "Processing" : state.checked ? "Ready" : "Waiting");
-    const queue = byId("consolidation-queue");
-    const pending = state.topics.filter(topic => topic.pending);
-    byId("queue-count").textContent = pending.length + state.pending;
-    queue.replaceChildren();
-    for (const topic of pending) {
-      const row = node("button", "", "queue-row");
-      row.append(node("time", memoryClock.format(new Date(topic.updated / 1000))),
-        node("span", topic.title || `Topic #${topic.id}`, "queue-preview"),
-        node("span", "Summary pending", "memory-badge"));
-      row.onclick = () => {
-        selected = topic.id;
-        search.value = "";
-        render();
-        openInspector();
-      };
-      queue.append(row);
-    }
-    if (!pending.length) queue.append(node("p", state.pending ? "Embedding journal entries…" : "Queue is empty.", "empty-state"));
+    status.dataset.state = state.error ? "error" : "ready";
+    status.querySelector("span").textContent = state.error || "Ready";
     if (state.latest) {
       const log = state.latest;
       byId("journal-input").textContent = `${memoryClock.format(new Date(log.timestamp / 1000))} · ${log.source} · ${log.message}`;
     }
     if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
-    byId("last-scan").textContent = state.checked
-      ? new Date(state.checked * 1000).toLocaleString() : "Waiting for collector";
-    if (state.error || state.pending) byId("last-scan").append(" · " + (state.error || `${state.pending} pending`));
     if (JSON.stringify(topics) !== JSON.stringify(state.topics)) {
       topics = state.topics;
       if (byId("view-memory").hidden) showSummary();
