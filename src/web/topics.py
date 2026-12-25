@@ -117,6 +117,7 @@ class Monitor:
                 "topic_id": self.current_topic_id,
                 "topic_entries": self.current_topic_entries,
                 "backlog_entries": self.backlog_entries,
+                "consolidation_remaining": self.backlog_entries,
                 "last_compaction": insights["compactions"][0]
                 if insights["compactions"]
                 else None,

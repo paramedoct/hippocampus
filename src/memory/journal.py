@@ -6,7 +6,7 @@ import json
 import re
 import subprocess
 
-from memory.topics import IGNORED_SOURCES, Entry
+from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Entry
 
 
 def redact(message: str) -> str:
@@ -36,7 +36,7 @@ def entry(line: bytes) -> Entry:
     )
 
 
-def read(cursor: str | None, limit: int = 32) -> list[Entry]:
+def read(cursor: str | None, limit: int = BATCH_SIZE) -> list[Entry]:
     if limit < 1:
         raise ValueError("Journal read limit must be positive")
     command = [

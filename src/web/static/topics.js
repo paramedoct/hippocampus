@@ -9,10 +9,15 @@ const displayName = byId("display-name");
 const profileEditor = byId("profile-editor");
 const profileName = byId("profile-name");
 const profileError = byId("profile-error");
+const queuePanel = byId("consolidation-queue");
+const queueCount = byId("queue-count");
 let topics = [];
 let compactions = [];
 let selected = null;
 let dirty = false;
+let processingPhase = "idle";
+let currentTopicId = null;
+let lastProcessing = null;
 
 function node(tag, text, style = "") {
   const el = document.createElement(tag);
@@ -67,7 +72,55 @@ function render() {
     days.get(day).append(row);
   }
   if (!rows.length) list.append(node("p", query ? "No matching topics." : "Waiting for journal entries…", "empty-state"));
+  renderQueue();
   renderTopicDetail(topics.find(t => t.id === selected));
+}
+
+function renderQueue() {
+  const queued = topics.filter(topic => topic.pending);
+  const remaining = Number(lastProcessing?.consolidation_remaining || 0);
+  queueCount.textContent = remaining
+    ? `${remaining} entries remaining`
+    : queued.length ? `${queued.length} topics` : "";
+  queuePanel.replaceChildren();
+  for (const topic of queued) {
+    const row = node("button", "", "queue-row");
+    row.type = "button";
+    row.dataset.id = topic.id;
+    row.setAttribute("aria-pressed", String(topic.id === selected));
+    const info = node("span", "", "queue-info");
+    info.append(
+      node("span", topic.summary || `Topic #${topic.id}`, "queue-preview"),
+      node("span", `${topic.pending_entries} entries remaining · ${topic.count} total`, "memory-meta"),
+    );
+    const processing = processingPhase === "compacting" && topic.id === currentTopicId;
+    const badge = node("span", processing ? "Processing" : "Queued", "memory-badge");
+    badge.dataset.state = processing ? "processing" : "queued";
+    row.append(node("time", memoryClock.format(new Date(topic.updated / 1000))), info, badge);
+    row.onclick = () => {
+      selected = topic.id;
+      search.value = "";
+      render();
+      openInspector();
+    };
+    queuePanel.append(row);
+  }
+  const activeEntries = Number(lastProcessing?.batch_entries || 0);
+  if (activeEntries || remaining) {
+    const row = node("div", "", "queue-row queue-current");
+    const info = node("span", "", "queue-info");
+    info.append(
+      node("span", activeEntries ? "Current journal batch" : "Waiting journal entries", "queue-preview"),
+      node("span", `${activeEntries || remaining} entries ${activeEntries ? "in progress" : "waiting"}`, "memory-meta"),
+    );
+    const badge = node("span", activeEntries ? "Processing" : "Queued", "memory-badge");
+    badge.dataset.state = activeEntries ? "processing" : "queued";
+    row.append(info, badge);
+    queuePanel.prepend(row);
+  }
+  if (!queued.length && !activeEntries && !remaining) {
+    queuePanel.append(node("p", "Queue is empty.", "empty-state"));
+  }
 }
 
 function formatTimestamp(value) {
@@ -263,6 +316,9 @@ async function poll() {
     byId("status-recall").textContent = `${state.topics.length} topics · threshold ${Number(state.min_score).toFixed(2)}`;
     const work = state.processing || {};
     const phase = work.phase || "idle";
+    processingPhase = phase;
+    currentTopicId = work.topic_id;
+    lastProcessing = work;
     const elapsed = Number(work.elapsed_ms);
     const response = Number(work.last_response_ms);
     byId("time-total").textContent = phase === "compacting"
@@ -271,6 +327,11 @@ async function poll() {
     byId("status-background").textContent = state.error || phase === "error"
       ? "Error" : phase === "embedding" ? "Embedding" : phase === "compacting" ? "Compacting" : "Idle";
     byId("status-backlog").textContent = `${Number(work.backlog_entries || 0)} entries`;
+    const queuedTopics = state.topics.filter(topic => topic.pending).length;
+    const remaining = Number(work.consolidation_remaining || 0);
+    byId("status-consolidation").textContent = state.error || phase === "error"
+      ? state.error || "Error"
+      : remaining ? `${queuedTopics} topics · ${remaining} entries remaining` : "Empty";
     const activeTopic = topics.find(topic => topic.id === work.topic_id);
     const activeLabel = activeTopic?.summary
       ? activeTopic.summary.slice(0, 42)
@@ -289,6 +350,7 @@ async function poll() {
       if (byId("view-memory").hidden) showSummary();
       else render();
     } else renderTopicDetail(topics.find(t => t.id === selected));
+    renderQueue();
   } catch {
     byId("connection").dataset.state = "error";
     byId("connection").querySelector("span").textContent = "Disconnected";

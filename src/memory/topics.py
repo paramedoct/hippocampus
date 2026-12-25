@@ -28,7 +28,9 @@ class Entry:
     message: str
 
 
-BATCH_SIZE = 32
+# Keep journal batches below the model context budget while avoiding excessive
+# one-topic compaction calls for a large backlog.
+BATCH_SIZE = 128
 IGNORED_SOURCES = frozenset(
     {"ollama"}
 )
@@ -454,7 +456,15 @@ class Topics:
             raise ValueError("compaction_limit must be positive")
         with self.connect() as db:
             rows = db.execute(
-                """SELECT id,summary,count,updated,vector_sum
+                """SELECT id,summary,count,updated,vector_sum,
+                          EXISTS(
+                              SELECT 1 FROM entries pending
+                              WHERE pending.topic=topics.id AND pending.id>topics.summarized
+                          ) AS pending,
+                          (
+                              SELECT count(*) FROM entries pending
+                              WHERE pending.topic=topics.id AND pending.id>topics.summarized
+                          ) AS pending_entries
                    FROM topics ORDER BY updated DESC,id DESC"""
             ).fetchall()
             counts = dict(
@@ -508,6 +518,8 @@ class Topics:
                     "summary": row["summary"],
                     "count": row["count"],
                     "updated": row["updated"],
+                    "pending": bool(row["pending"]),
+                    "pending_entries": row["pending_entries"],
                     "compactions": counts.get(row["id"], 0),
                     "last_compacted_at": latest.get(row["id"]),
                     "related": neighbors.get(row["id"], []),

@@ -182,8 +182,9 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .queue-row + .queue-row { border-top: 0; }
 .queue-row time { color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
 .queue-info { display: flex; min-width: 0; gap: 12px; align-items: baseline; }
-.queue-info .memory-meta { flex: none; }
-.queue-preview { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
+.queue-info .memory-meta { flex: none; white-space: nowrap; }
+.queue-preview { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
+.queue-current { grid-template-columns: minmax(0, 1fr) auto; }
 .memory-badge { font-size: .81rem; color: var(--accent); white-space: nowrap; }
 .memory-badge::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin: 0 7px 1px 0; }
 .memory-badge[data-state="collecting"] { color: var(--blue); }
