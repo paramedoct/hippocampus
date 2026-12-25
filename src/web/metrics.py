@@ -1,7 +1,22 @@
 from __future__ import annotations
 
+import re
+import subprocess
 from functools import lru_cache
 from pathlib import Path
+
+
+def _pmic_temperature() -> float | None:
+    try:
+        output = subprocess.check_output(
+            ["/usr/bin/vcgencmd", "measure_temp", "pmic"],
+            stderr=subprocess.DEVNULL,
+            timeout=0.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.fullmatch(rb"temp=(-?[0-9]+(?:\.[0-9]+)?)'C", output.strip())
+    return float(match[1]) if match else None
 
 
 @lru_cache(maxsize=1)
@@ -10,6 +25,7 @@ def host_metrics(_sample_interval: int) -> dict[str, int | float | None]:
         "ram_used_bytes": None,
         "ram_total_bytes": None,
         "cpu_temp_c": None,
+        "pmic_temp_c": _pmic_temperature(),
     }
     try:
         values = {}

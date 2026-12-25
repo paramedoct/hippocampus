@@ -5,6 +5,10 @@ After=ollama.service
 
 [Service]
 DynamicUser=yes
+# Read PMIC temperature through the Raspberry Pi firmware mailbox.
+SupplementaryGroups=video
+DevicePolicy=closed
+DeviceAllow=/dev/vcio rw
 StateDirectory=hippocampus
 ExecStart=/usr/local/lib/hippocampus/venv/bin/python -B -m web
 Restart=on-failure
