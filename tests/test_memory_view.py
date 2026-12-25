@@ -36,6 +36,8 @@ class MemoryViewTest(unittest.TestCase):
                 session.store.remember(
                     client, "user", "2026-12-22T15:00:00Z", text, entities=(text,)
                 )
+            session.store.save_turn("Leave this conversation alone", "Okay")
+            session.store.start_conversation()
             session.store.save_turn(
                 "Friday instead",
                 "Okay",
@@ -64,8 +66,15 @@ class MemoryViewTest(unittest.TestCase):
                     expect(page.locator("#host-ram")).to_be_visible()
                     expect(page.locator("#host-temp")).to_be_visible()
                     expect(page.locator("#consolidation-run")).to_have_text("")
+                    page.click("#new-conversation")
+                    page.click("#tab-memory")
+                    rows = page.locator(".queue-row")
+                    expect(rows).to_contain_text(["Waiting", "Waiting"])
+                    rows.filter(has_text="Friday instead").click()
+                    expect(page.locator("#consolidation-run")).to_be_enabled()
                     page.click("#consolidation-run")
-                    expect(queue).to_have_text("Queue is empty.")
+                    expect(rows).to_have_count(1)
+                    expect(rows).to_contain_text("Leave this conversation alone")
                     expect(page.locator(".memory-record.selected")).to_contain_text(
                         "Friday meeting. Film"
                     )
@@ -139,7 +148,7 @@ class MemoryViewTest(unittest.TestCase):
                     run = page.locator("#consolidation-run")
                     expect(run).to_have_accessible_name("Retry")
                     run.click()
-                    expect(rows).to_contain_text(["Current chat", "Waiting"])
+                    expect(rows).to_contain_text(["Current chat", "Queued"])
                     rows.filter(has_text="Current trip").click()
                     page.once("dialog", lambda dialog: dialog.accept())
                     page.click("#consolidation-discard")

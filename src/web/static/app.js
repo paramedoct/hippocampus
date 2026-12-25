@@ -494,15 +494,14 @@ function consumeConsolidation(event) {
     }
     consolidation = null;
   } else if (event.event === "memory.extraction_postponed" && event.turn_id === consolidation.id) {
-    const retry = event.held ? "On hold" : "Retry pending";
-    consolidation.status.textContent = retry;
+    consolidation.status.textContent = event.held ? "On hold" : "Failed";
     consolidation.status.dataset.state = "error";
     consolidation.output.textContent = event.error_type;
-    if (event.held) consolidation = null;
+    consolidation = null;
   }
 }
 
-const queueLabels = { collecting: "Current chat", queued: "Waiting", processing: "Compacting", held: "On hold" };
+const queueLabels = { collecting: "Current chat", queued: "Waiting", requested: "Queued", processing: "Compacting", held: "On hold" };
 const runButton = byId("consolidation-run");
 const discardButton = byId("consolidation-discard");
 const queuePanel = byId("consolidation-queue");
@@ -524,7 +523,7 @@ function updateQueueActions() {
   const label = state === "held" ? "Retry" : "Run now";
   runButton.title = label;
   runButton.setAttribute("aria-label", label);
-  runButton.disabled = consolidationControlBusy || !["collecting", "held"].includes(state);
+  runButton.disabled = consolidationControlBusy || !["collecting", "queued", "held"].includes(state);
   discardButton.disabled = consolidationControlBusy || !selectedJob;
 }
 
@@ -648,7 +647,7 @@ function renderMemoryDetail() {
   if (preview) memoryDetail.append(make("p", "source-preview", `“${preview}”`));
   if (job || source) {
     const workflow = make("ol", "memory-workflow");
-    const summary = { collecting: "Ready to run", held: "On hold", processing: "Generating…", queued: "Waiting" };
+    const summary = { collecting: "Ready to run", held: "On hold", processing: "Generating…", queued: "Ready to run", requested: "Queued" };
     const steps = [
       ["Conversation", queueCounts(job || source)],
       ["Summary", job ? summary[job.status] : "Generated"],
