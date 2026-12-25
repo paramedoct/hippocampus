@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -24,6 +25,8 @@ def host_metrics(_sample_interval: int) -> dict[str, int | float | None]:
     metrics: dict[str, int | float | None] = {
         "ram_used_bytes": None,
         "ram_total_bytes": None,
+        "sd_used_bytes": None,
+        "sd_total_bytes": None,
         "cpu_temp_c": None,
         "pmic_temp_c": _pmic_temperature(),
     }
@@ -37,6 +40,12 @@ def host_metrics(_sample_interval: int) -> dict[str, int | float | None]:
         metrics["ram_total_bytes"] = total
         metrics["ram_used_bytes"] = max(0, total - available)
     except (OSError, ValueError, KeyError, IndexError):
+        pass
+    try:
+        storage = shutil.disk_usage("/")
+        metrics["sd_used_bytes"] = storage.used
+        metrics["sd_total_bytes"] = storage.total
+    except OSError:
         pass
     for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
         try:

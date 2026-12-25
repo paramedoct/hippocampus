@@ -22,6 +22,7 @@ class MemoryViewTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             patch("web.server.host_metrics", return_value={
                 "ram_used_bytes": 2**30, "ram_total_bytes": 8 * 2**30,
+                "sd_used_bytes": 45 * 2**29, "sd_total_bytes": 29 * 2**30,
                 "cpu_temp_c": 34.5, "pmic_temp_c": 35.1,
             }),
             patch.object(Ollama, "embed", return_value=(1.0,)),
@@ -98,15 +99,19 @@ class MemoryViewTest(unittest.TestCase):
                         }"""
                     ))
                     expect(header.locator("#host-ram")).to_have_text("1.0 / 8.0 GiB")
+                    expect(header.locator("#host-sd")).to_have_text("22.5 / 29.0 GiB")
                     expect(header.locator("#host-temp")).to_have_text("34.5 °C")
                     expect(header.locator("#host-pmic")).to_have_text("35.1 °C")
                     expect(header.locator(".host-metrics meter")).to_have_count(0)
                     self.assertTrue(header.evaluate(
                         """el => {
-                            const [ram, cpu, pmic] = [...el.querySelectorAll('.host-metrics dd')]
+                            const [ram, sd, cpu, pmic] = [...el.querySelectorAll('.host-metrics dd')]
                                 .map(row => row.getBoundingClientRect());
-                            return ram.left === cpu.left && cpu.left === pmic.left
-                                && ram.bottom <= cpu.top && cpu.bottom <= pmic.top;
+                            const [used, total, sdUsed, sdTotal] = [...el.querySelectorAll('.capacity span')]
+                                .map(value => value.getBoundingClientRect().right);
+                            return used === sdUsed && total === sdTotal
+                                && ram.left === sd.left && sd.left === cpu.left && cpu.left === pmic.left
+                                && ram.bottom <= sd.top && sd.bottom <= cpu.top && cpu.bottom <= pmic.top;
                         }"""
                     ))
                     expect(page.locator("#memory-detail #consolidation-run")).to_have_text("Run now")

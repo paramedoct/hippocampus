@@ -1,5 +1,6 @@
 import subprocess
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from web.metrics import host_metrics
@@ -25,3 +26,15 @@ class HostMetricsTest(unittest.TestCase):
         self.assertIsNone(host_metrics(2)["pmic_temp_c"])
         command.side_effect = subprocess.TimeoutExpired("vcgencmd", 0.5)
         self.assertIsNone(host_metrics(3)["pmic_temp_c"])
+
+    @patch("web.metrics.shutil.disk_usage")
+    def test_sd_usage(self, disk_usage: MagicMock) -> None:
+        disk_usage.return_value = SimpleNamespace(used=42, total=100)
+        metrics = host_metrics(1)
+        disk_usage.assert_called_once_with("/")
+        self.assertEqual(metrics["sd_used_bytes"], 42)
+        self.assertEqual(metrics["sd_total_bytes"], 100)
+        disk_usage.side_effect = OSError()
+        metrics = host_metrics(2)
+        self.assertIsNone(metrics["sd_used_bytes"])
+        self.assertIsNone(metrics["sd_total_bytes"])
