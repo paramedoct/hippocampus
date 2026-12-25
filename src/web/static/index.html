@@ -23,9 +23,6 @@
           <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1" title="Memory" aria-label="Memory">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
           </button>
-          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1" title="Compaction" aria-label="Compaction">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg>
-          </button>
         </div>
         <button id="new-conversation" type="button" disabled title="New chat" aria-label="New chat">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6 M10 11l9-9 3 3-9 9-4 1z"/></svg>
@@ -69,7 +66,7 @@
       <div id="view-memory" class="workspace-view browse-view memory-view" role="tabpanel" tabindex="0" aria-labelledby="tab-memory" hidden>
         <h2 id="memory-title">Memory</h2>
         <div class="memory-tools">
-          <input id="memory-search" type="search" aria-label="Search passages" placeholder="Search passages…">
+          <input id="memory-search" type="search" aria-label="Search conversations and memories" placeholder="Search queue and memories…">
           <button id="memory-order" type="button" aria-label="Oldest first" aria-pressed="false" title="Newest first · Show oldest first">
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path d="M3 6h10M3 12h7M3 18h4"/>
@@ -77,21 +74,27 @@
             </svg>
           </button>
         </div>
+        <header class="memory-heading">
+          <h3>Queue <span id="queue-count"></span></h3>
+          <div class="queue-actions">
+            <button id="consolidation-run" type="button" aria-label="Run now" title="Run now" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>
+            </button>
+            <button id="consolidation-discard" type="button" aria-label="Discard" title="Discard" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+            </button>
+          </div>
+        </header>
+        <p id="consolidation-control-status" class="empty-state" role="status"></p>
+        <div id="consolidation-queue"></div>
+        <header class="memory-heading saved-heading">
+          <h3>Saved memories <span id="saved-count"></span></h3>
+          <button id="recent-runs" type="button" aria-haspopup="dialog">Recent runs</button>
+        </header>
         <p id="memory-action-status" class="empty-state" role="status" hidden></p>
         <div id="memory-list" class="memory-list">
           <p class="empty-state">Loading memories…</p>
         </div>
-      </div>
-      <div id="view-consolidation" class="workspace-view browse-view" role="tabpanel" tabindex="0" aria-labelledby="tab-consolidation" hidden>
-        <header class="consolidation-header">
-          <h2>Compaction queue</h2>
-          <button id="consolidation-run" type="button">Run now</button>
-        </header>
-        <p id="consolidation-control-status" class="empty-state" role="status"></p>
-        <div id="consolidation-queue"></div>
-        <h2 class="runs-heading">Recent runs</h2>
-        <p id="consolidation-empty" class="empty-state">No runs yet. Run now compacts conversation context and recalled messages into one summary.</p>
-        <div id="consolidation-log"></div>
       </div>
     </section>
     <section class="panel inspector" aria-labelledby="inspect-heading">
@@ -108,7 +111,8 @@
           </div>
         </div>
       </header>
-      <div class="inspection-content">
+      <div id="memory-detail" class="inspection-content" hidden></div>
+      <div id="chat-detail" class="inspection-content">
         <section class="metrics" role="group" aria-label="Turn timing">
           <div class="diagnostic-row metric-total">
             <span>Response</span>
@@ -159,6 +163,14 @@
       </div>
     </section>
   </main>
+  <dialog id="runs-dialog" aria-labelledby="runs-title">
+    <header class="panel-heading">
+      <h2 id="runs-title">Recent runs</h2>
+      <form method="dialog"><button class="pill follow">Close</button></form>
+    </header>
+    <p id="consolidation-empty" class="empty-state">No runs yet.</p>
+    <div id="consolidation-log"></div>
+  </dialog>
   <dialog id="memory-editor" aria-labelledby="memory-editor-title">
     <form id="memory-edit-form">
       <h2 id="memory-editor-title">Edit memory passage</h2>

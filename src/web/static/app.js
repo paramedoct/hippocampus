@@ -20,6 +20,7 @@ let sending = false;
 let connected = false;
 let closed = false;
 let lastDraft = "";
+const memorySources = new Map();
 let consolidation = null;
 let consolidationEvent = null;
 let consolidationQueueKey = "";
@@ -395,7 +396,7 @@ function startConsolidation(event) {
   byId("consolidation-empty").hidden = true;
   log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
-  return { id, status, sequence, output };
+  return { id, status, sequence, output, conversation };
 }
 
 function promptMessage(role, content) {
@@ -478,8 +479,20 @@ function consumeConsolidation(event) {
   if (event.event === "memory.extraction_finished" && event.turn_id === consolidation.id) {
     consolidation.status.textContent = event.changes ? "Saved" : "No changes";
     consolidation.status.dataset.state = "complete";
+    const conversation = consolidation.conversation;
+    const saved = (event.context?.saved || []).filter(edit => edit.action !== "remove");
+    for (const edit of saved) {
+      memorySources.set(edit.id, {
+        title: conversation[0]?.user?.slice(0, 64),
+        preview: conversation.at(-1)?.user?.slice(0, 240),
+        turns: conversation.length,
+        recall_messages: conversation.reduce((n, turn) => n + (turn.recalled_context?.length || 0), 0),
+      });
+    }
+    if (selectedJob?.id === event.turn_id && saved.length) {
+      pendingRecordId = saved[0].id;
+    }
     consolidation = null;
-    if (view === "memory") refreshMemory();
   } else if (event.event === "memory.extraction_postponed" && event.turn_id === consolidation.id) {
     const retry = event.held ? "On hold" : "Retry pending";
     consolidation.status.textContent = retry;
@@ -489,62 +502,173 @@ function consumeConsolidation(event) {
   }
 }
 
-async function controlConsolidation(action, id) {
-  if (consolidationControlBusy) return;
-  if (action === "discard" && !window.confirm(`Discard queued conversation #${id}? It will not be saved as memory.`)) return;
+const queueLabels = { collecting: "Current chat", queued: "Waiting", processing: "Compacting", held: "On hold" };
+const runButton = byId("consolidation-run");
+const discardButton = byId("consolidation-discard");
+const queuePanel = byId("consolidation-queue");
+const memoryDetail = byId("memory-detail");
+let queueJobs = [];
+let visibleJobs = [];
+let pendingRecordId = null;
+let selectedJob = null;
+let selectedRecord = null;
+let visibleRecords = [];
+
+byId("recent-runs").addEventListener("click", () => byId("runs-dialog").showModal());
+runButton.addEventListener("click", () =>
+  controlConsolidation(selectedJob.status === "held" ? "retry" : "run", selectedJob));
+discardButton.addEventListener("click", () => controlConsolidation("discard", selectedJob));
+
+function updateQueueActions() {
+  const state = selectedJob?.status;
+  const label = state === "held" ? "Retry" : "Run now";
+  runButton.title = label;
+  runButton.setAttribute("aria-label", label);
+  runButton.disabled = consolidationControlBusy || !["collecting", "held"].includes(state);
+  discardButton.disabled = consolidationControlBusy || !selectedJob;
+}
+
+async function controlConsolidation(action, job) {
+  if (consolidationControlBusy || !job) return;
+  const { id } = job;
+  if (action === "discard" && !window.confirm(
+    `Discard conversation #${id} from the queue? Chat history will be preserved.\n\n${job.preview}`
+  )) return;
   consolidationControlBusy = true;
+  updateQueueActions();
   const status = byId("consolidation-control-status");
   status.textContent = "Updating queue…";
   try {
+    const turns = job.status === "collecting" ? job.turns : undefined;
     const response = await fetch("/api/consolidation", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, id }), signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ action, id, turns }), signal: AbortSignal.timeout(5000),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Unable to update queue.");
     if (action === "discard") removeConsolidation(id);
-    status.textContent = action === "discard" ? "Discarded. Any in-flight result will not be saved."
-      : action === "retry" ? "Retry queued." : "Compaction requested. Chat history is preserved.";
+    status.textContent = "";
   } catch (error) {
     status.textContent = error.message;
   } finally {
     consolidationControlBusy = false;
+    updateQueueActions();
   }
 }
 
-byId("consolidation-run").addEventListener("click", () => controlConsolidation("run"));
+function queueCounts(job) {
+  return `${inputCount(job.turns, "turn")} · ${job.recall_messages} recalled`;
+}
+
+function memoryBadge(job) {
+  const badge = make("span", "memory-badge", job ? queueLabels[job.status] : "Saved");
+  badge.dataset.state = job?.status || "saved";
+  return badge;
+}
 
 function renderConsolidationQueue(queue = []) {
   const key = JSON.stringify(queue);
   if (key === consolidationQueueKey) return;
   consolidationQueueKey = key;
-  const panel = byId("consolidation-queue");
-  const labels = { collecting: "Current chat", queued: "Waiting", processing: "Compacting", held: "On hold" };
-  panel.replaceChildren(...queue.map(job => {
-    const row = make("div", "consolidation-queue-row");
-    const info = make("div", "consolidation-queue-info");
-    info.append(make("strong", "", `#${job.id} · ${labels[job.status] || job.status}`));
-    info.append(make("span", "", `Context · ${inputCount(job.turns, "turn")} + Recall · ${inputCount(job.recall_messages, "message")}`));
-    const meta = make("span", "memory-meta");
-    meta.append(consolidationTime(job.spoken_at));
-    info.append(meta);
-    const actions = make("div", "consolidation-queue-actions");
-    if (job.status === "held") {
-      const retry = make("button", "", "Retry");
-      retry.type = "button";
-      retry.addEventListener("click", () => controlConsolidation("retry", job.id));
-      actions.append(retry);
-    }
-    if (job.status !== "collecting") {
-      const discard = make("button", "", "Discard");
-      discard.type = "button";
-      discard.addEventListener("click", () => controlConsolidation("discard", job.id));
-      actions.append(discard);
-    }
-    row.append(info, actions);
+  queueJobs = queue;
+  renderQueue();
+}
+
+function renderQueue() {
+  const query = memorySearch.value.trim().toLowerCase();
+  const jobs = queueJobs.filter(job =>
+    `${job.title} ${job.preview} ${queueLabels[job.status]} #${job.id}`.toLowerCase().includes(query));
+  if (memoryOrder.getAttribute("aria-pressed") !== "true") jobs.reverse();
+  visibleJobs = jobs;
+  byId("queue-count").textContent = jobs.length;
+  queuePanel.replaceChildren(...jobs.map(job => {
+    const row = make("button", "queue-row");
+    row.type = "button";
+    row.dataset.id = job.id;
+    const date = new Date(job.spoken_at);
+    const time = make("time", "", Number.isFinite(date.getTime()) ? memoryClock.format(date) : "—");
+    time.dateTime = job.spoken_at;
+    const info = make("span", "queue-info");
+    info.append(make("span", "queue-preview", job.title || `Conversation #${job.id}`),
+      make("span", "memory-meta", queueCounts(job)));
+    row.append(time, info, memoryBadge(job));
+    row.addEventListener("click", () => inspectMemory(job, null));
     return row;
   }));
-  if (!queue.length) panel.append(make("p", "empty-state", "Queue is empty."));
+  if (!jobs.length) queuePanel.append(make("p", "empty-state", query ? "No matching conversations." : "Queue is empty."));
+  selectMemory(jobs.find(item => item.id === selectedJob?.id), selectedRecord);
+}
+
+function inspectMemory(job, record) {
+  pendingRecordId = null;
+  selectMemory(job, record);
+  if (window.matchMedia("(max-width: 760px)").matches) {
+    memoryDetail.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function selectMemory(job, record) {
+  selectedJob = job || null;
+  selectedRecord = record || null;
+  if (!selectedJob && !selectedRecord) {
+    selectedJob = visibleJobs[0];
+    if (!selectedJob) selectedRecord = visibleRecords[0];
+  }
+  for (const row of queuePanel.querySelectorAll(".queue-row")) {
+    row.setAttribute("aria-pressed", String(row.dataset.id === String(selectedJob?.id)));
+  }
+  const list = byId("memory-list");
+  list.querySelector(".selected")?.classList.remove("selected");
+  if (selectedRecord) {
+    list.querySelector(`[data-id="${selectedRecord.id}"]`)?.classList.add("selected");
+  }
+  updateQueueActions();
+  renderMemoryDetail();
+}
+
+function renderMemoryDetail() {
+  const record = selectedRecord;
+  const job = selectedJob;
+  const item = job || record;
+  memoryDetail.replaceChildren();
+  memoryDetail.scrollTop = 0;
+  if (!item) {
+    memoryDetail.append(make("p", "empty-state", "No items to display."));
+    return;
+  }
+  const source = record && memorySources.get(record.id);
+  const { title, preview } = job || source || {};
+  const header = make("div", "memory-heading");
+  const fallback = job ? "Conversation" : "Saved memory";
+  const heading = title && title !== preview ? title : fallback;
+  header.append(make("h3", "queue-preview", heading), memoryBadge(job));
+  const meta = make("p", "memory-meta");
+  meta.append(`#${item.id} · `, consolidationTime(item.spoken_at));
+  memoryDetail.append(header, meta);
+  if (preview) memoryDetail.append(make("p", "source-preview", `“${preview}”`));
+  if (job || source) {
+    const workflow = make("ol", "memory-workflow");
+    const summary = { collecting: "Ready to run", held: "On hold", processing: "Generating…", queued: "Waiting" };
+    const steps = [
+      ["Conversation", queueCounts(job || source)],
+      ["Summary", job ? summary[job.status] : "Generated"],
+      ["Saved memory", job ? "Pending" : "Saved"],
+    ];
+    for (const [label, value] of steps) {
+      const step = make("li", "", label);
+      step.append(make("span", "memory-meta", value));
+      workflow.append(step);
+    }
+    workflow.classList.toggle("pending", Boolean(job));
+    memoryDetail.append(workflow);
+  }
+  if (record) {
+    const body = make("div", "memory-summary");
+    renderResponse(body, record.text);
+    const edit = make("button", "pill follow", "Edit memory");
+    edit.addEventListener("click", () => openMemoryEditor(record));
+    memoryDetail.append(body, edit);
+  }
 }
 
 function renderResponseTime(events) {
@@ -744,6 +868,7 @@ const memoryClock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: 
 
 function filterMemory() {
   byId("view-memory").scrollTop = 0;
+  renderQueue();
   renderMemory();
 }
 
@@ -769,7 +894,11 @@ function renderMemory() {
   });
 
   const list = byId("memory-list");
+  visibleRecords = rows.map(row => row.record);
+  byId("saved-count").textContent = rows.length;
+  const current = visibleRecords.find(record => record.id === selectedRecord?.id);
   if (!rows.length) {
+    selectMemory(selectedJob, null);
     const message = query ? "No matching passages." : "No memory passage yet.";
     list.replaceChildren(make("p", "empty-state", message));
     return;
@@ -788,10 +917,22 @@ function renderMemory() {
     groups.get(day).append(memoryCard(record, time));
   }
   list.replaceChildren(...groups.values());
+  selectMemory(selectedJob, current);
 }
 
 function memoryCard(record, time) {
   const card = make("article", "memory-record");
+  card.dataset.id = record.id;
+  card.tabIndex = 0;
+  card.addEventListener("click", event => {
+    if (!event.target.closest("button, a")) inspectMemory(null, record);
+  });
+  card.addEventListener("keydown", event => {
+    if (event.target === card && ["Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      inspectMemory(null, record);
+    }
+  });
   const body = make("div", "memory-summary");
   renderResponse(body, record.text);
   const actions = make("div", "memory-actions");
@@ -876,10 +1017,18 @@ async function refreshMemory() {
   if (request !== memoryRefresh) return;
   memoryLoaded = Array.isArray(snapshot?.records);
   if (!memoryLoaded) {
+    visibleRecords = [];
+    byId("saved-count").textContent = "";
+    selectMemory(selectedJob, null);
     byId("memory-list").replaceChildren(make("p", "empty-state", "Unable to read the memory."));
     return;
   }
   memory = snapshot;
+  if (pendingRecordId != null) {
+    selectedRecord = memory.records.find(item => item.id === pendingRecordId);
+    selectedJob = null;
+    pendingRecordId = null;
+  }
   renderMemory();
 }
 
@@ -916,6 +1065,9 @@ function renderSelection() {
 function selectTab(name, focus = false) {
   if (view === name) return;
   view = name;
+  byId("chat-detail").hidden = name !== "chat";
+  byId("selection").hidden = name !== "chat";
+  memoryDetail.hidden = name !== "memory";
   for (const tab of tabs) {
     const active = tab.id === `tab-${name}`;
     tab.setAttribute("aria-selected", String(active));

@@ -7,7 +7,6 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from conversation.session import ConversationAction
 from ollama_client import Ollama
 from web.server import WebServer
 from web.session import WebSession
@@ -47,9 +46,7 @@ class MemoryViewTest(unittest.TestCase):
                     }
                 ],
             )
-            session.store.start_conversation()
             session.thread.start()
-            session.submit(ConversationAction.CONSOLIDATION_WAKE)
             with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
                 thread = Thread(target=server.serve_forever)
                 thread.start()
@@ -57,7 +54,23 @@ class MemoryViewTest(unittest.TestCase):
                     browser = playwright.chromium.launch()
                     page = browser.new_page()
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
-                    page.click("#tab-consolidation")
+                    page.click("#tab-memory")
+                    expect(page.locator("#tab-consolidation")).to_have_count(0)
+                    queue = page.locator("#consolidation-queue")
+                    expect(queue).to_contain_text("Current chat")
+                    expect(queue).to_contain_text("Friday instead")
+                    expect(page.locator("#memory-detail")).to_contain_text("Ready to run")
+                    expect(page.locator("#model")).to_have_text("chat")
+                    expect(page.locator("#host-ram")).to_be_visible()
+                    expect(page.locator("#host-temp")).to_be_visible()
+                    expect(page.locator("#consolidation-run")).to_have_text("")
+                    page.click("#consolidation-run")
+                    expect(queue).to_have_text("Queue is empty.")
+                    expect(page.locator(".memory-record.selected")).to_contain_text(
+                        "Friday meeting. Film"
+                    )
+                    expect(page.locator(".memory-workflow")).to_contain_text("Generated")
+                    page.click("#recent-runs")
                     job = page.locator(".consolidation-job").first
                     expect(job.locator(".consolidation-status")).to_have_text("Saved")
                     expect(job.locator(".compaction-output")).to_have_text(
@@ -106,6 +119,11 @@ class MemoryViewTest(unittest.TestCase):
                 session.store.remember(
                     client, "user", f"2026-12-22T{time}:00Z", text, entities=(time,)
                 )
+            key = session.store.save_turn("Earlier trip", "Reply")
+            session.store.start_conversation()
+            session.store.hold_conversation(key)
+            session.store.save_turn("Current trip", "Reply")
+            history = session.store.load_recent_messages(3)
             with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
                 thread = Thread(target=server.serve_forever)
                 thread.start()
@@ -115,6 +133,19 @@ class MemoryViewTest(unittest.TestCase):
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
                     expect(page.locator("#view-chat")).to_be_visible()
                     page.click("#tab-memory")
+                    rows = page.locator(".queue-row")
+                    expect(rows).to_have_count(2)
+                    rows.filter(has_text="Earlier trip").click()
+                    run = page.locator("#consolidation-run")
+                    expect(run).to_have_accessible_name("Retry")
+                    run.click()
+                    expect(rows).to_contain_text(["Current chat", "Waiting"])
+                    rows.filter(has_text="Current trip").click()
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    page.click("#consolidation-discard")
+                    expect(rows).to_have_count(1)
+                    expect(rows).to_contain_text("Earlier trip")
+                    self.assertEqual(session.store.load_recent_messages(3), history)
                     days = page.locator("#memory-list h3")
                     times = page.locator("#memory-list time")
                     expect(days).to_have_text(["2026-12-23", "2026-12-22"])
