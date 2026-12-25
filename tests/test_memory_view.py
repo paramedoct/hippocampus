@@ -64,7 +64,20 @@ class MemoryViewTest(unittest.TestCase):
                     expect(page.locator("#memory-detail")).to_contain_text("Ready to run")
                     expect(page.locator("#memory-detail .memory-edit")).to_be_hidden()
                     expect(page.locator("#memory-detail .memory-delete")).to_be_hidden()
+                    expect(page.locator("#connection")).to_have_text("Ready")
                     expect(page.locator("#model")).to_have_text("chat")
+                    expect(page.locator("#embedding-model")).to_have_text("embed")
+                    self.assertTrue(page.locator(".hud-heading").evaluate(
+                        """el => {
+                            const rect = id => el.querySelector(id).getBoundingClientRect();
+                            const title = rect('#inspect-heading');
+                            const status = rect('#connection');
+                            const chat = rect('#model');
+                            const embed = rect('#embedding-model');
+                            return status.left >= title.right && status.top < title.bottom
+                                && chat.top >= status.bottom && embed.top >= chat.bottom;
+                        }"""
+                    ))
                     expect(page.locator("#host-ram")).to_be_visible()
                     expect(page.locator("#host-temp")).to_be_visible()
                     expect(page.locator("#memory-detail #consolidation-run")).to_have_text("Run now")
@@ -191,6 +204,7 @@ class MemoryViewTest(unittest.TestCase):
                     expect(card).to_have_css("border-radius", "0px")
                     card.locator("time").click()
                     expect(page.locator("#memory-dialog")).to_be_visible()
+                    expect(page.locator("#memory-dialog #embedding-model")).to_have_text("embed")
                     detail = page.locator("#memory-detail")
                     expect(detail).to_contain_text("Coffee")
                     expect(detail.locator("details, .memory-badge")).to_have_count(0)

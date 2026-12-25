@@ -32,12 +32,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 }
 h1, h2, h3, p { margin: 0; }
 pre, code { font-family: inherit; }
-.hud-heading { min-width: 0; }
+.hud-heading { width: 100%; min-width: 0; }
+.hud-title { display: flex; align-items: center; gap: .5rem; }
+.hud-title .connection { margin-left: auto; }
+.hud-models {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .1rem .65rem;
+  margin: .3rem 0 0; color: var(--muted); font-size: .8rem;
+}
+.hud-models dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .runtime { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .65rem; margin-top: .2rem; }
 .host-metrics { color: var(--muted); font-size: .8rem; }
 .host-metrics strong { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
-.model, .connection { color: var(--muted); font-size: .8rem; }
-.model { overflow-wrap: anywhere; }
+.connection { color: var(--muted); font-size: .8rem; }
 .connection, .pill { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
 .pill {
   border: 1px solid var(--line); border-radius: 4px;

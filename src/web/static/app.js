@@ -1143,7 +1143,8 @@ async function poll() {
     connected = true;
     closed = state.closed;
     busy = state.busy_ms;
-    byId("model").textContent = state.model;
+    byId("model").textContent = state.model || "-";
+    byId("embedding-model").textContent = state.embedding_model || "-";
     renderHostMetrics(state.host_metrics);
     if (state.recall_settings && !tuningEdited && !tuningSaving) {
       tuning.elements.namedItem("min_score").value = state.recall_settings.min_score;

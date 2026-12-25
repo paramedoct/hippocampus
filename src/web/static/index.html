@@ -86,17 +86,22 @@
     <section class="panel inspector" aria-labelledby="inspect-heading">
       <header class="panel-heading">
         <div class="hud-heading">
-          <h2 id="inspect-heading">Memory HUD <span id="selection"></span></h2>
-          <div class="runtime">
-            <span id="model" class="model"></span>
+          <div class="hud-title">
+            <h2 id="inspect-heading">Memory HUD <span id="selection"></span></h2>
             <span id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>Connecting</span></span>
+            <button id="close-memory" type="button" aria-label="Close details">×</button>
           </div>
+          <dl class="hud-models">
+            <dt title="Language model">LLM</dt>
+            <dd id="model">-</dd>
+            <dt title="Embedding model">Embed</dt>
+            <dd id="embedding-model">-</dd>
+          </dl>
           <div class="runtime host-metrics">
             <span>RAM <strong id="host-ram">-</strong></span>
             <span>CPU <strong id="host-temp">-</strong></span>
           </div>
         </div>
-        <button id="close-memory" type="button" aria-label="Close details">×</button>
       </header>
       <div id="memory-detail" hidden>
         <div id="record-actions" class="detail-actions" hidden>
