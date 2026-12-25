@@ -28,7 +28,13 @@ class WebSessionTest(unittest.TestCase):
                 Path(directory) / "memory.sqlite3",
                 Ollama("http://localhost", "chat", "embed", 1),
             )
-            session.store.save_turn("Current fact", "Current reply")
+            session.store.save_turn(
+                "Current fact", "Current reply",
+                recalled_context=[
+                    {"role": "system", "content": "First memory"},
+                    {"role": "system", "content": "Second memory"},
+                ],
+            )
             history = session.store.load_recent_messages(3)
             with WebServer(IPv4Address("127.0.0.1"), 0, session) as server:
                 thread = Thread(target=server.serve_forever)
@@ -47,7 +53,10 @@ class WebSessionTest(unittest.TestCase):
                     pending, _ = session.store.pending_conversation()
                     self.assertEqual([turn.text for turn, _ in pending], ["Current fact"])
                     key = pending[0][0].id
-                    self.assertEqual(session.snapshot(0)["consolidation_queue"][0]["id"], key)
+                    job = session.snapshot(0)["consolidation_queue"][0]
+                    self.assertEqual(job["id"], key)
+                    self.assertEqual(job["turns"], 1)
+                    self.assertEqual(job["recall_messages"], 2)
                     self.assertEqual(control({"action": "discard", "id": key}), 202)
                     self.assertEqual(session.store.consolidation_queue(), [])
                     self.assertEqual(session.store.load_recent_messages(3), history)

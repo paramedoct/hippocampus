@@ -59,16 +59,19 @@ class MemoryViewTest(unittest.TestCase):
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
                     page.click("#tab-consolidation")
                     job = page.locator(".consolidation-job").first
-                    expect(job).to_contain_text("Consolidation")
-                    expect(
-                        job.locator(".consolidation-metric-value").first
-                    ).to_have_text("1 turn")
-                    expect(job.locator(".consolidation-stage-summary")).to_contain_text(
-                        "Summary"
+                    expect(job.locator(".consolidation-status")).to_have_text("Saved")
+                    expect(job.locator(".compaction-output")).to_have_text(
+                        "Friday meeting. Film"
                     )
+                    for name, label, text in [
+                        ("context", "Context · 1 turn", "Friday instead"),
+                        ("recall", "Recall · 1 message", "Monday meeting and film"),
+                    ]:
+                        section = job.locator(f".compaction-{name}")
+                        expect(section.locator("summary")).to_have_text(label)
+                        section.locator("summary").click()
+                        expect(section.get_by_text(text, exact=False)).to_be_visible()
                     expect(job.locator(".prompt-sequence-event")).not_to_have_count(0)
-                    expect(job.locator(".consolidation-stage-row")).to_have_count(1)
-                    expect(job).to_contain_text("Monday meeting and film")
                     expect(job).to_contain_text("과거 대화를 회상하는 기록자다")
                     expect(job).to_contain_text("Friday meeting")
                     expect(job).to_contain_text("Film")

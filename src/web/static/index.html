@@ -23,7 +23,7 @@
           <button id="tab-memory" type="button" role="tab" aria-controls="view-memory" aria-selected="false" tabindex="-1" title="Memory" aria-label="Memory">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
           </button>
-          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1" title="Consolidation" aria-label="Consolidation">
+          <button id="tab-consolidation" type="button" role="tab" aria-controls="view-consolidation" aria-selected="false" tabindex="-1" title="Compaction" aria-label="Compaction">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg>
           </button>
         </div>
@@ -84,12 +84,13 @@
       </div>
       <div id="view-consolidation" class="workspace-view browse-view" role="tabpanel" tabindex="0" aria-labelledby="tab-consolidation" hidden>
         <header class="consolidation-header">
-          <h2>Consolidation queue</h2>
+          <h2>Compaction queue</h2>
           <button id="consolidation-run" type="button">Run now</button>
         </header>
         <p id="consolidation-control-status" class="empty-state" role="status"></p>
         <div id="consolidation-queue"></div>
-        <p id="consolidation-empty" class="empty-state">No consolidation runs yet. Use Run now to process queued conversation turns.</p>
+        <h2 class="runs-heading">Recent runs</h2>
+        <p id="consolidation-empty" class="empty-state">No runs yet. Run now compacts conversation context and recalled messages into one summary.</p>
         <div id="consolidation-log"></div>
       </div>
     </section>

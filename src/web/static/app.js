@@ -349,46 +349,53 @@ function consolidationTime(value, fallback = "Conversation") {
   return time;
 }
 
+function inputCount(count, unit) {
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+function compactionInputs(conversation) {
+  const inputs = make("div", "compaction-inputs");
+  const context = make("details", "compaction-context");
+  const recall = make("details", "compaction-recall");
+  let count = 0;
+  conversation.forEach((turn, index) => {
+    const label = `Turn ${index + 1}`;
+    context.append(promptMessage(`${label} · User`, turn.user));
+    if (turn.assistant != null) context.append(promptMessage("Assistant", turn.assistant));
+    for (const message of turn.recalled_context || []) {
+      recall.append(promptMessage(`${label} · ${message.role}`, message.content));
+      count++;
+    }
+  });
+  context.prepend(make("summary", "", `Context · ${inputCount(conversation.length, "turn")}`));
+  recall.prepend(make("summary", "", `Recall · ${inputCount(count, "message")}`));
+  inputs.append(context, make("span", "", "+"), count ? recall : make("div", "compaction-recall", "Recall · None"));
+  return inputs;
+}
+
 function startConsolidation(event) {
-  const { turn_id: id, turns: count, context } = event;
+  const { turn_id: id, context } = event;
+  const conversation = context?.conversation || [];
   const log = byId("consolidation-log");
   const article = make("article", "consolidation-job");
   article.dataset.turnId = String(id);
   const header = make("header", "consolidation-header");
   const title = make("h3");
-  title.append("Consolidation · ", consolidationTime(context?.conversation?.[0]?.spoken_at ?? event.at));
-  const status = make("span", "consolidation-status", "Processing");
+  title.append(`#${id} · `, consolidationTime(conversation[0]?.spoken_at ?? event.at));
+  const status = make("span", "consolidation-status", "Compacting");
   status.setAttribute("role", "status");
   status.dataset.state = "running";
   header.append(title, status);
-  const overview = make("div", "consolidation-overview");
-  const queue = make("div", "consolidation-metric");
-  queue.append(make("span", "consolidation-metric-label", "Queue"));
-  queue.append(make("strong", "consolidation-metric-value", `${count} ${count === 1 ? "turn" : "turns"}`));
-  const currentStage = make("div", "consolidation-metric");
-  currentStage.append(make("span", "consolidation-metric-label", "Current stage"));
-  const currentStageValue = make("strong", "consolidation-metric-value", "Starting");
-  currentStage.append(currentStageValue);
-  const result = make("div", "consolidation-metric");
-  result.append(make("span", "consolidation-metric-label", "Result"));
-  const resultValue = make("strong", "consolidation-metric-value", "Pending");
-  result.append(resultValue);
-  overview.append(queue, currentStage, result);
-  const stageSummary = make("div", "consolidation-stage-summary");
-  const row = make("div", "consolidation-stage-row");
-  row.dataset.stage = "summary";
-  const value = make("span", "consolidation-stage-value", "Waiting");
-  row.append(make("span", "consolidation-stage-label", "Summary"), value);
-  stageSummary.append(row);
+  const output = make("p", "compaction-output");
   const details = make("details", "consolidation-details");
   details.append(make("summary", "consolidation-details-summary", "Prompt sequence details"));
   const sequence = make("div", "prompt-sequence");
   details.append(sequence);
-  article.append(header, overview, stageSummary, details);
+  article.append(header, compactionInputs(conversation), output, details);
   byId("consolidation-empty").hidden = true;
   log.prepend(article);
   while (log.children.length > 16) log.lastElementChild.remove();
-  return { id, count, status, sequence, currentStageValue, resultValue, stage: { row, value } };
+  return { id, status, sequence, output };
 }
 
 function promptMessage(role, content) {
@@ -451,34 +458,33 @@ function consumeConsolidation(event) {
   }
   if (event.event === "memory.extraction_started") {
     if (consolidation?.id === event.turn_id) {
-      consolidation.status.textContent = "Processing";
-      consolidation.status.dataset.state = "";
+      consolidation.status.textContent = "Compacting";
+      consolidation.output.textContent = "";
+      consolidation.status.dataset.state = "running";
     } else {
       consolidation = startConsolidation(event);
     }
   }
   if (!consolidation) return;
   if (event.event === "memory.consolidation_stage" && event.stage === "summary") {
-    const { row, value } = consolidation.stage;
-    value.textContent = event.status === "running" ? "In progress"
-      : event.status === "complete" ? "Done" : event.status;
-    row.dataset.state = event.status;
-    if (event.status === "running") consolidation.currentStageValue.textContent = "Summary";
+    if (event.status === "complete") {
+      consolidation.output.textContent = event.context?.text || "No summary generated.";
+      consolidation.status.textContent = "Finalizing";
+    } else if (event.status === "error") {
+      consolidation.output.textContent = event.context?.error || "Compaction failed.";
+    }
   }
   consolidation.sequence.append(promptSequenceEvent(event));
   if (event.event === "memory.extraction_finished" && event.turn_id === consolidation.id) {
     consolidation.status.textContent = event.changes ? "Saved" : "No changes";
     consolidation.status.dataset.state = "complete";
-    consolidation.currentStageValue.textContent = "Complete";
-    consolidation.resultValue.textContent = event.changes ? `${event.changes} change${event.changes === 1 ? "" : "s"}` : "No changes";
     consolidation = null;
     if (view === "memory") refreshMemory();
   } else if (event.event === "memory.extraction_postponed" && event.turn_id === consolidation.id) {
     const retry = event.held ? "On hold" : "Retry pending";
-    consolidation.status.textContent = `${retry} · ${event.error_type}`;
+    consolidation.status.textContent = retry;
     consolidation.status.dataset.state = "error";
-    consolidation.currentStageValue.textContent = retry;
-    consolidation.resultValue.textContent = event.error_type;
+    consolidation.output.textContent = event.error_type;
     if (event.held) consolidation = null;
   }
 }
@@ -498,7 +504,7 @@ async function controlConsolidation(action, id) {
     if (!response.ok) throw new Error(result.error || "Unable to update queue.");
     if (action === "discard") removeConsolidation(id);
     status.textContent = action === "discard" ? "Discarded. Any in-flight result will not be saved."
-      : action === "retry" ? "Retry queued." : "Consolidation requested. Chat history is preserved.";
+      : action === "retry" ? "Retry queued." : "Compaction requested. Chat history is preserved.";
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -513,13 +519,14 @@ function renderConsolidationQueue(queue = []) {
   if (key === consolidationQueueKey) return;
   consolidationQueueKey = key;
   const panel = byId("consolidation-queue");
-  const labels = { collecting: "Current chat", queued: "Waiting", processing: "Processing", held: "On hold" };
+  const labels = { collecting: "Current chat", queued: "Waiting", processing: "Compacting", held: "On hold" };
   panel.replaceChildren(...queue.map(job => {
     const row = make("div", "consolidation-queue-row");
     const info = make("div", "consolidation-queue-info");
-    info.append(make("strong", "", `#${job.id} · ${job.turns} turn${job.turns === 1 ? "" : "s"}`));
+    info.append(make("strong", "", `#${job.id} · ${labels[job.status] || job.status}`));
+    info.append(make("span", "", `Context · ${inputCount(job.turns, "turn")} + Recall · ${inputCount(job.recall_messages, "message")}`));
     const meta = make("span", "memory-meta");
-    meta.append(`${labels[job.status] || job.status} · `, consolidationTime(job.spoken_at));
+    meta.append(consolidationTime(job.spoken_at));
     info.append(meta);
     const actions = make("div", "consolidation-queue-actions");
     if (job.status === "held") {
@@ -709,7 +716,7 @@ function renderTurn(events) {
     toolValue.title = tool?.tool ?? "";
   }
 
-  const backgroundStatus = job?.event === "memory.extraction_started" ? "Consolidating"
+  const backgroundStatus = job?.event === "memory.extraction_started" ? "Compacting"
     : job?.event === "memory.extraction_postponed" ? (job.held ? "On hold" : "Postponed")
     : job?.event === "memory.extraction_finished" ? "Saved" : "Idle";
   const backgroundValue = byId("status-background");

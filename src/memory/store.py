@@ -263,15 +263,16 @@ class MemoryStore:
     def consolidation_queue(self) -> list[dict[str, object]]:
         with self._connection() as db:
             rows = db.execute(
-                """SELECT MIN(id), COUNT(*), MIN(spoken_at), MAX(consolidation_held), ready
+                """SELECT MIN(id), COUNT(*), MIN(spoken_at), MAX(consolidation_held), ready,
+                          SUM(json_array_length(recalled_context))
                    FROM memory_queue
                    GROUP BY ready, CASE WHEN ready = 0 THEN 0 ELSE COALESCE(conversation_id, id) END
                    ORDER BY MIN(id)"""
             ).fetchall()
         return [
-            {"id": key, "turns": count, "spoken_at": at,
+            {"id": key, "turns": count, "recall_messages": recall, "spoken_at": at,
              "status": "collecting" if not ready else "held" if held else "queued"}
-            for key, count, at, held, ready in rows
+            for key, count, at, held, ready, recall in rows
         ]
 
     def hold_conversation(self, conversation_id: int) -> None:
