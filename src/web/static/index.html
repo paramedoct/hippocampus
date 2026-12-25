@@ -96,9 +96,21 @@
             <div id="embedding-model">-</div>
           </div>
           <dl class="host-metrics">
-            <dt>RAM</dt><dd id="host-ram">-</dd>
-            <dt>CPU</dt><dd id="host-temp">-</dd>
-            <dt>PMIC</dt><dd id="host-pmic">-</dd>
+            <dt>RAM</dt>
+            <dd id="host-ram">
+              <meter max="100" aria-hidden="true"></meter>
+              <span>-</span>
+            </dd>
+            <dt>CPU</dt>
+            <dd id="host-temp">
+              <meter max="100" aria-hidden="true"></meter>
+              <span>-</span>
+            </dd>
+            <dt>PMIC</dt>
+            <dd id="host-pmic">
+              <meter max="100" aria-hidden="true"></meter>
+              <span>-</span>
+            </dd>
           </dl>
         </div>
       </header>
