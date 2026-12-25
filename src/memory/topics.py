@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import time
+from typing import Callable
 
 from memory.compaction import compact_journal, sanitize_journal_summary
 from memory.store import MemoryStore
@@ -75,6 +77,109 @@ class Topics:
     def cursor(self) -> str | None:
         with self.connect() as db:
             return db.execute("SELECT cursor FROM progress").fetchone()[0]
+
+    def mark_checked(self) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE progress SET checked=?", (int(time()),))
+
+    def migrate_legacy(self, client: Ollama, threshold: float) -> int:
+        """Finish the old staged pipeline before dropping its raw journal rows."""
+        with self.connect() as db:
+            count = db.execute("SELECT count(*) FROM entries").fetchone()[0]
+        if not count:
+            return 0
+        while self.assign(client, threshold):
+            pass
+        while self.summarize(client):
+            pass
+        with self.connect() as db:
+            db.execute("DELETE FROM entries")
+        return count
+
+    def process_entries(
+        self,
+        client: Ollama,
+        entries: Sequence[Entry],
+        threshold: float,
+        on_phase: Callable[[str], None] | None = None,
+    ) -> int:
+        """Embed and compact journal entries without persisting raw messages."""
+        if client.embedding_model != self.model or not -1 <= threshold <= 1:
+            raise ValueError("Invalid model or threshold")
+        if not entries:
+            return 0
+        texts = [
+            MemoryStore._document_input(
+                self.model, f"{item.source}: {item.message}"
+            )
+            for item in entries
+        ]
+        vectors = client.embed_many(texts)
+        if len(vectors) != len(entries):
+            raise OllamaError("Missing journal embeddings")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            sums = {
+                row["id"]: json.loads(row["vector_sum"])
+                for row in db.execute("SELECT id, vector_sum FROM topics ORDER BY id")
+            }
+            summaries = {
+                row["id"]: row["summary"]
+                for row in db.execute("SELECT id, summary FROM topics")
+            }
+            observations: dict[int, list[dict[str, str]]] = {}
+            for item, vector in zip(entries, vectors, strict=True):
+                best = None
+                score = None
+                for key, values in sums.items():
+                    norm = math.hypot(*values)
+                    if not norm:
+                        continue
+                    dot = math.fsum(
+                        a * b for a, b in zip(values, vector, strict=True)
+                    )
+                    similarity = max(-1.0, min(1.0, dot / norm))
+                    if score is None or similarity > score:
+                        best, score = key, similarity
+                if best is None or score is None or score < threshold:
+                    best = db.execute(
+                        "INSERT INTO topics(vector_sum,count,updated) VALUES(?,1,?)",
+                        (json.dumps(vector), item.timestamp),
+                    ).lastrowid
+                    assert best is not None
+                    sums[best] = list(vector)
+                    summaries[best] = ""
+                else:
+                    values = sums[best]
+                    for index, value in enumerate(vector):
+                        values[index] += value
+                    db.execute(
+                        """UPDATE topics SET vector_sum=?, count=count+1,
+                           updated=max(updated,?) WHERE id=?""",
+                        (json.dumps(values), item.timestamp, best),
+                    )
+                observations.setdefault(best, []).append(
+                    {
+                        "time": datetime.fromtimestamp(
+                            item.timestamp / 1e6, timezone.utc
+                        ).isoformat(),
+                        "source": item.source,
+                        "message": item.message,
+                    }
+                )
+            if on_phase is not None:
+                on_phase("compacting")
+            for topic_id, items in observations.items():
+                summary = compact_journal(client, summaries[topic_id], items)
+                db.execute(
+                    "UPDATE topics SET summary=?,updated=max(updated,?) WHERE id=?",
+                    (summary, entries[-1].timestamp, topic_id),
+                )
+            db.execute(
+                "UPDATE progress SET cursor=?,checked=?",
+                (entries[-1].cursor, int(time())),
+            )
+        return len(entries)
 
     def enqueue(self, entries: Sequence[Entry]) -> None:
         if not entries:

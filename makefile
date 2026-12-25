@@ -24,6 +24,9 @@ all:
 	if [ "$$(id -u)" -ne 0 ]; then
 		exec sudo -- make --no-print-directory -C "$(ROOT_DIR)" DESTDIR="$$DESTDIR" all
 	fi
+	if [ -z "$$DESTDIR" ] && systemctl is-active --quiet hippocampus-journal.service; then
+		systemctl disable --now hippocampus-journal.service
+	fi
 	build_dir=$$(mktemp -d)
 	trap 'rm -rf -- "$$build_dir"' EXIT
 	cp -R -- "$(ROOT_DIR)/pyproject.toml" "$(ROOT_DIR)/README.md" "$(ROOT_DIR)/src" "$$build_dir/"
@@ -36,7 +39,7 @@ all:
 		> "$$build_dir/hippocampus"
 	install -D -m 0755 -- "$$build_dir/hippocampus" "$$DESTDIR$(command_path)"
 	install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(service)" "$$DESTDIR$(unit_path)"
-	install -D -m 0644 -- "$(ROOT_DIR)/systemd/hippocampus-journal.service" "$$DESTDIR$(collector_path)"
+	rm -f -- "$$DESTDIR$(collector_path)"
 	if [ -z "$$DESTDIR" ]; then
 		systemctl daemon-reload
 		systemctl enable $(service)

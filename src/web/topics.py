@@ -12,7 +12,8 @@ from time import monotonic, time
 from urllib.parse import urlsplit
 
 import config
-from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Topics
+from memory.journal import read
+from memory.topics import IGNORED_SOURCES, Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 from web.profile import MAX_PROFILE_BYTES, ProfileStore
@@ -32,6 +33,7 @@ class Monitor:
         if self.settings.exists():
             minimum = recall_settings(json.loads(self.settings.read_text()))[0]
         self.minimum = minimum
+        self.store.migrate_legacy(client, self.minimum)
         self.error = ""
         self.stop = Event()
         self.phase = "starting"
@@ -46,19 +48,25 @@ class Monitor:
     def process(self) -> None:
         while not self.stop.is_set():
             try:
+                entries = read(self.store.cursor())
+                if not entries:
+                    self.store.mark_checked()
+                    self._set_phase("idle")
+                    self.stop.wait(2)
+                    continue
                 self._set_phase("embedding")
                 started = monotonic()
-                count = self.store.assign(self.client, self.minimum)
-                self.last_embedding_ms = round((monotonic() - started) * 1000, 1)
+                self.store.process_entries(
+                    self.client,
+                    entries,
+                    self.minimum,
+                    on_phase=self._set_phase,
+                )
+                elapsed = round((monotonic() - started) * 1000, 1)
+                self.last_embedding_ms = elapsed
+                self.last_response_ms = elapsed
                 self.error = ""
-                if count < BATCH_SIZE:
-                    self._set_phase("compacting")
-                    started = monotonic()
-                    summarized = self.store.summarize(self.client)
-                    self.last_response_ms = round((monotonic() - started) * 1000, 1)
-                    if not summarized:
-                        self._set_phase("idle")
-                        self.stop.wait(2)
+                self._set_phase("idle")
             except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
                 self.error = type(error).__name__
                 self._set_phase("error")

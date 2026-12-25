@@ -126,3 +126,35 @@ class TopicTest(unittest.TestCase):
                 ],
                 2,
             )
+
+    def test_direct_processing_keeps_only_topic_state(self) -> None:
+        from ollama_client import Reply
+
+        entries = [
+            Entry("first", 1, "boot", "kernel", "online"),
+            Entry("second", 2, "boot", "kernel", "ready"),
+        ]
+        with (
+            patch.object(
+                Ollama,
+                "embed_many",
+                return_value=[(1, 0), (1, 0)],
+            ),
+            patch.object(
+                Ollama,
+                "chat",
+                return_value=Reply('{"summary":"system ready"}', 1),
+            ),
+        ):
+            self.assertEqual(
+                self.store.process_entries(self.client, entries, 0.5),
+                2,
+            )
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM entries").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM topics").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT cursor FROM progress").fetchone()[0], "second")
+            self.assertEqual(
+                db.execute("SELECT summary FROM topics").fetchone()[0],
+                "system ready",
+            )

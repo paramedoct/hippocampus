@@ -5,10 +5,8 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from time import sleep, time
 
-import config
-from memory.topics import IGNORED_SOURCES, Entry, Topics
+from memory.topics import IGNORED_SOURCES, Entry
 
 
 def redact(message: str) -> str:
@@ -42,8 +40,9 @@ def entry(line: bytes) -> Entry:
     )
 
 
-def collect(store: Topics) -> None:
-    cursor = store.cursor()
+def read(cursor: str | None, limit: int = 32) -> list[Entry]:
+    if limit < 1:
+        raise ValueError("Journal read limit must be positive")
     command = [
         "/usr/bin/journalctl",
         "--system",
@@ -56,40 +55,29 @@ def collect(store: Topics) -> None:
     with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
         assert process.stdout is not None
         try:
-            for index, line in enumerate(process.stdout):
+            first = True
+            for line in process.stdout:
                 item = entry(line)
                 if item.source in IGNORED_SOURCES:
                     continue
-                if index == 0 and cursor:
+                if first and cursor:
+                    first = False
                     if item.cursor == cursor:
                         continue
                     print(
                         "Journal cursor unavailable; possible gap in coverage",
                         flush=True,
                     )
+                elif first:
+                    first = False
                 batch.append(item)
-                if len(batch) == 256:
-                    store.enqueue(batch)
-                    batch.clear()
+                if len(batch) == limit:
+                    process.kill()
+                    process.wait()
+                    return batch
         except BaseException:
             process.kill()
             raise
         if process.wait():
             raise OSError("Unable to read the system journal")
-    store.enqueue(batch)
-
-
-def main() -> None:
-    store = Topics(config.JOURNAL_DB, config.EMBEDDING_MODEL)
-    while True:
-        try:
-            collect(store)
-            with store.connect() as db:
-                db.execute("UPDATE progress SET checked=?", (int(time()),))
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            print(f"Journal collection failed: {type(error).__name__}", flush=True)
-        sleep(30)
-
-
-if __name__ == "__main__":
-    main()
+    return batch
