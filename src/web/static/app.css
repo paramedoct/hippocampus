@@ -648,14 +648,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 }
 
 #journal-art { position: absolute; inset: 0; }
-#journal-input { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#composer:has(#journal-input) { align-items: center; min-height: 3.5rem; }
 #view-chat #transcript:has(strong#display-name) { overflow-y: auto; }
 .topic-row { width: 100%; text-align: left; color: var(--text); overflow-wrap: anywhere; }
 .topic-row .memory-summary { display: block; white-space: pre-wrap; }
 #topic-detail { overflow-wrap: anywhere; }
-#threshold { display: flex; align-items: center; gap: .55rem; font-size: .85rem; }
-#threshold input { width: 5rem; margin-left: auto; }
-#evidence h3 { margin: .85rem 0 .2rem; font-size: 1rem; }
-#evidence article { margin-top: .75rem; border-top: 1px solid var(--line); padding-top: .6rem; font-size: .85rem; }
-#evidence pre { margin: .3rem 0; white-space: pre-wrap; }

@@ -4,11 +4,9 @@ const byId = id => document.getElementById(id);
 const search = byId("memory-search");
 const minimum = byId("minimum");
 const list = byId("topics");
-const evidence = byId("evidence");
 const panel = byId("topic-detail");
 let topics = [];
 let selected = null;
-let detailKey = "";
 let dirty = false;
 
 function node(tag, text, style = "") {
@@ -18,44 +16,15 @@ function node(tag, text, style = "") {
   return el;
 }
 
-function localTime(micros) {
-  return new Date(micros / 1000).toLocaleString();
-}
-
 async function request(path, options = {}) {
   const response = await fetch(path, { signal: AbortSignal.timeout(5000), ...options });
   if (!response.ok) throw new Error("Request failed");
   return response.json();
 }
 
-async function showEntries(topic) {
-  const key = topic ? [topic.id, topic.count].join("/") : "";
-  if (detailKey === key) return;
-  detailKey = key;
-  evidence.replaceChildren();
-  if (!topic) return;
-  try {
-    const { entries } = await request("/api/topics/" + topic.id);
-    if (detailKey !== key) return;
-    for (const entry of entries) {
-      const item = node("article", "");
-      const score = entry.score == null ? "First topic" : entry.score.toFixed(4);
-      item.append(node("time", localTime(entry.timestamp), "memory-meta"),
-        node("p", entry.source), node("pre", entry.message),
-        node("p", `Similarity ${score} · Threshold ${entry.threshold}`, "memory-meta"));
-      evidence.append(item);
-    }
-  } catch {
-    if (detailKey === key) {
-      evidence.append(node("p", "Unable to load entries."));
-      detailKey = "";
-    }
-  }
-}
-
 function render() {
   const query = search.value.trim().toLowerCase();
-  const rows = topics.filter(t => (t.title + " " + t.summary).toLowerCase().includes(query));
+  const rows = topics.filter(t => t.summary.toLowerCase().includes(query));
   if (memoryOrder.getAttribute("aria-pressed") === "true") rows.reverse();
   const active = rows.find(t => t.id === selected) || rows[0];
   selected = active?.id;
@@ -75,9 +44,7 @@ function render() {
     row.classList.toggle("selected", topic.id === selected);
     row.setAttribute("aria-pressed", String(topic.id === selected));
     const body = node("span", "");
-    body.append(node("strong", topic.title || `Topic #${topic.id}`),
-      node("span", ` · ${topic.count} entries`, "memory-meta"),
-      node("span", topic.summary, "memory-summary"));
+    body.append(node("span", topic.summary, "memory-summary"));
     row.append(node("time", memoryClock.format(date)), body);
     row.onclick = () => {
       selected = topic.id;
@@ -86,13 +53,11 @@ function render() {
       previous?.setAttribute("aria-pressed", "false");
       row.classList.add("selected");
       row.setAttribute("aria-pressed", "true");
-      showEntries(topic);
       openInspector();
     };
     days.get(day).append(row);
   }
   if (!rows.length) list.append(node("p", query ? "No matching topics." : "Waiting for journal entries…", "empty-state"));
-  showEntries(active);
 }
 
 const memoryOrder = byId("memory-order");
@@ -150,14 +115,13 @@ function showSummary() {
   byId("page-count").textContent = `${position + 1} / ${summaries.length}`;
   byId("previous-page").disabled = position === 0;
   byId("next-page").disabled = position >= summaries.length - 1;
-  byId("display-name").textContent = topic?.title || "hippocampus";
+  byId("display-name").textContent = "hippocampus";
   const summary = topic?.summary || "Waiting for the first journal summary…";
   if (byId("dialogue").textContent !== summary) {
     byId("dialogue").textContent = summary;
     byId("transcript").scrollTop = 0;
   }
   selected = (topic || topics[0])?.id;
-  showEntries(topic || topics[0]);
 }
 byId("previous-page").onclick = () => { position--; showSummary(); };
 byId("next-page").onclick = () => { position++; showSummary(); };
@@ -193,10 +157,6 @@ async function poll() {
     const status = byId("connection");
     status.dataset.state = state.error ? "error" : "ready";
     status.querySelector("span").textContent = state.error || "Ready";
-    if (state.latest) {
-      const log = state.latest;
-      byId("journal-input").textContent = `${memoryClock.format(new Date(log.timestamp / 1000))} · ${log.source} · ${log.message}`;
-    }
     if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
     if (JSON.stringify(topics) !== JSON.stringify(state.topics)) {
       topics = state.topics;

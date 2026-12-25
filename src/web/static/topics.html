@@ -48,9 +48,6 @@
           <strong id="display-name">hippocampus</strong>
           <div id="dialogue" class="bubble story-text" aria-live="polite"></div>
         </div>
-        <div id="composer" class="composer">
-          <output id="journal-input" class="memory-meta">Waiting for journal entries…</output>
-        </div>
       </div>
       <div id="view-memory" class="workspace-view browse-view memory-view" role="tabpanel" tabindex="0" aria-labelledby="tab-memory" hidden>
         <div id="topics" class="memory-list"></div>
@@ -59,13 +56,14 @@
     <section class="panel inspector" aria-labelledby="inspect-heading">
       <!-- shared hud -->
       <div class="inspection-content" id="topic-detail">
-        <form id="threshold">
-          <label for="minimum">Minimum similarity</label>
-          <input id="minimum" type="number" required min="-1" max="1" step="any">
-          <button class="pill follow">Save</button>
-        </form>
-        <p id="feedback" role="status" class="memory-meta"></p>
-        <div id="evidence"></div>
+        <details class="recall-tuning">
+          <summary>Recall settings</summary>
+          <form id="threshold">
+            <label>Minimum similarity <input id="minimum" type="number" required min="-1" max="1" step="any"></label>
+            <button class="pill follow" type="submit">Save settings</button>
+            <p id="feedback" role="status"></p>
+          </form>
+        </details>
       </div>
     </section>
   </main>

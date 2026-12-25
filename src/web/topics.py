@@ -26,7 +26,6 @@ class Monitor:
     def __init__(self, path: Path, client: Ollama, minimum: float) -> None:
         self.store = Topics(path, client.embedding_model)
         self.store.prune_sources(IGNORED_SOURCES)
-        self.store.refresh_titles()
         self.client = client
         self.settings = path.with_suffix(".settings.json")
         if self.settings.exists():
@@ -50,11 +49,8 @@ class Monitor:
     def snapshot(self) -> dict[str, object]:
         with self.store.connect() as db:
             checked = db.execute("SELECT checked FROM progress").fetchone()[0]
-            latest = db.execute(
-                "SELECT id,timestamp,source,message,topic FROM entries ORDER BY id DESC LIMIT 1"
-            ).fetchone()
             topics = db.execute(
-                """SELECT id,title,summary,count,updated,
+                """SELECT id,summary,count,updated,
                    EXISTS(SELECT 1 FROM entries WHERE topic=t.id AND id>t.summarized) AS pending
                    FROM topics t ORDER BY updated DESC,id DESC"""
             ).fetchall()
@@ -62,7 +58,6 @@ class Monitor:
                 "SELECT count(*) FROM entries WHERE topic IS NULL"
             ).fetchone()[0]
         return {
-            "latest": dict(latest) if latest else None,
             "topics": [dict(row) for row in topics],
             "pending": pending,
             "checked": checked,
@@ -103,19 +98,6 @@ class TopicHandler(BaseHandler):
             self._json(200, dict(self.server.profile.current))
         elif path == "/api/topics":
             self._json(200, self.server.monitor.snapshot())
-        elif (
-            path.startswith("/api/topics/")
-            and path[12:].isascii()
-            and path[12:].isdigit()
-            and len(path) <= 30
-        ):
-            with self.server.monitor.store.connect() as db:
-                rows = db.execute(
-                    """SELECT timestamp,source,message,score,threshold FROM entries
-                       WHERE topic=? ORDER BY id DESC LIMIT 100""",
-                    (int(path[12:]),),
-                )
-                self._json(200, {"entries": [dict(row) for row in rows]})
         else:
             self._json(404, {"error": "Unknown route"})
 
