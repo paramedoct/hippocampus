@@ -325,25 +325,41 @@ class WebHandler(BaseHTTPRequestHandler):
                 action = payload.get("action") if isinstance(payload, dict) else None
                 key = payload.get("id") if isinstance(payload, dict) else None
                 session = self.server.session
-                if action == "run":
+                turns = payload.get("turns") if isinstance(payload, dict) else None
+                if action == "run" and key is None and turns is None:
                     session.store.prepare_consolidation()
                 elif (
+                    action in ("run", "discard")
+                    and type(key) is int
+                    and 0 < key < 2**63
+                    and type(turns) is int
+                    and turns > 0
+                ):
+                    if not session.store.prepare_consolidation(
+                        key, turns, discard=action == "discard"
+                    ):
+                        self._json(
+                            409, {"error": "Current chat changed. Check the queue and try again."}
+                        )
+                        return
+                elif (
                     action in ("discard", "retry")
+                    and turns is None
                     and type(key) is int
                     and 0 < key < 2**63
                 ):
                     if not session.store.control_consolidation(key, action):
                         self._json(404, {"error": "Queue item no longer exists."})
                         return
-                    if action == "discard":
-                        session.trace.emit(
-                            "memory.extraction_discarded",
-                            scope="background",
-                            turn_id=key,
-                        )
                 else:
                     self._json(400, {"error": "Invalid consolidation action."})
                     return
+                if action == "discard":
+                    session.trace.emit(
+                        "memory.extraction_discarded",
+                        scope="background",
+                        turn_id=key,
+                    )
                 session.messages.put(ConversationAction.CONSOLIDATION_WAKE)
                 self._json(202, {"accepted": True})
                 return

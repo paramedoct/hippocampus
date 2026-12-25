@@ -211,13 +211,30 @@ class MemoryStore:
             )
             connection.execute("DELETE FROM conversation_turns")
 
-    def prepare_consolidation(self) -> None:
+    def prepare_consolidation(
+        self,
+        conversation_id: int | None = None,
+        turns: int | None = None,
+        *,
+        discard: bool = False,
+    ) -> bool:
+        # Check the selection and act under one lock so new turns cannot be discarded.
         with self._connection(write=True) as db:
-            db.execute(
-                """UPDATE memory_queue SET ready = 1, conversation_id = (
-                    SELECT MIN(id) FROM memory_queue WHERE ready = 0
-                ) WHERE ready = 0"""
-            )
+            first, count = db.execute(
+                "SELECT MIN(id), COUNT(*) FROM memory_queue WHERE ready = 0"
+            ).fetchone()
+            if conversation_id is not None and (first, count) != (conversation_id, turns):
+                return False
+            if discard:
+                if conversation_id is None:
+                    return False
+                db.execute("DELETE FROM memory_queue WHERE ready = 0")
+            else:
+                db.execute(
+                    "UPDATE memory_queue SET ready = 1, conversation_id = ? WHERE ready = 0",
+                    (first,),
+                )
+            return True
 
     def load_recent_messages(self, turn_limit: int) -> list[Message]:
         with self._connection() as connection:
@@ -276,16 +293,24 @@ class MemoryStore:
     def consolidation_queue(self) -> list[dict[str, object]]:
         with self._connection() as db:
             rows = db.execute(
-                """SELECT MIN(id), COUNT(*), MIN(spoken_at), MAX(consolidation_held), ready,
-                          SUM(json_array_length(recalled_context))
+                """WITH jobs AS (
+                   SELECT MIN(id) AS first_id, COUNT(*) AS turns, MIN(spoken_at) AS at,
+                          MAX(consolidation_held) AS held, ready, MAX(id) AS last_id,
+                          SUM(json_array_length(recalled_context)) AS recall
                    FROM memory_queue
                    GROUP BY ready, CASE WHEN ready = 0 THEN 0 ELSE COALESCE(conversation_id, id) END
-                   ORDER BY MIN(id)"""
+                   )
+                   SELECT first_id, turns, at, held, jobs.ready, recall,
+                          substr(first.text, 1, 64), substr(last.text, 1, 240)
+                   FROM jobs JOIN memory_queue first ON first.id = jobs.first_id
+                   JOIN memory_queue last ON last.id = jobs.last_id
+                   ORDER BY first_id"""
             ).fetchall()
         return [
             {"id": key, "turns": count, "recall_messages": recall, "spoken_at": at,
+             "title": title, "preview": preview,
              "status": "collecting" if not ready else "held" if held else "queued"}
-            for key, count, at, held, ready, recall in rows
+            for key, count, at, held, ready, recall, title, preview in rows
         ]
 
     def hold_conversation(self, conversation_id: int) -> None:

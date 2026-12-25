@@ -62,6 +62,19 @@ class WebSessionTest(unittest.TestCase):
                     self.assertEqual(session.store.load_recent_messages(3), history)
                     self.assertEqual(control({"action": "discard", "id": key}), 404)
                     self.assertEqual(control({"action": "invalid"}), 400)
+                    session.store.save_turn("First", "Reply")
+                    current = session.store.consolidation_queue()[0]
+                    request = {"action": "discard", "id": current["id"], "turns": 1}
+                    session.store.save_turn("Second", "Reply")
+                    history = session.store.load_recent_messages(3)
+                    self.assertEqual(control(request), 409)
+                    self.assertEqual(control(dict(request, action="run")), 409)
+                    current = session.store.consolidation_queue()[0]
+                    self.assertEqual(current["preview"], "Second")
+                    self.assertEqual(current["turns"], 2)
+                    self.assertEqual(control(dict(request, turns=2)), 202)
+                    self.assertEqual(session.store.consolidation_queue(), [])
+                    self.assertEqual(session.store.load_recent_messages(3), history)
                 finally:
                     connection.close()
                     server.shutdown()
