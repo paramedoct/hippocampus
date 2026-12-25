@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,7 +97,7 @@ class TopicTest(unittest.TestCase):
             self.assertIn("lost connection", prompt)
             self.assertIn("online", prompt)
             self.assertNotIn("offline", prompt)
-            self.assertTrue(chat.call_args.kwargs["think"])
+            self.assertFalse(chat.call_args.kwargs["think"])
 
     def test_summary_removes_model_thinking_tags(self) -> None:
         from memory.compaction import sanitize_journal_summary
@@ -158,3 +159,58 @@ class TopicTest(unittest.TestCase):
                 db.execute("SELECT summary FROM topics").fetchone()[0],
                 "system ready",
             )
+
+    def test_topic_insights_include_compaction_and_embedding_neighbors(self) -> None:
+        from ollama_client import Reply
+
+        entries = [
+            Entry("first", 1, "boot", "kernel", "network online"),
+            Entry("related", 2, "boot", "kernel", "network ready"),
+            Entry("other", 3, "boot", "kernel", "disk full"),
+        ]
+        with (
+            patch.object(
+                Ollama,
+                "embed_many",
+                return_value=[(1, 0), (0.9, 0.1), (0, 1)],
+            ),
+            patch.object(
+                Ollama,
+                "chat",
+                return_value=Reply('{"summary":"system status"}', 1),
+            ),
+        ):
+            self.store.process_entries(self.client, entries, 0.8)
+
+        insights = self.store.insights()
+        grouped = {topic["count"]: topic for topic in insights["topics"]}
+        self.assertEqual(sorted(grouped), [1, 2])
+        related = grouped[2]["related"][0]
+        self.assertEqual(grouped[2]["compactions"], 1)
+        compaction = next(
+            item for item in insights["compactions"] if item["input_count"] == 2
+        )
+        self.assertEqual(compaction["topic_id"], grouped[2]["id"])
+        self.assertEqual(related["id"], grouped[1]["id"])
+        self.assertGreater(related["score"], 0)
+
+    def test_merge_similar_topics_weights_vector_sum_by_entry_count(self) -> None:
+        with self.store.connect() as db:
+            db.executemany(
+                """INSERT INTO topics(id,vector_sum,count,updated,summary)
+                   VALUES(?,?,?,?,?)""",
+                [
+                    (1, json.dumps([2.0, 0.0]), 2, 1, "older"),
+                    (2, json.dumps([0.8, 0.6]), 1, 2, "newer"),
+                ],
+            )
+
+        self.assertEqual(self.store.merge_similar_topics(0.75), 1)
+
+        with self.store.connect() as db:
+            row = db.execute(
+                "SELECT vector_sum,count,summary FROM topics"
+            ).fetchone()
+        self.assertEqual(json.loads(row["vector_sum"]), [2.8, 0.6])
+        self.assertEqual(row["count"], 3)
+        self.assertEqual(row["summary"], "older newer")

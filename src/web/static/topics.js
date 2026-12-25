@@ -10,6 +10,7 @@ const profileEditor = byId("profile-editor");
 const profileName = byId("profile-name");
 const profileError = byId("profile-error");
 let topics = [];
+let compactions = [];
 let selected = null;
 let dirty = false;
 
@@ -28,7 +29,8 @@ async function request(path, options = {}) {
 
 function render() {
   const query = search.value.trim().toLowerCase();
-  const rows = topics.filter(t => t.summary.toLowerCase().includes(query));
+  const rows = topics.filter(t =>
+    `${t.summary} ${t.id} ${t.count}`.toLowerCase().includes(query));
   if (memoryOrder.getAttribute("aria-pressed") === "true") rows.reverse();
   const active = rows.find(t => t.id === selected) || rows[0];
   selected = active?.id;
@@ -48,7 +50,10 @@ function render() {
     row.classList.toggle("selected", topic.id === selected);
     row.setAttribute("aria-pressed", String(topic.id === selected));
     const body = node("span", "");
-    body.append(node("span", topic.summary, "memory-summary"));
+    body.append(
+      node("span", topic.summary, "memory-summary"),
+      node("span", `${topic.count} entries · ${topic.compactions} compactions`, "memory-meta"),
+    );
     row.append(node("time", memoryClock.format(date)), body);
     row.onclick = () => {
       selected = topic.id;
@@ -62,6 +67,53 @@ function render() {
     days.get(day).append(row);
   }
   if (!rows.length) list.append(node("p", query ? "No matching topics." : "Waiting for journal entries…", "empty-state"));
+  renderTopicDetail(topics.find(t => t.id === selected));
+}
+
+function formatTimestamp(value) {
+  if (!Number.isFinite(Number(value))) return "-";
+  return `${memoryDate.format(new Date(Number(value) * 1000))} · ${memoryClock.format(new Date(Number(value) * 1000))}`;
+}
+
+function renderTopicDetail(topic) {
+  byId("topic-inspector-title").textContent = topic ? `Topic #${topic.id}` : "Topic details";
+  byId("topic-inspector-summary").textContent = topic?.summary || "Select a topic to inspect it.";
+  byId("topic-entry-count").textContent = topic ? topic.count : "-";
+  byId("topic-compaction-count").textContent = topic ? topic.compactions : "-";
+  byId("topic-last-compacted").textContent = formatTimestamp(topic?.last_compacted_at);
+
+  const related = byId("topic-related");
+  related.replaceChildren();
+  if (!topic?.related?.length) {
+    related.append(node("li", topic ? "No other topic to compare." : "-", "empty-state"));
+  } else {
+    for (const match of topic.related.slice(0, 5)) {
+      const other = topics.find(item => item.id === match.id);
+      const row = node("li", "", "topic-related-row");
+      row.append(
+        node("span", `Topic #${match.id}`, "topic-related-name"),
+        node("span", other?.summary || "Unknown topic", "topic-related-summary"),
+        node("strong", Number(match.score).toFixed(4), "topic-related-score"),
+      );
+      related.append(row);
+    }
+  }
+
+  const history = byId("topic-compactions");
+  history.replaceChildren();
+  if (!compactions.length) {
+    history.append(node("p", "No compaction has completed yet.", "empty-state"));
+  } else {
+    for (const item of compactions.slice(0, 5)) {
+      const row = node("article", "", "topic-compaction");
+      row.append(
+        node("header", `Topic #${item.topic_id} · ${item.input_count} entries`, "topic-compaction-heading"),
+        node("p", item.summary, "topic-compaction-summary"),
+        node("span", `${formatTimestamp(item.at)} · ${Number(item.duration_ms).toFixed(1)} ms`, "memory-meta"),
+      );
+      history.append(row);
+    }
+  }
 }
 
 const memoryOrder = byId("memory-order");
@@ -218,12 +270,25 @@ async function poll() {
       : Number.isFinite(response) ? `${(response / 1000).toFixed(1)} s` : "-";
     byId("status-background").textContent = state.error || phase === "error"
       ? "Error" : phase === "embedding" ? "Embedding" : phase === "compacting" ? "Compacting" : "Idle";
+    byId("status-backlog").textContent = `${Number(work.backlog_entries || 0)} entries`;
+    const activeTopic = topics.find(topic => topic.id === work.topic_id);
+    const activeLabel = activeTopic?.summary
+      ? activeTopic.summary.slice(0, 42)
+      : `Topic #${work.topic_id ?? "?"}`;
+    byId("status-work").textContent = phase === "embedding"
+      ? `Embedding · ${work.batch_entries || 0} entries`
+      : phase === "compacting"
+        ? `Compacting · ${activeLabel} · ${work.topic_entries || 0} entries`
+        : phase === "error" ? "Paused" : "Idle";
     if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
-    if (JSON.stringify(topics) !== JSON.stringify(state.topics)) {
+    const changed = JSON.stringify(topics) !== JSON.stringify(state.topics)
+      || JSON.stringify(compactions) !== JSON.stringify(state.compactions);
+    compactions = Array.isArray(state.compactions) ? state.compactions : [];
+    if (changed) {
       topics = state.topics;
       if (byId("view-memory").hidden) showSummary();
       else render();
-    }
+    } else renderTopicDetail(topics.find(t => t.id === selected));
   } catch {
     byId("connection").dataset.state = "error";
     byId("connection").querySelector("span").textContent = "Disconnected";

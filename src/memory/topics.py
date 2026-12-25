@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Callable
 
 from memory.compaction import compact_journal, sanitize_journal_summary
@@ -49,6 +49,12 @@ class Topics:
                     count INTEGER NOT NULL, updated INTEGER NOT NULL,
                     title TEXT DEFAULT '', summary TEXT DEFAULT '',
                     summarized INTEGER DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS compactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+                    at INTEGER NOT NULL, duration_ms REAL NOT NULL,
+                    input_count INTEGER NOT NULL, summary TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS entries (
                     id INTEGER PRIMARY KEY, cursor TEXT UNIQUE NOT NULL,
@@ -96,12 +102,97 @@ class Topics:
             db.execute("DELETE FROM entries")
         return count
 
+    @staticmethod
+    def _merge_summary(left: str, right: str) -> str:
+        parts = [
+            value
+            for value in (
+                sanitize_journal_summary(left),
+                sanitize_journal_summary(right),
+            )
+            if value
+        ]
+        return " ".join(parts)[:1200]
+
+    def _merge_similar_topics(
+        self, db: sqlite3.Connection, threshold: float
+    ) -> int:
+        merged = 0
+        while True:
+            rows = db.execute(
+                """SELECT id,vector_sum,count,updated,title,summary,summarized
+                   FROM topics ORDER BY id"""
+            ).fetchall()
+            pair: tuple[sqlite3.Row, sqlite3.Row] | None = None
+            for index, left in enumerate(rows):
+                left_vector = json.loads(left["vector_sum"])
+                left_norm = math.hypot(*left_vector)
+                if not left_norm:
+                    continue
+                for right in rows[index + 1 :]:
+                    right_vector = json.loads(right["vector_sum"])
+                    right_norm = math.hypot(*right_vector)
+                    if not right_norm:
+                        continue
+                    score = math.fsum(
+                        a * b
+                        for a, b in zip(left_vector, right_vector, strict=True)
+                    ) / (left_norm * right_norm)
+                    if score >= threshold:
+                        pair = left, right
+                        break
+                if pair is not None:
+                    break
+            if pair is None:
+                return merged
+
+            winner, loser = pair
+            winner_vector = json.loads(winner["vector_sum"])
+            loser_vector = json.loads(loser["vector_sum"])
+            merged_vector = [
+                left + right
+                for left, right in zip(winner_vector, loser_vector, strict=True)
+            ]
+            winner_title = winner["title"] or loser["title"]
+            db.execute(
+                "UPDATE entries SET topic=? WHERE topic=?",
+                (winner["id"], loser["id"]),
+            )
+            db.execute(
+                "UPDATE compactions SET topic_id=? WHERE topic_id=?",
+                (winner["id"], loser["id"]),
+            )
+            db.execute(
+                """UPDATE topics
+                   SET vector_sum=?, count=?, updated=?, title=?, summary=?,
+                       summarized=?
+                   WHERE id=?""",
+                (
+                    json.dumps(merged_vector),
+                    winner["count"] + loser["count"],
+                    max(winner["updated"], loser["updated"]),
+                    winner_title,
+                    self._merge_summary(winner["summary"], loser["summary"]),
+                    max(winner["summarized"], loser["summarized"]),
+                    winner["id"],
+                ),
+            )
+            db.execute("DELETE FROM topics WHERE id=?", (loser["id"],))
+            merged += 1
+
+    def merge_similar_topics(self, threshold: float) -> int:
+        if not -1 <= threshold <= 1:
+            raise ValueError("Invalid topic merge threshold")
+        with self.connect() as db:
+            return self._merge_similar_topics(db, threshold)
+
     def process_entries(
         self,
         client: Ollama,
         entries: Sequence[Entry],
         threshold: float,
         on_phase: Callable[[str], None] | None = None,
+        on_progress: Callable[[str, int, int], None] | None = None,
     ) -> int:
         """Embed and compact journal entries without persisting raw messages."""
         if client.embedding_model != self.model or not -1 <= threshold <= 1:
@@ -170,11 +261,27 @@ class Topics:
             if on_phase is not None:
                 on_phase("compacting")
             for topic_id, items in observations.items():
+                if on_progress is not None:
+                    on_progress("compacting", topic_id, len(items))
+                started = monotonic()
                 summary = compact_journal(client, summaries[topic_id], items)
                 db.execute(
                     "UPDATE topics SET summary=?,updated=max(updated,?) WHERE id=?",
                     (summary, entries[-1].timestamp, topic_id),
                 )
+                db.execute(
+                    """INSERT INTO compactions
+                       (topic_id,at,duration_ms,input_count,summary)
+                       VALUES (?,?,?,?,?)""",
+                    (
+                        topic_id,
+                        int(time()),
+                        round((monotonic() - started) * 1000, 1),
+                        len(items),
+                        summary,
+                    ),
+                )
+            self._merge_similar_topics(db, threshold)
             db.execute(
                 "UPDATE progress SET cursor=?,checked=?",
                 (entries[-1].cursor, int(time())),
@@ -319,7 +426,9 @@ class Topics:
                 through = row["id"]
                 if sum(len(str(item).encode()) for item in observations) >= 3000:
                     break
+        started = monotonic()
         summary = compact_journal(client, topic["summary"], observations)
+        duration_ms = round((monotonic() - started) * 1000, 1)
         with self.connect() as db:
             db.execute(
                 """UPDATE topics SET summary=?,summarized=?
@@ -331,4 +440,80 @@ class Topics:
                     topic["summarized"],
                 ),
             )
+            db.execute(
+                """INSERT INTO compactions
+                   (topic_id,at,duration_ms,input_count,summary)
+                   VALUES (?,?,?,?,?)""",
+                (topic["id"], int(time()), duration_ms, len(observations), summary),
+            )
         return True
+
+    def insights(self, *, compaction_limit: int = 12) -> dict[str, list[dict[str, object]]]:
+        """Return topic metadata, recent compactions, and centroid neighbors."""
+        if compaction_limit < 1:
+            raise ValueError("compaction_limit must be positive")
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT id,summary,count,updated,vector_sum
+                   FROM topics ORDER BY updated DESC,id DESC"""
+            ).fetchall()
+            counts = dict(
+                db.execute(
+                    "SELECT topic_id,count(*) FROM compactions GROUP BY topic_id"
+                ).fetchall()
+            )
+            latest = dict(
+                db.execute(
+                    """SELECT topic_id,max(at) FROM compactions GROUP BY topic_id"""
+                ).fetchall()
+            )
+            compacted = db.execute(
+                """SELECT topic_id,at,duration_ms,input_count,summary
+                   FROM compactions ORDER BY id DESC LIMIT ?""",
+                (compaction_limit,),
+            ).fetchall()
+
+        vectors = {
+            row["id"]: json.loads(row["vector_sum"])
+            for row in rows
+        }
+        neighbors: dict[int, list[dict[str, object]]] = {}
+        for topic_id, vector in vectors.items():
+            norm = math.hypot(*vector)
+            if not norm:
+                neighbors[topic_id] = []
+                continue
+            matches = []
+            for other_id, other in vectors.items():
+                if other_id == topic_id:
+                    continue
+                other_norm = math.hypot(*other)
+                if not other_norm:
+                    continue
+                score = math.fsum(
+                    left * right for left, right in zip(vector, other, strict=True)
+                ) / (norm * other_norm)
+                matches.append(
+                    {"id": other_id, "score": round(max(-1.0, min(1.0, score)), 4)}
+                )
+            neighbors[topic_id] = sorted(
+                matches, key=lambda item: (-item["score"], item["id"])
+            )
+
+        topics = []
+        for row in rows:
+            topics.append(
+                {
+                    "id": row["id"],
+                    "summary": row["summary"],
+                    "count": row["count"],
+                    "updated": row["updated"],
+                    "compactions": counts.get(row["id"], 0),
+                    "last_compacted_at": latest.get(row["id"]),
+                    "related": neighbors.get(row["id"], []),
+                }
+            )
+        return {
+            "topics": topics,
+            "compactions": [dict(row) for row in compacted],
+        }

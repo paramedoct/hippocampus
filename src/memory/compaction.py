@@ -98,6 +98,16 @@ def sanitize_journal_summary(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _fallback_journal_summary(
+    previous: str, observations: list[dict[str, str]]
+) -> str:
+    parts = [sanitize_journal_summary(previous)]
+    parts.extend(
+        f"{item['time']} {item['source']}: {item['message']}" for item in observations
+    )
+    return sanitize_journal_summary(" ".join(part for part in parts if part))[:1200]
+
+
 def compact_journal(
     client: Ollama, previous: str, observations: list[dict[str, str]]
 ) -> str:
@@ -115,28 +125,34 @@ def compact_journal(
         ],
         temperature=0,
         response_format=JOURNAL_FORMAT,
-        think=True,
+        think=False,
         generation_options={
-            "num_predict": 384,
             "num_ctx": max(4096, len(payload.encode()) + 1024),
         },
     )
-    if reply.done_reason == "length":
-        raise OllamaError("Incomplete topic summary")
     raw = sanitize_journal_summary(reply.text)
+    incomplete = reply.done_reason == "length"
     try:
         result = json.loads(raw)
     except ValueError:
         start, end = raw.find("{"), raw.rfind("}")
         if start < 0 or end <= start:
+            if incomplete:
+                return _fallback_journal_summary(previous, observations)
             raise OllamaError("Invalid topic summary")
         try:
             result = json.loads(raw[start : end + 1])
         except ValueError as error:
+            if incomplete:
+                return _fallback_journal_summary(previous, observations)
             raise OllamaError("Invalid topic summary") from error
     if not isinstance(result, dict):
+        if incomplete:
+            return _fallback_journal_summary(previous, observations)
         raise OllamaError("Invalid topic summary")
     summary = result.get("summary")
     if not isinstance(summary, str) or not summary.strip():
+        if incomplete:
+            return _fallback_journal_summary(previous, observations)
         raise ValueError("Missing topic summary")
     return sanitize_journal_summary(summary)[:1200]

@@ -2,12 +2,64 @@ import unittest
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
-from memory.compaction import compact_dialogue
+from memory.compaction import compact_dialogue, compact_journal
 from memory.types import SourceTurn
 from ollama_client import Reply
 
 
 class CompactTests(unittest.TestCase):
+    def test_journal_summary_disables_thinking(self) -> None:
+        model = Mock()
+        model.chat.return_value = Reply('{"summary":"system ready"}', None)
+
+        compact_journal(
+            model,
+            "",
+            [{"time": "2026-01-01T00:00:00+00:00", "source": "kernel", "message": "ready"}],
+        )
+
+        self.assertFalse(model.chat.call_args.kwargs["think"])
+
+    def test_journal_summary_accepts_complete_json_at_length_limit(self) -> None:
+        model = Mock()
+        model.chat.return_value = Reply(
+            '{"summary":"system ready"}', None, done_reason="length"
+        )
+
+        self.assertEqual(
+            compact_journal(
+                model,
+                "",
+                [
+                    {
+                        "time": "2026-01-01T00:00:00+00:00",
+                        "source": "kernel",
+                        "message": "ready",
+                    }
+                ],
+            ),
+            "system ready",
+        )
+
+    def test_journal_summary_falls_back_when_model_output_is_incomplete(self) -> None:
+        model = Mock()
+        model.chat.return_value = Reply("{\"summary\":", None, done_reason="length")
+
+        self.assertEqual(
+            compact_journal(
+                model,
+                "",
+                [
+                    {
+                        "time": "2026-01-01T00:00:00+00:00",
+                        "source": "kernel",
+                        "message": "ready",
+                    }
+                ],
+            ),
+            "2026-01-01T00:00:00+00:00 kernel: ready",
+        )
+
     def test_structured_summary_preserves_user_and_assistant_roles(self) -> None:
         model = Mock()
         model.chat.return_value = Reply(

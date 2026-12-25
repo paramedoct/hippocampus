@@ -65,6 +65,8 @@
         <section class="hud-diagnostics" aria-label="Journal and memory status">
           <div class="diagnostic-row"><span>journalctl input</span><strong id="status-journal">Waiting</strong></div>
           <div class="diagnostic-row"><span>Recall</span><strong id="status-recall">-</strong></div>
+          <div class="diagnostic-row"><span>Journal backlog</span><strong id="status-backlog">-</strong></div>
+          <div class="diagnostic-row"><span>Current work</span><strong id="status-work">Idle</strong></div>
           <div class="diagnostic-row"><span>Tokens cached</span><strong id="status-cache">-</strong></div>
           <div class="diagnostic-row"><span>Background memory</span><strong id="status-background">Idle</strong></div>
         </section>
@@ -76,6 +78,21 @@
             <p id="feedback" role="status"></p>
           </form>
         </details>
+        <section class="topic-insights" aria-live="polite">
+          <header class="memory-heading">
+            <h3 id="topic-inspector-title">Topic details</h3>
+          </header>
+          <p id="topic-inspector-summary" class="topic-summary empty-state">Select a topic to inspect it.</p>
+          <dl class="topic-facts">
+            <dt>Entries</dt><dd id="topic-entry-count">-</dd>
+            <dt>Compactions</dt><dd id="topic-compaction-count">-</dd>
+            <dt>Last compacted</dt><dd id="topic-last-compacted">-</dd>
+          </dl>
+          <h4>Embedding neighbors</h4>
+          <ul id="topic-related" class="topic-related"><li class="empty-state">-</li></ul>
+          <h4>Recent compactions</h4>
+          <div id="topic-compactions" class="topic-compactions"><p class="empty-state">-</p></div>
+        </section>
       </div>
     </section>
   </main>

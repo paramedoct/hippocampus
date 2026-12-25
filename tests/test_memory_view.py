@@ -181,7 +181,7 @@ class MemoryViewTest(unittest.TestCase):
         ):
             client = Ollama(
                 "http://localhost",
-                "hf.co/LiquidAI/LFM3-1.8B-GGUF:Q4_K_M",
+                "lfm3:1.7b",
                 "hf.co/LiquidAI/LFM2.5-Embedding-350M-GGUF:Q8_0",
                 1,
             )
@@ -245,7 +245,7 @@ class MemoryViewTest(unittest.TestCase):
                     card.locator("time").click()
                     expect(page.locator("#memory-dialog")).to_be_visible()
                     models = page.locator("#memory-dialog .hud-models")
-                    expect(models.locator("#model")).to_have_text("LFM3:1.8B")
+                    expect(models.locator("#model")).to_have_text("LFM3:1.7B")
                     expect(models.locator("#embedding-model")).to_have_text("LFM2.5-Embedding:350M")
                     expect(models.locator("[title]")).to_have_count(0)
                     detail = page.locator("#memory-detail")

@@ -20,6 +20,7 @@ function renderHostMetrics(metrics) {
 
 function displayModelName(name) {
   if (!name) return "-";
+  if (/^lfm3:1\.7b$/i.test(name)) return "LFM3:1.7B";
   if (!/^hf\.co\//i.test(name)) return name;
   return name.split("/").at(-1)
     .replace(/[:-](?:I?Q\d[\w-]*|BF16|F16|F32)$/i, "")

@@ -12,8 +12,8 @@ from time import monotonic, time
 from urllib.parse import urlsplit
 
 import config
-from memory.journal import read
-from memory.topics import IGNORED_SOURCES, Topics
+from memory.journal import pending_count, read
+from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 from web.profile import MAX_PROFILE_BYTES, ProfileStore
@@ -34,12 +34,22 @@ class Monitor:
             minimum = recall_settings(json.loads(self.settings.read_text()))[0]
         self.minimum = minimum
         self.store.migrate_legacy(client, self.minimum)
+        self.store.merge_similar_topics(self.minimum)
         self.error = ""
         self.stop = Event()
         self.phase = "starting"
         self.phase_started = monotonic()
         self.last_response_ms: float | None = None
         self.last_embedding_ms: float | None = None
+        self.backlog_entries = 0
+        self.current_batch = 0
+        self.current_topic_id: int | None = None
+        self.current_topic_entries = 0
+
+    def _set_progress(self, phase: str, topic_id: int, input_count: int) -> None:
+        self._set_phase(phase)
+        self.current_topic_id = topic_id
+        self.current_topic_entries = input_count
 
     def _set_phase(self, phase: str) -> None:
         self.phase = phase
@@ -48,12 +58,18 @@ class Monitor:
     def process(self) -> None:
         while not self.stop.is_set():
             try:
-                entries = read(self.store.cursor())
+                cursor = self.store.cursor()
+                entries = read(cursor)
+                self.backlog_entries = (
+                    pending_count(cursor) if len(entries) == BATCH_SIZE else len(entries)
+                )
                 if not entries:
                     self.store.mark_checked()
                     self._set_phase("idle")
+                    self.current_batch = 0
                     self.stop.wait(2)
                     continue
+                self.current_batch = len(entries)
                 self._set_phase("embedding")
                 started = monotonic()
                 self.store.process_entries(
@@ -61,11 +77,16 @@ class Monitor:
                     entries,
                     self.minimum,
                     on_phase=self._set_phase,
+                    on_progress=self._set_progress,
                 )
                 elapsed = round((monotonic() - started) * 1000, 1)
                 self.last_embedding_ms = elapsed
                 self.last_response_ms = elapsed
                 self.error = ""
+                self.backlog_entries = max(0, self.backlog_entries - len(entries))
+                self.current_batch = 0
+                self.current_topic_id = None
+                self.current_topic_entries = 0
                 self._set_phase("idle")
             except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
                 self.error = type(error).__name__
@@ -74,14 +95,12 @@ class Monitor:
                 self.stop.wait(15)
 
     def snapshot(self) -> dict[str, object]:
+        insights = self.store.insights()
         with self.store.connect() as db:
             checked = db.execute("SELECT checked FROM progress").fetchone()[0]
-            topics = db.execute(
-                """SELECT id,summary,count,updated
-                   FROM topics ORDER BY updated DESC,id DESC"""
-            ).fetchall()
         return {
-            "topics": [dict(row) for row in topics],
+            "topics": insights["topics"],
+            "compactions": insights["compactions"],
             "checked": checked,
             "error": self.error
             or ("Collector delayed" if checked and time() - checked > 120 else ""),
@@ -94,6 +113,13 @@ class Monitor:
                 "elapsed_ms": round((monotonic() - self.phase_started) * 1000, 1),
                 "last_response_ms": self.last_response_ms,
                 "last_embedding_ms": self.last_embedding_ms,
+                "batch_entries": self.current_batch,
+                "topic_id": self.current_topic_id,
+                "topic_entries": self.current_topic_entries,
+                "backlog_entries": self.backlog_entries,
+                "last_compaction": insights["compactions"][0]
+                if insights["compactions"]
+                else None,
             },
         }
 
@@ -165,6 +191,7 @@ class TopicHandler(BaseHandler):
             score = recall_settings(json.loads(self.rfile.read(length)))[0]
             WebSession._write_settings(monitor.settings, {"min_score": score})
             monitor.minimum = score
+            monitor.store.merge_similar_topics(score)
         except ValueError:
             self._json(400, {"error": "Invalid minimum similarity"})
         except OSError:

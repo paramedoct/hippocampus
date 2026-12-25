@@ -77,3 +77,33 @@ def read(cursor: str | None, limit: int = 32) -> list[Entry]:
         if process.wait():
             raise OSError("Unable to read the system journal")
     return batch
+
+
+def pending_count(cursor: str | None) -> int:
+    """Count non-ignored journal entries after a cursor."""
+    command = [
+        "/usr/bin/journalctl",
+        "--system",
+        "--no-pager",
+        "--output=json",
+        "--output-fields=SYSLOG_IDENTIFIER,_COMM,MESSAGE",
+        "--cursor=" + cursor if cursor else "--since=1 hour ago",
+    ]
+    count = 0
+    first = True
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        assert process.stdout is not None
+        for line in process.stdout:
+            item = entry(line)
+            if item.source in IGNORED_SOURCES:
+                continue
+            if first and cursor:
+                first = False
+                if item.cursor == cursor:
+                    continue
+            elif first:
+                first = False
+            count += 1
+        if process.wait():
+            raise OSError("Unable to count the system journal")
+    return count
