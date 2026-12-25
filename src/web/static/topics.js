@@ -213,13 +213,16 @@ async function poll() {
     const phase = work.phase || "idle";
     const elapsed = Number(work.elapsed_ms);
     const response = Number(work.last_response_ms);
+    const queuedTopics = state.topics.filter(topic => topic.pending).length;
     byId("time-total").textContent = phase === "compacting"
       ? `Generating · ${(elapsed / 1000).toFixed(1)} s`
       : Number.isFinite(response) ? `${(response / 1000).toFixed(1)} s` : "-";
     byId("status-background").textContent = state.error || phase === "error"
       ? "Error" : phase === "embedding" ? "Embedding" : phase === "compacting" ? "Compacting" : "Idle";
     byId("status-consolidation").textContent = state.error || phase === "error"
-      ? state.error || "Error" : phase === "compacting" ? "Processing" : phase === "embedding" ? "Embedding" : "Idle";
+      ? state.error || "Error"
+      : queuedTopics ? `${queuedTopics} active · ${phase === "compacting" ? "Processing" : "Queued"}`
+      : "Empty";
     if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
     if (JSON.stringify(topics) !== JSON.stringify(state.topics)) {
       topics = state.topics;
