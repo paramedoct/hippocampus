@@ -62,6 +62,8 @@ class MemoryViewTest(unittest.TestCase):
                     expect(queue).to_contain_text("Current chat")
                     expect(queue).to_contain_text("Friday instead")
                     expect(page.locator("#memory-detail")).to_contain_text("Ready to run")
+                    expect(page.locator("#memory-detail .memory-edit")).to_be_hidden()
+                    expect(page.locator("#memory-detail .memory-delete")).to_be_hidden()
                     expect(page.locator("#model")).to_have_text("chat")
                     expect(page.locator("#host-ram")).to_be_visible()
                     expect(page.locator("#host-temp")).to_be_visible()
@@ -81,6 +83,9 @@ class MemoryViewTest(unittest.TestCase):
                         "Friday meeting. Film"
                     )
                     expect(page.locator(".memory-workflow")).to_contain_text("Generated")
+                    expect(page.locator("#memory-detail .memory-edit")).to_be_visible()
+                    expect(page.locator("#memory-detail .memory-delete")).to_be_visible()
+                    expect(page.locator("#memory-detail")).not_to_contain_text("Edit memory")
                     page.click("#recent-runs")
                     job = page.locator(".consolidation-job").first
                     expect(job.locator(".consolidation-status")).to_have_text("Saved")
@@ -175,6 +180,7 @@ class MemoryViewTest(unittest.TestCase):
                             return input.right <= tabs.left && input.top < tabs.bottom;
                         }"""
                     ))
+                    expect(page.locator("#memory-list .memory-edit, #memory-list .memory-delete")).to_have_count(0)
                     card = page.locator(".memory-record").first
                     expect(card).to_have_css("border-radius", "0px")
                     card.locator("time").click()
@@ -193,7 +199,10 @@ class MemoryViewTest(unittest.TestCase):
                     expect(times).to_have_text(["23:59", "00:00"])
                     order.press("Space")
                     expect(times).to_have_text(["00:00", "23:59"])
-                    edit = page.locator(".memory-edit").first
+                    card.click()
+                    edit = page.locator("#memory-detail .memory-edit")
+                    expect(edit).to_have_accessible_name("Edit memory passage")
+                    expect(edit).to_have_text("")
                     edit.click()
                     page.fill("#memory-edit-text", "discard")
                     page.click("#memory-edit-cancel")
@@ -204,8 +213,14 @@ class MemoryViewTest(unittest.TestCase):
                     page.fill("#memory-edit-text", "Water")
                     page.click("#memory-edit-save")
                     expect(days).to_have_text(["Dec 22, 2026"])
+                    expect(page.locator("#memory-dialog")).to_be_hidden()
+                    card.click()
+                    remove = page.locator("#memory-detail .memory-delete")
+                    expect(remove).to_have_accessible_name("Delete memory passage")
+                    expect(remove).to_have_text("")
                     page.once("dialog", lambda dialog: dialog.accept())
-                    page.click(".memory-delete")
+                    remove.click()
+                    expect(page.locator("#memory-dialog")).to_be_hidden()
                     expect(page.locator("#memory-list")).to_have_text(
                         "No matching passages."
                     )

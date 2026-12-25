@@ -506,6 +506,9 @@ const runButton = byId("consolidation-run");
 const discardButton = byId("consolidation-discard");
 const queuePanel = byId("consolidation-queue");
 const memoryDetail = byId("memory-detail");
+const recordActions = byId("record-actions");
+const editButton = recordActions.querySelector(".memory-edit");
+const deleteButton = recordActions.querySelector(".memory-delete");
 let queueJobs = [];
 let visibleJobs = [];
 let pendingRecordId = null;
@@ -517,6 +520,14 @@ byId("recent-runs").addEventListener("click", () => byId("runs-dialog").showModa
 runButton.addEventListener("click", () =>
   controlConsolidation(selectedJob.status === "held" ? "retry" : "run", selectedJob));
 discardButton.addEventListener("click", () => controlConsolidation("discard", selectedJob));
+
+editButton.addEventListener("click", () => openMemoryEditor(selectedRecord));
+deleteButton.addEventListener("click", () => deleteMemory(selectedRecord.id));
+
+function updateRecordActions() {
+  recordActions.hidden = !selectedRecord;
+  editButton.disabled = deleteButton.disabled = deletingMemories.has(selectedRecord?.id);
+}
 
 function updateQueueActions() {
   const state = selectedJob?.status;
@@ -608,6 +619,7 @@ compactView.addEventListener("change", () => memoryDialog.close());
 
 function inspectMemory(job, record) {
   pendingRecordId = null;
+  byId("memory-action-status").hidden = true;
   selectMemory(job, record);
   if (compactView.matches) {
     memoryDialog.append(inspector);
@@ -631,6 +643,7 @@ function selectMemory(job, record) {
     list.querySelector(`[data-id="${selectedRecord.id}"]`)?.classList.add("selected");
   }
   updateQueueActions();
+  updateRecordActions();
   renderMemoryDetail();
 }
 
@@ -680,9 +693,7 @@ function renderMemoryDetail() {
   if (record) {
     const body = make("div", "memory-summary");
     renderResponse(body, record.text);
-    const edit = make("button", "pill follow", "Edit memory");
-    edit.addEventListener("click", () => openMemoryEditor(record));
-    content.append(body, edit);
+    content.append(body);
   }
 }
 
@@ -955,22 +966,7 @@ function memoryCard(record, time) {
   });
   const body = make("div", "memory-summary");
   renderResponse(body, record.text);
-  const actions = make("div", "memory-actions");
-  const edit = make("button", "memory-edit");
-  const remove = make("button", "memory-delete");
-  edit.title = "Edit memory passage";
-  remove.title = "Delete memory passage";
-  edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4"/></svg>';
-  remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>';
-  for (const button of [edit, remove]) {
-    button.type = "button";
-    button.setAttribute("aria-label", button.title);
-    button.disabled = deletingMemories.has(record.id);
-    actions.append(button);
-  }
-  edit.addEventListener("click", () => openMemoryEditor(record));
-  remove.addEventListener("click", () => deleteMemory(record.id, remove));
-  card.append(time, body, actions);
+  card.append(time, body);
   return card;
 }
 
@@ -1021,6 +1017,7 @@ byId("memory-edit-form").addEventListener("submit", async (event) => {
     status.textContent = "Memory passage saved.";
     status.hidden = false;
     renderMemory();
+    if (selectedRecord?.id !== record.id) memoryDialog.close();
   } catch (error) {
     feedback.textContent = error.message || "Unable to save the memory.";
     feedback.hidden = false;
@@ -1051,10 +1048,10 @@ async function refreshMemory() {
   renderMemory();
 }
 
-async function deleteMemory(id, button) {
+async function deleteMemory(id) {
   if (deletingMemories.has(id) || !window.confirm("Delete this passage?")) return;
   deletingMemories.add(id);
-  button.disabled = true;
+  updateRecordActions();
   const status = byId("memory-action-status");
   status.hidden = false;
   status.textContent = "Deleting the memory…";
@@ -1065,6 +1062,7 @@ async function deleteMemory(id, button) {
     }
     memoryRefresh += 1;
     memory.records = memory.records.filter((record) => record.id !== id);
+    if (selectedRecord?.id === id) memoryDialog.close();
     status.textContent = response.ok ? "Memory passage deleted." : "Memory passage was already removed.";
   } catch (error) {
     status.textContent = error.message || "Unable to delete the memory.";

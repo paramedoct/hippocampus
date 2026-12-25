@@ -78,7 +78,6 @@
           <button id="recent-runs" type="button" aria-haspopup="dialog">Recent runs</button>
         </header>
         <div id="consolidation-queue"></div>
-        <p id="memory-action-status" class="empty-state" role="status" hidden></p>
         <div id="memory-list" class="memory-list" role="region" aria-label="Saved memories">
           <p class="empty-state">Loading memories…</p>
         </div>
@@ -102,7 +101,16 @@
       <div id="memory-detail" hidden>
         <div id="memory-content" class="inspection-content"></div>
         <p id="consolidation-control-status" class="empty-state" role="status"></p>
-        <div id="queue-actions" hidden>
+        <p id="memory-action-status" class="empty-state" role="status" hidden></p>
+        <div id="record-actions" class="detail-actions" hidden>
+          <button class="memory-edit" type="button" aria-label="Edit memory passage" title="Edit memory passage">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4"/></svg>
+          </button>
+          <button class="memory-delete" type="button" aria-label="Delete memory passage" title="Delete memory passage">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+          </button>
+        </div>
+        <div id="queue-actions" class="detail-actions" hidden>
           <button id="consolidation-run" type="button" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>
             <span>Run now</span>
