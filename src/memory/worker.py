@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from queue import Empty, SimpleQueue
 from threading import Event, Thread
 
 from memory.extraction import consolidate_conversation
@@ -13,12 +14,21 @@ class MemoryWorker:
     def __init__(self, store: MemoryStore, ollama: Ollama) -> None:
         self.retry_limit = max(0, int(os.getenv("HIPPOCAMPUS_MEMORY_RETRIES", "2")))
         self.retry_requested = Event()
+        self._compacted: SimpleQueue[int] = SimpleQueue()
         self.store = store
         self.ollama = ollama
         self.idle = Event()
         self.closed = Event()
         self.wake = Event()
         Thread(target=self._run, name="memory-worker", daemon=True).start()
+
+    def take_compacted_turns(self) -> set[int]:
+        completed: set[int] = set()
+        while True:
+            try:
+                completed.add(self._compacted.get_nowait())
+            except Empty:
+                return completed
 
     def resume(self) -> None:
         self.idle.set()
@@ -85,6 +95,9 @@ class MemoryWorker:
                 saved: list[dict[str, object]] = []
                 if self.store.finish_passages(turns, version, edits, saved=saved):
                     failures = 0
+                    for turn in turns:
+                        if turn.recalled_context:
+                            self._compacted.put(turn.id)
                     self.ollama.debug(
                         "memory.extraction_finished",
                         turn_id=turn_id,

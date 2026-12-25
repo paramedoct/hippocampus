@@ -100,6 +100,7 @@ def run_case(case: Record, model: str) -> Record:
                 a.text,
                 assistant_used_memory=a.used_memory,
                 recalled_context=history[start_index:],
+                recalled_ids=a.recalled_ids,
             )
             history.extend(
                 [
@@ -173,13 +174,14 @@ def _repeat(store: MemoryStore) -> Iterator[Record]:
         start = time.monotonic()
         history: list[Message] = []
         answer = respond_with_retrieval(
-            o, store, history, fresh, min_score=config.MIN_SCORE
+            o, store, history, fresh, min_score=config.MIN_SCORE, system_prompt=DEFAULT_SYSTEM_PROMPT
         )
         store.save_turn(
             fresh,
             answer.text,
             assistant_used_memory=answer.used_memory,
             recalled_context=history,
+            recalled_ids=answer.recalled_ids,
         )
         store.start_conversation()
         turns, _ = store.pending_conversation()

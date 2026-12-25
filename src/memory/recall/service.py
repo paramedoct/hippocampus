@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime
 from time import perf_counter
 
@@ -112,22 +112,16 @@ def respond_with_memory(
         )
         for arguments in lookups
     ]
-    found = any(result["past_excerpt"] is not None for result in results)
-    excerpts = [result["past_excerpt"] for result in results]
-    reference = "\n\n".join(
-        str(item["text"]) for item in excerpts if isinstance(item, dict)
+    sources: dict[str, int] = {}
+    for result in results:
+        excerpt = result["past_excerpt"]
+        if isinstance(excerpt, dict) and excerpt["text"]:
+            sources.setdefault(excerpt["text"], excerpt["id"])
+    answer = continue_with_memory(
+        ollama, messages, call, "\n\n".join(sources), found=bool(sources)
     )
-    append_recalled_context(
-        history,
-        [str(item["text"]) for item in excerpts if isinstance(item, dict)],
-    )
-    return continue_with_memory(
-        ollama,
-        messages,
-        call,
-        reference,
-        found=found,
-    ), True
+    append_recalled_context(history, list(sources))
+    return replace(answer, recalled_ids=tuple(sources.values())), True
 
 
 def lookup_memory(

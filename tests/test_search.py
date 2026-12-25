@@ -99,6 +99,9 @@ class RecallTests(unittest.TestCase):
                 )
                 self.assertNotIn("은하서점", messages[0]["content"])
                 self.assertEqual(messages[-1]["role"], "user")
+                self.assertEqual(
+                    sum(message["content"].count(note.text) for message in messages), 1
+                )
                 self.assertNotIn("tools", ollama.chat.call_args.kwargs)
                 self.assertNotIn("tool_result", ollama.chat.call_args.kwargs)
             self.assertEqual(ollama.chat.call_count, 2)

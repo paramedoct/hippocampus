@@ -71,6 +71,7 @@ def recall_passages(
     budget: int,
     *,
     excluded_texts: set[str] | None = None,
+    source_ids: list[int] | None = None,
 ) -> list[str]:
     started = perf_counter()
     excluded = excluded_texts or set()
@@ -89,20 +90,21 @@ def recall_passages(
         reverse=True,
     )
     selected: dict[str, int] = {}
-    included: list[int] = []
     used = 0
     for i in ranked:
         if semantic[i] < min_score:
             break
-        note, text = passages[i]
+        _, text = passages[i]
         size = len(json.dumps(text, ensure_ascii=False).encode()) + 2
         if text in selected or used + size > budget:
             continue
         selected[text] = i
-        included.append(note.id)
         used += size
 
     ordered = sorted(selected, key=selected.__getitem__)
+    included = [passages[i][0].id for i in selected.values()]
+    if source_ids is not None:
+        source_ids.extend(passages[selected[text]][0].id for text in ordered)
     ollama.debug(
         "memory.search",
         status="completed",

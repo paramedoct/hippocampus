@@ -18,7 +18,7 @@ from memory.recall.routing import RecallRouter
 from memory.recall.selection import RecallSelector
 from memory.recall.service import respond_with_memory
 from memory.worker import MemoryWorker
-from ollama_client import Ollama
+from ollama_client import Message, Ollama
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,7 @@ def run_conversation(
         ollama.debug(
             "context.restored", messages=len(history), detail={"history": history}
         )
+        recalls: dict[int, list[Message]] = {}
         turn = 0
         while True:
             request = read_input()
@@ -89,9 +90,18 @@ def run_conversation(
                 worker.retry_requested.set()
                 worker.resume()
                 history.clear()
+                recalls.clear()
                 ollama.debug("context.reset")
                 continue
 
+            # Apply committed batches on the conversation thread before recall.
+            expired = {
+                id(message)
+                for key in worker.take_compacted_turns()
+                for message in recalls.pop(key, [])
+            }
+            if expired:
+                history = [message for message in history if id(message) not in expired]
             current = request.text
             previous_count = len(history)
             history = trim_session_history(history)
@@ -133,13 +143,17 @@ def run_conversation(
                 )
                 if recalled:
                     answer = replace(answer, used_memory=True)
-            store.save_turn(
+            recalled_messages = history[context_start:]
+            queued_id = store.save_turn(
                 current,
                 answer.text,
-                recalled_context=history[context_start:],
+                recalled_context=recalled_messages,
+                recalled_ids=answer.recalled_ids,
                 assistant_used_memory=answer.used_memory,
                 spoken_at=request.spoken_at,
             )
+            if recalled_messages:
+                recalls[queued_id] = recalled_messages
             history.extend(
                 (
                     {"role": "user", "content": current},

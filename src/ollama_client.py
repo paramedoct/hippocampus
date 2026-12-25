@@ -35,6 +35,7 @@ class Reply:
     done_reason: str | None = None
     additional_tool_calls: tuple[ToolCall, ...] = ()
     used_memory: bool = False
+    recalled_ids: tuple[int, ...] = ()
 
 
 class OllamaError(RuntimeError):

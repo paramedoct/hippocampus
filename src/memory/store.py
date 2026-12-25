@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from conversation.context import RECENT_TURNS
+from conversation.context import RECALLED_MEMORY_PREFIX, RECENT_TURNS
 from memory.migration import (
     consolidate_entity_records,
     copy_passage,
@@ -157,9 +157,17 @@ class MemoryStore:
         *,
         recalled: bool = False,
         recalled_context: Sequence[Message] = (),
+        recalled_ids: Sequence[int] = (),
         assistant_used_memory: bool = False,
         spoken_at: str | None = None,
-    ) -> None:
+    ) -> int:
+        if recalled_ids and len(recalled_ids) != len(recalled_context):
+            raise ValueError("Each recalled message requires a source ID")
+        # Keep source identity in the queue only, never in model messages.
+        context = [
+            {**message, "source_id": recalled_ids[i]} if recalled_ids else message
+            for i, message in enumerate(recalled_context)
+        ]
         answered_at = datetime.now(timezone.utc).isoformat()
         spoken_at = spoken_at or answered_at
         with self._connection(write=True) as connection:
@@ -168,7 +176,7 @@ class MemoryStore:
                 WHERE spoken_at IS NOT NULL ORDER BY id DESC LIMIT ?""",
                 (RECENT_TURNS,),
             ).fetchall()
-            connection.execute(
+            queued = connection.execute(
                 """INSERT INTO memory_queue
                 (text, spoken_at, context, ready, assistant_text, assistant_spoken_at,
                  assistant_used_memory, recalled_context)
@@ -180,7 +188,7 @@ class MemoryStore:
                     assistant_text,
                     answered_at,
                     assistant_used_memory,
-                    json.dumps(recalled_context, ensure_ascii=False),
+                    json.dumps(context, ensure_ascii=False),
                 ),
             )
             connection.execute(
@@ -189,6 +197,8 @@ class MemoryStore:
                 (user_text, assistant_text, spoken_at, recalled),
             )
             self._prune_history(connection)
+            assert queued.lastrowid is not None
+            return queued.lastrowid
 
     def start_conversation(self) -> None:
         with self._connection(write=True) as connection:
@@ -253,7 +263,10 @@ class MemoryStore:
         return [
             (
                 SourceTurn(
-                    row[0], row[1], row[2], row[6], bool(row[7]), tuple(json.loads(row[8]))
+                    row[0], row[1], row[2], row[6], bool(row[7]), tuple(
+                        Message(role=m["role"], content=m["content"])
+                        for m in json.loads(row[8])
+                    )
                 ),
                 row[3],
             )
@@ -404,6 +417,21 @@ class MemoryStore:
                 key = self._apply_edit(connection, turns[edit.turn_id], edit, snapshots)
                 if saved is not None:
                     applied.append({**edit.describe(), "id": key})
+            if isinstance(existing, int) and any(
+                edit.action == "add" and edit.text.strip() for edit in edits
+            ):
+                # Match both identity and snapshot. Legacy messages have no source ID.
+                connection.execute(
+                    """DELETE FROM memory_notes WHERE id IN (
+                        SELECT n.id FROM memory_queue AS q
+                        JOIN json_each(q.recalled_context) AS m
+                        JOIN memory_notes AS n ON n.id = json_extract(m.value, '$.source_id')
+                        WHERE q.id IN (SELECT value FROM json_each(?))
+                          AND json_extract(m.value, '$.role') = 'system'
+                          AND json_extract(m.value, '$.content') = ? || n.text
+                    )""",
+                    (json.dumps(list(turns)), RECALLED_MEMORY_PREFIX),
+                )
             connection.executemany(
                 "DELETE FROM memory_queue WHERE id = ?", ((id_,) for id_ in turns)
             )
