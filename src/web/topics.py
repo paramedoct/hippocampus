@@ -11,9 +11,11 @@ from threading import Event, Thread
 from time import monotonic, time
 from urllib.parse import urlsplit
 
+import config
 from memory.topics import BATCH_SIZE, Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
+from web.profile import ProfileStore
 from web.server import ASSETS, STATIC, BaseHandler, BaseServer, page
 from web.session import WebSession, recall_settings
 
@@ -46,6 +48,9 @@ class Monitor:
     def snapshot(self) -> dict[str, object]:
         with self.store.connect() as db:
             checked = db.execute("SELECT checked FROM progress").fetchone()[0]
+            latest = db.execute(
+                "SELECT id,timestamp,source,message,topic FROM entries ORDER BY id DESC LIMIT 1"
+            ).fetchone()
             topics = db.execute(
                 """SELECT id,title,summary,count,updated,
                    EXISTS(SELECT 1 FROM entries WHERE topic=t.id AND id>t.summarized) AS pending
@@ -55,6 +60,7 @@ class Monitor:
                 "SELECT count(*) FROM entries WHERE topic IS NULL"
             ).fetchone()[0]
         return {
+            "latest": dict(latest) if latest else None,
             "topics": [dict(row) for row in topics],
             "pending": pending,
             "checked": checked,
@@ -69,6 +75,7 @@ class Monitor:
 
 class TopicServer(BaseServer):
     def __init__(self, address: IPv4Address, port: int, monitor: Monitor) -> None:
+        self.profile = ProfileStore(monitor.store.path.with_name(config.MEMORY_DB.name))
         self.monitor = monitor
         super().__init__(address, port, TopicHandler)
 
@@ -90,6 +97,8 @@ class TopicHandler(BaseHandler):
         ):
             name, mime = STATIC[path]
             self._send(200, mime, (ASSETS / name).read_bytes())
+        elif path == "/api/profile":
+            self._json(200, dict(self.server.profile.current))
         elif path == "/api/topics":
             self._json(200, self.server.monitor.snapshot())
         elif (
@@ -133,10 +142,10 @@ class TopicHandler(BaseHandler):
             self._json(200, {"min_score": score})
 
 
-def serve_topics(path: Path, port: int, client: Ollama, minimum: float) -> None:
+def serve_topics(host: str, port: int, path: Path, client: Ollama, minimum: float) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     monitor = Monitor(path, client, minimum)
-    with TopicServer(IPv4Address("127.0.0.1"), port, monitor) as server:
+    with TopicServer(IPv4Address(host), port, monitor) as server:
         worker = Thread(target=monitor.process, daemon=True, name="journal-topics")
         worker.start()
         try:

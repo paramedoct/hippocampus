@@ -41,7 +41,9 @@ def main() -> int:
                 if saved.exists()
                 else settings[0]
             )
-            serve_topics(config.JOURNAL_DB, config.WEB_PORT, ollama, minimum)
+            serve_topics(
+                config.WEB_HOST, config.WEB_PORT, config.JOURNAL_DB, ollama, minimum
+            )
             return 0
         serve(
             config.WEB_HOST,
