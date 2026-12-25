@@ -96,6 +96,7 @@ class TopicTest(unittest.TestCase):
             self.assertIn("lost connection", prompt)
             self.assertIn("online", prompt)
             self.assertNotIn("offline", prompt)
+            self.assertTrue(chat.call_args.kwargs["think"])
 
     def test_summary_removes_model_thinking_tags(self) -> None:
         from memory.compaction import sanitize_journal_summary

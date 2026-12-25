@@ -115,7 +115,7 @@ def compact_journal(
         ],
         temperature=0,
         response_format=JOURNAL_FORMAT,
-        think=False,
+        think=True,
         generation_options={
             "num_predict": 384,
             "num_ctx": max(4096, len(payload.encode()) + 1024),
