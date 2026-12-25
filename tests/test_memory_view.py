@@ -100,16 +100,13 @@ class MemoryViewTest(unittest.TestCase):
                     expect(header.locator("#host-ram")).to_have_text("1.0 / 8.0 GiB")
                     expect(header.locator("#host-temp")).to_have_text("34.5 °C")
                     expect(header.locator("#host-pmic")).to_have_text("35.1 °C")
-                    gauges = header.locator(".host-metrics meter")
-                    self.assertEqual(
-                        gauges.evaluate_all("els => els.map(el => el.value)"),
-                        [12.5, 34.5, 35.1],
-                    )
+                    expect(header.locator(".host-metrics meter")).to_have_count(0)
                     self.assertTrue(header.evaluate(
                         """el => {
-                            const rect = id => el.querySelector(id).getBoundingClientRect();
-                            return rect('#host-ram').bottom <= rect('#host-temp').top
-                                && rect('#host-temp').bottom <= rect('#host-pmic').top;
+                            const [ram, cpu, pmic] = [...el.querySelectorAll('.host-metrics dd')]
+                                .map(row => row.getBoundingClientRect());
+                            return ram.left === cpu.left && cpu.left === pmic.left
+                                && ram.bottom <= cpu.top && cpu.bottom <= pmic.top;
                         }"""
                     ))
                     expect(page.locator("#memory-detail #consolidation-run")).to_have_text("Run now")

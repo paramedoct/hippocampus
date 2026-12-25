@@ -1121,27 +1121,14 @@ function renderConnection() {
   byId("send").disabled = unavailable || promptSaving || !byId("message").value.trim();
 }
 
-function renderGauge(id, level, text) {
-  const row = byId(id);
-  const meter = row.querySelector("meter");
-  if (Number.isFinite(level)) {
-    meter.value = level;
-    row.querySelector("span").textContent = text;
-  } else {
-    meter.removeAttribute("value");
-    row.querySelector("span").textContent = "-";
-  }
-}
-
 function renderHostMetrics(metrics) {
   const gib = bytes => (bytes / 2 ** 30).toFixed(1);
+  const temperature = value => Number.isFinite(value) ? `${value.toFixed(1)} °C` : "-";
   const { ram_used_bytes: used, ram_total_bytes: total } = metrics || {};
-  const valid = Number.isFinite(used) && Number.isFinite(total) && total > 0;
-  renderGauge("host-ram", valid ? 100 * used / total : null,
-    valid ? `${gib(used)} / ${gib(total)} GiB` : "-");
-  for (const [id, value] of [["host-temp", metrics?.cpu_temp_c], ["host-pmic", metrics?.pmic_temp_c]]) {
-    renderGauge(id, value, Number.isFinite(value) ? `${value.toFixed(1)} °C` : "-");
-  }
+  byId("host-ram").textContent = Number.isFinite(used) && Number.isFinite(total) && total > 0
+    ? `${gib(used)} / ${gib(total)} GiB` : "-";
+  byId("host-temp").textContent = temperature(metrics?.cpu_temp_c);
+  byId("host-pmic").textContent = temperature(metrics?.pmic_temp_c);
 }
 
 function displayModelName(name) {
