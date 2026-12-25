@@ -1,4 +1,4 @@
 ## HIPPOCAMPUS
-- Persistent memory through recursive compaction
-- Passage memory
+- Explicit memory through recursive compaction
+- Context maintenance
 <br></br>
