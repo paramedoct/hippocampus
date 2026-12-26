@@ -4,78 +4,62 @@ from zoneinfo import ZoneInfo
 
 from memory.compaction import compact_dialogue, compact_journal
 from memory.types import SourceTurn
-from ollama_client import Reply
+from ollama_client import OllamaError, Reply
 
 
 class CompactTests(unittest.TestCase):
-    def test_journal_summary_disables_thinking(self) -> None:
+    def test_journal_requests_only_a_summary_without_thinking(self) -> None:
         model = Mock()
-        model.chat.return_value = Reply("system ready", None)
+        model.chat.return_value = Reply('{"summary":"system ready"}', None)
+        entries = [{"time": "2026-01-01", "source": "kernel", "message": "ready"}]
 
-        compact_journal(
-            model,
-            "",
-            [{"time": "2026-01-01T00:00:00+00:00", "source": "kernel", "message": "ready"}],
+        self.assertEqual(compact_journal(model, "", entries), "system ready")
+        options = model.chat.call_args.kwargs
+        self.assertFalse(options["think"])
+        self.assertEqual(
+            options.get("response_format"),
+            {
+                "type": "object",
+                "properties": {"summary": {"type": "string"}},
+                "required": ["summary"],
+                "additionalProperties": False,
+            },
         )
 
-        self.assertFalse(model.chat.call_args.kwargs["think"])
-
-    def test_journal_summary_accepts_plain_text_at_length_limit(self) -> None:
+    def test_journal_accepts_complete_summary_at_length_limit(self) -> None:
         model = Mock()
-        model.chat.return_value = Reply("system ready", None, done_reason="length")
+        model.chat.return_value = Reply(
+            '{"summary":"system\\nready"}', None, done_reason="length"
+        )
+        self.assertEqual(compact_journal(model, "", []), "system ready")
 
-        self.assertEqual(
-            compact_journal(
-                model,
-                "",
-                [
-                    {
-                        "time": "2026-01-01T00:00:00+00:00",
-                        "source": "kernel",
-                        "message": "ready",
-                    }
-                ],
-            ),
+    def test_journal_rejects_invalid_or_incomplete_summaries(self) -> None:
+        model = Mock()
+        for text in (
             "system ready",
-        )
+            '{"previous":"","entries":[]}',
+            '{"summary":"ready"} </tool_call>',
+            '{"summary":"ready","entries":[]}',
+            '{"summary":42}',
+            '{"summary":"  "}',
+            '{"summary":"ready </function>"}',
+            '{"summary":"{}"}',
+            '{"summary":"[\\"ready\\"]"}',
+            '{"summary":"{\\"previous\\":\\"\\",\\"entries\\":[]}"}',
+            '{"summary":"{\\"summary\\":\\"ready\\"}"}',
+        ):
+            with self.subTest(text=text), self.assertRaises(OllamaError):
+                model.chat.return_value = Reply(text, None)
+                compact_journal(model, "", [])
 
-    def test_journal_summary_unwraps_accidental_json_response(self) -> None:
-        model = Mock()
-        model.chat.return_value = Reply('{"summary":"네트워크가 정상이다."}', None)
-
-        self.assertEqual(
-            compact_journal(
-                model,
-                "",
-                [
-                    {
-                        "time": "2026-01-01T00:00:00+00:00",
-                        "source": "kernel",
-                        "message": "ready",
-                    }
-                ],
-            ),
-            "네트워크가 정상이다.",
-        )
-
-    def test_journal_summary_falls_back_when_model_output_is_incomplete(self) -> None:
-        model = Mock()
-        model.chat.return_value = Reply("", None, done_reason="length")
-
-        self.assertEqual(
-            compact_journal(
-                model,
-                "",
-                [
-                    {
-                        "time": "2026-01-01T00:00:00+00:00",
-                        "source": "kernel",
-                        "message": "ready",
-                    }
-                ],
-            ),
-            "2026-01-01T00:00:00+00:00 kernel: ready",
-        )
+        for text in ("", '{"summary":"partial'):
+            with self.subTest(text=text), self.assertRaises(OllamaError):
+                model.chat.return_value = Reply(text, None, done_reason="length")
+                compact_journal(
+                    model,
+                    "earlier",
+                    [{"time": "2026-01-01", "source": "kernel", "message": "raw"}],
+                )
 
     def test_structured_summary_preserves_user_and_assistant_roles(self) -> None:
         model = Mock()

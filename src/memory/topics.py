@@ -6,13 +6,12 @@ import json
 import math
 import sqlite3
 import struct
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, time
-from typing import Callable
 
 from memory.compaction import compact_journal, sanitize_journal_summary
 from memory.store import MemoryStore
@@ -324,7 +323,7 @@ class Topics:
             rows = db.execute("SELECT id,summary FROM topics").fetchall()
             for row in rows:
                 cleaned = sanitize_journal_summary(row["summary"])
-                if cleaned != row["summary"]:
+                if cleaned and cleaned != row["summary"]:
                     db.execute(
                         "UPDATE topics SET summary=? WHERE id=?",
                         (cleaned, row["id"]),
@@ -515,7 +514,7 @@ class Topics:
             topics.append(
                 {
                     "id": row["id"],
-                    "summary": row["summary"],
+                    "summary": sanitize_journal_summary(row["summary"]),
                     "count": row["count"],
                     "updated": row["updated"],
                     "pending": bool(row["pending"]),
@@ -527,5 +526,8 @@ class Topics:
             )
         return {
             "topics": topics,
-            "compactions": [dict(row) for row in compacted],
+            "compactions": [
+                {**dict(row), "summary": sanitize_journal_summary(row["summary"])}
+                for row in compacted
+            ],
         }

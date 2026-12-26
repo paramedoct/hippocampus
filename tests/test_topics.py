@@ -5,7 +5,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from memory.topics import Entry, Topics
-from ollama_client import Ollama, OllamaError
+from ollama_client import Ollama, OllamaError, Reply
+
+ECHO = (
+    '{ "previous": "", "entries": [ { "time": "2026-12-26T03:01:49.984703+00:00", '
+    '"source": "systemd", "message": "Started hippocampus.service - Hippocampus web service." '
+    "} ] } </parameter> </function> </tool_call>"
+)
 
 
 class TopicTest(unittest.TestCase):
@@ -76,8 +82,6 @@ class TopicTest(unittest.TestCase):
             )
 
     def test_summary_retry_and_incremental_update(self) -> None:
-        from ollama_client import Reply
-
         with (
             patch.object(Ollama, "embed_many", return_value=[(1, 0)]),
             patch.object(Ollama, "chat") as chat,
@@ -87,7 +91,7 @@ class TopicTest(unittest.TestCase):
             chat.return_value = Reply("", 1)
             with self.assertRaises(OllamaError):
                 self.store.summarize(self.client)
-            chat.return_value = Reply("lost connection", 1)
+            chat.return_value = Reply('{"summary":"lost connection"}', 1)
             self.assertTrue(self.store.summarize(self.client))
             self.assertFalse(self.store.summarize(self.client))
             self.store.enqueue([Entry("2", 2, "boot", "wifi", "online")])
@@ -128,9 +132,52 @@ class TopicTest(unittest.TestCase):
                 2,
             )
 
-    def test_direct_processing_keeps_only_topic_state(self) -> None:
-        from ollama_client import Reply
+    def test_echo_rolls_back_batch_and_allows_retry(self) -> None:
+        entries = [Entry("first", 1, "boot", "systemd", "Started hippocampus.service")]
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0)]),
+            patch.object(Ollama, "chat") as chat,
+        ):
+            chat.return_value = Reply(ECHO, 1)
+            with self.assertRaises(OllamaError):
+                self.store.process_entries(self.client, entries, 0.5)
+            self.assertIsNone(self.store.cursor())
+            self.assertEqual(self.store.insights(), {"topics": [], "compactions": []})
+            chat.return_value = Reply('{"summary":"service started"}', 1)
+            self.store.process_entries(self.client, entries, 0.5)
+        self.assertEqual(self.store.cursor(), "first")
+        state = self.store.insights()
+        self.assertEqual(state["topics"][0]["summary"], "service started")
+        self.assertEqual(state["compactions"][0]["summary"], "service started")
 
+    def test_legacy_echo_is_neither_displayed_nor_sent_back(self) -> None:
+        with self.store.connect() as db:
+            db.execute(
+                "INSERT INTO topics(id,vector_sum,count,updated,summary) VALUES(1,'[1,0]',1,1,?)",
+                (ECHO,),
+            )
+            db.execute(
+                "INSERT INTO compactions(topic_id,at,duration_ms,input_count,summary) VALUES(1,1,1,1,?)",
+                (ECHO,),
+            )
+        state = self.store.insights()
+        self.assertEqual(state["topics"][0]["summary"], "")
+        self.assertEqual(state["compactions"][0]["summary"], "")
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0)]),
+            patch.object(
+                Ollama, "chat", return_value=Reply('{"summary":"ready"}', 1)
+            ) as chat,
+        ):
+            self.store.process_entries(
+                self.client, [Entry("next", 2, "boot", "systemd", "ready")], 0.5
+            )
+        payload, _ = json.JSONDecoder().raw_decode(
+            chat.call_args.args[0][-1]["content"]
+        )
+        self.assertEqual(payload["previous"], "")
+
+    def test_direct_processing_keeps_only_topic_state(self) -> None:
         entries = [
             Entry("first", 1, "boot", "kernel", "online"),
             Entry("second", 2, "boot", "kernel", "ready"),
@@ -144,7 +191,7 @@ class TopicTest(unittest.TestCase):
             patch.object(
                 Ollama,
                 "chat",
-                return_value=Reply("system ready", 1),
+                return_value=Reply('{"summary":"system ready"}', 1),
             ),
         ):
             self.assertEqual(
@@ -161,8 +208,6 @@ class TopicTest(unittest.TestCase):
             )
 
     def test_topic_insights_include_compaction_and_embedding_neighbors(self) -> None:
-        from ollama_client import Reply
-
         entries = [
             Entry("first", 1, "boot", "kernel", "network online"),
             Entry("related", 2, "boot", "kernel", "network ready"),
