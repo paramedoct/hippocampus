@@ -8,20 +8,38 @@ import re
 import sqlite3
 from ipaddress import IPv4Address
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Event, Thread
 from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 
-import config
 from memory.journal import pending_count, read
 from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
-from web.profile import MAX_PROFILE_BYTES, ProfileStore
-from web.server import ASSETS, STATIC, BaseHandler, BaseServer, page
-from web.session import WebSession, recall_settings
+from web.server import ASSETS, STATIC, BaseHandler, BaseServer
 
 logger = logging.getLogger(__name__)
+
+
+def minimum_score(payload: object) -> float:
+    score = payload.get("min_score") if isinstance(payload, dict) else None
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not -1 <= score <= 1:
+        raise ValueError("Invalid minimum similarity")
+    return float(score)
+
+
+def save_minimum(path: Path, score: float) -> None:
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
+    ) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump({"min_score": score}, file)
+            file.flush()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 class Monitor:
@@ -31,8 +49,13 @@ class Monitor:
         self.store.sanitize_summaries()
         self.client = client
         self.settings = path.with_suffix(".settings.json")
+        legacy = path.with_name("memory.sqlite3.recall.json")
         if self.settings.exists():
-            minimum = recall_settings(json.loads(self.settings.read_text()))[0]
+            minimum = minimum_score(json.loads(self.settings.read_text()))
+        elif legacy.exists():
+            # Preserve the threshold previously inherited by this journal.
+            minimum = minimum_score(json.loads(legacy.read_text()))
+            save_minimum(self.settings, minimum)
         self.minimum = minimum
         self.store.migrate_legacy(client, self.minimum)
         self.store.merge_similar_topics(self.minimum)
@@ -96,7 +119,6 @@ class Monitor:
 
 class TopicServer(BaseServer):
     def __init__(self, address: IPv4Address, port: int, monitor: Monitor) -> None:
-        self.profile = ProfileStore(monitor.store.path.with_name(config.MEMORY_DB.name))
         self.monitor = monitor
         super().__init__(address, port, TopicHandler)
 
@@ -109,18 +131,9 @@ class TopicHandler(BaseHandler):
             return
         url = urlsplit(self.path)
         path = url.path
-        if path == "/":
-            self._send(200, "text/html", page("topics.html"))
-        elif path in (
-            "/app.css",
-            "/hud.js",
-            "/topics.js",
-            "/vendor/PretendardVariable.woff2",
-        ):
+        if path in STATIC:
             name, mime = STATIC[path]
             self._send(200, mime, (ASSETS / name).read_bytes())
-        elif path == "/api/profile":
-            self._json(200, dict(self.server.profile.current))
         elif path == "/api/topics":
             self._json(200, self.server.monitor.snapshot())
         elif match := re.fullmatch(r"/api/(topics|compactions)/([1-9][0-9]{0,18})/entries", path):
@@ -146,25 +159,6 @@ class TopicHandler(BaseHandler):
     def do_POST(self) -> None:
         if not self._allowed():
             return
-        if self.path == "/api/profile":
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                length = 0
-            if not 0 < length <= MAX_PROFILE_BYTES:
-                self._json(413, {"error": "Profile request is too large."})
-                return
-            try:
-                profile = self.server.profile.save(
-                    json.loads(self.rfile.read(length))
-                )
-            except (ValueError, RecursionError) as error:
-                self._json(400, {"error": str(error)})
-            except OSError:
-                self._json(503, {"error": "Unable to save the profile."})
-            else:
-                self._json(200, {"display_name": profile["display_name"]})
-            return
         if self.path != "/api/recall/settings":
             self._json(404, {"error": "Unknown route"})
             return
@@ -176,8 +170,8 @@ class TopicHandler(BaseHandler):
                 or self.headers.get_content_type() != "application/json"
             ):
                 raise ValueError
-            score = recall_settings(json.loads(self.rfile.read(length)))[0]
-            WebSession._write_settings(monitor.settings, {"min_score": score})
+            score = minimum_score(json.loads(self.rfile.read(length)))
+            save_minimum(monitor.settings, score)
             monitor.minimum = score
             monitor.store.merge_similar_topics(score)
         except ValueError:

@@ -10,10 +10,10 @@
   <script src="/topics.js" defer></script>
 </head>
 <body>
-  <main class="workspace stage-workspace">
-    <section class="panel conversation" aria-labelledby="memory-heading">
+  <main class="workspace">
+    <section class="panel memory-panel" aria-labelledby="memory-heading">
       <h1 id="memory-heading" class="visually-hidden">Memory</h1>
-      <div id="memory-tools" class="topic-tools">
+      <div id="memory-tools">
         <input id="memory-search" type="search" aria-label="Search topics" placeholder="Search topics…">
         <button id="memory-order" type="button" aria-label="Oldest first" aria-pressed="false" title="Newest first · Show oldest first">
           <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -22,7 +22,7 @@
           </svg>
         </button>
       </div>
-      <div id="view-memory" class="workspace-view browse-view memory-view" tabindex="0">
+      <div id="view-memory" class="memory-view" tabindex="0">
         <header class="memory-heading">
           <h3>Consolidation Queue <span id="queue-count"></span></h3>
         </header>
@@ -31,7 +31,25 @@
       </div>
     </section>
     <section class="panel inspector" aria-labelledby="inspect-heading">
-      <!-- shared hud -->
+      <header class="panel-heading">
+        <div class="hud-heading">
+          <div class="hud-title">
+            <h2 id="inspect-heading">Memory HUD</h2>
+            <span id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>Connecting</span></span>
+            <button id="close-memory" type="button" aria-label="Close details">×</button>
+          </div>
+          <div class="hud-models">
+            <div id="model">-</div>
+            <div id="embedding-model">-</div>
+          </div>
+          <dl class="host-metrics">
+            <dt>RAM</dt><dd id="host-ram">-</dd>
+            <dt>SD</dt><dd id="host-sd">-</dd>
+            <dt>CPU</dt><dd id="host-temp">-</dd>
+            <dt>PMIC</dt><dd id="host-pmic">-</dd>
+          </dl>
+        </div>
+      </header>
       <div class="inspection-content" id="topic-detail">
         <details class="recall-tuning">
           <summary>Recall settings</summary>
