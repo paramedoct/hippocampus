@@ -32,6 +32,66 @@ async function request(path, options = {}) {
   return response.json();
 }
 
+const entriesDialog = byId("entries-dialog");
+const entryClock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium" });
+
+function showEntries(path, title) {
+  const content = byId("entries-content");
+  const status = byId("entries-status");
+  const more = byId("entries-more");
+  const records = node("ol", "");
+  content.replaceChildren(records);
+  content.scrollTop = 0;
+  byId("entries-title").textContent = title;
+  let before = null;
+  let total;
+  async function load() {
+    more.hidden = true;
+    status.textContent = "Loading entries…";
+    try {
+      const page = await request(before ? `${path}?before=${before}` : path);
+      if (!records.isConnected) return;
+      total ??= page.total;
+      for (const entry of page.entries) {
+        const date = new Date(entry.timestamp / 1000);
+        const row = node("li", "");
+        row.append(
+          node("time", `${memoryDate.format(date)} · ${entryClock.format(date)}`, "memory-meta"),
+          node("strong", entry.source),
+          node("p", entry.message || "[empty message]"),
+        );
+        records.append(row);
+      }
+      before = page.before;
+      const shown = records.childElementCount;
+      status.textContent = `${shown} of ${total} · Newest first`;
+      if (!before && shown < total) status.textContent += " · Earlier entries were not retained.";
+      more.textContent = "Load older entries";
+      more.hidden = !before;
+    } catch {
+      if (!records.isConnected) return;
+      status.textContent = "Unable to load entries.";
+      more.textContent = "Retry";
+      more.hidden = false;
+    }
+  }
+  more.onclick = load;
+  entriesDialog.showModal();
+  load();
+}
+
+function entryButton(count, open) {
+  const button = node("button", `${count} ${count === 1 ? "entry" : "entries"}`, "entry-link");
+  button.type = "button";
+  button.setAttribute("aria-haspopup", "dialog");
+  button.onclick = open;
+  return button;
+}
+
+function showTopicEntries(id) {
+  showEntries(`/api/topics/${id}/entries`, `Topic #${id} · Journal entries`);
+}
+
 function render() {
   const query = search.value.trim().toLowerCase();
   const rows = topics.filter(t =>
@@ -51,24 +111,31 @@ function render() {
       days.set(day, section);
       list.append(section);
     }
-    const row = node("button", "", "memory-record topic-row");
+    const row = node("div", "", "memory-record topic-row");
     row.classList.toggle("selected", topic.id === selected);
-    row.setAttribute("aria-pressed", String(topic.id === selected));
-    const body = node("span", "");
-    body.append(
-      node("span", topic.summary, "memory-summary"),
-      node("span", `${topic.count} entries · ${topic.compactions} compactions`, "memory-meta"),
-    );
-    row.append(node("time", memoryClock.format(date)), body);
-    row.onclick = () => {
+    const summary = node("button", topic.summary || `Topic #${topic.id}`, "memory-summary");
+    summary.setAttribute("aria-pressed", String(topic.id === selected));
+    function select() {
       selected = topic.id;
       const previous = list.querySelector(".selected");
       previous?.classList.remove("selected");
-      previous?.setAttribute("aria-pressed", "false");
+      previous?.querySelector(".memory-summary").setAttribute("aria-pressed", "false");
       row.classList.add("selected");
-      row.setAttribute("aria-pressed", "true");
+      summary.setAttribute("aria-pressed", "true");
+      renderTopicDetail(topic);
+    }
+    summary.onclick = () => {
+      select();
       openInspector();
     };
+    const body = node("div", "");
+    const meta = node("div", "", "memory-meta");
+    meta.append(entryButton(topic.count, () => {
+      select();
+      showTopicEntries(topic.id);
+    }), ` · ${topic.compactions} compactions`);
+    body.append(summary, meta);
+    row.append(node("time", memoryClock.format(date)), body);
     days.get(day).append(row);
   }
   if (!rows.length) list.append(node("p", query ? "No matching topics." : "Waiting for journal entries…", "empty-state"));
@@ -132,6 +199,8 @@ function renderTopicDetail(topic) {
   byId("topic-inspector-title").textContent = topic ? `Topic #${topic.id}` : "Topic details";
   byId("topic-inspector-summary").textContent = topic?.summary || "Select a topic to inspect it.";
   byId("topic-entry-count").textContent = topic ? topic.count : "-";
+  byId("topic-entry-count").disabled = !topic;
+  byId("topic-entry-count").onclick = topic ? () => showTopicEntries(topic.id) : null;
   byId("topic-compaction-count").textContent = topic ? topic.compactions : "-";
   byId("topic-last-compacted").textContent = formatTimestamp(topic?.last_compacted_at);
 
@@ -159,8 +228,12 @@ function renderTopicDetail(topic) {
   } else {
     for (const item of compactions.slice(0, 5)) {
       const row = node("article", "", "topic-compaction");
+      const heading = node("header", `Topic #${item.topic_id} · `, "topic-compaction-heading");
+      heading.append(entryButton(item.input_count, () => showEntries(
+        `/api/compactions/${item.id}/entries`, `Topic #${item.topic_id} · Compaction #${item.id}`,
+      )));
       row.append(
-        node("header", `Topic #${item.topic_id} · ${item.input_count} entries`, "topic-compaction-heading"),
+        heading,
         node("p", item.summary, "topic-compaction-summary"),
         node("span", `${formatTimestamp(item.at)} · ${Number(item.duration_ms).toFixed(1)} ms`, "memory-meta"),
       );

@@ -663,6 +663,30 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 
 #journal-art { position: absolute; inset: 0; }
 #view-chat #transcript:has(strong#display-name) { overflow-y: auto; }
-.topic-row { width: 100%; text-align: left; color: var(--text); overflow-wrap: anywhere; }
-.topic-row .memory-summary { display: block; white-space: pre-wrap; }
+.topic-row { position: relative; overflow-wrap: anywhere; }
+.topic-row .memory-summary {
+  display: block; width: 100%; border: 0; background: transparent; color: inherit;
+  text-align: left; white-space: pre-wrap;
+}
+.topic-row .memory-summary::after { content: ""; position: absolute; inset: 0; }
+.entry-link {
+  position: relative; border: 0; padding: 0; color: var(--accent); background: transparent;
+  text-decoration: underline; text-underline-offset: .2em;
+}
+.entry-link:hover { color: var(--text); }
+.entry-link:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+.topic-facts label { cursor: pointer; }
+#entries-dialog {
+  width: min(46rem, 95vw); max-height: 85dvh; padding: 0; color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+}
+#entries-dialog[open] { display: flex; flex-direction: column; }
+#entries-dialog::backdrop { background: #0009; }
+#entries-content { overflow-y: auto; overscroll-behavior: contain; padding: 0 1rem; }
+#entries-content ol { list-style: none; margin: 0; padding: 0; }
+#entries-content li { padding: .75rem 0; overflow-wrap: anywhere; font-size: .875rem; }
+#entries-content li + li { border-top: 1px solid var(--line); }
+#entries-content strong { margin-left: .75rem; color: var(--accent); font-size: .8rem; }
+#entries-content p { margin-top: .25rem; font-family: monospace; white-space: pre-wrap; }
+#entries-more { padding: .65rem; border-top: 1px solid var(--line); font-size: .875rem; }
 #topic-detail { overflow-wrap: anywhere; }

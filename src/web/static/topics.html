@@ -89,7 +89,8 @@
           </header>
           <p id="topic-inspector-summary" class="topic-summary empty-state">Select a topic to inspect it.</p>
           <dl class="topic-facts">
-            <dt>Entries</dt><dd id="topic-entry-count">-</dd>
+            <dt><label for="topic-entry-count">Entries</label></dt>
+            <dd><button id="topic-entry-count" class="entry-link" type="button" aria-haspopup="dialog" disabled>-</button></dd>
             <dt>Compactions</dt><dd id="topic-compaction-count">-</dd>
             <dt>Last compacted</dt><dd id="topic-last-compacted">-</dd>
           </dl>
@@ -102,6 +103,17 @@
     </section>
   </main>
   <dialog id="memory-dialog" aria-labelledby="inspect-heading"></dialog>
+  <dialog id="entries-dialog" aria-labelledby="entries-title">
+    <header class="panel-heading">
+      <div>
+        <h2 id="entries-title"></h2>
+        <p id="entries-status" class="memory-meta" role="status"></p>
+      </div>
+      <form method="dialog" class="detail-actions"><button autofocus>Close</button></form>
+    </header>
+    <div id="entries-content" tabindex="0"></div>
+    <button id="entries-more" type="button" class="entry-link" hidden>Load older entries</button>
+  </dialog>
   <dialog id="profile-editor" aria-label="Edit profile">
     <input id="profile-name" type="text" aria-label="Display name" required>
     <p id="profile-error" role="alert" hidden></p>

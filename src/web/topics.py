@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from ipaddress import IPv4Address
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import config
 from memory.journal import pending_count, read
@@ -138,7 +139,8 @@ class TopicHandler(BaseHandler):
     def do_GET(self) -> None:
         if not self._allowed():
             return
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == "/":
             self._send(200, "text/html", page("topics.html"))
         elif path in (
@@ -153,6 +155,23 @@ class TopicHandler(BaseHandler):
             self._json(200, dict(self.server.profile.current))
         elif path == "/api/topics":
             self._json(200, self.server.monitor.snapshot())
+        elif match := re.fullmatch(r"/api/(topics|compactions)/([1-9][0-9]{0,18})/entries", path):
+            scope, value = match.groups()
+            try:
+                params = parse_qs(url.query, keep_blank_values=True)
+                before = int(params["before"][0]) if "before" in params else None
+                if int(value) >= 2**63 or (before is not None and not 0 < before < 2**63):
+                    raise ValueError
+                result = self.server.monitor.store.entries_page(scope, int(value), before)
+            except ValueError:
+                self._json(400, {"error": "Invalid entry request."})
+            except sqlite3.Error:
+                self._json(503, {"error": "Journal temporarily unavailable."})
+            else:
+                if result is None:
+                    self._json(404, {"error": "Journal record not found."})
+                else:
+                    self._json(200, result)
         else:
             self._json(404, {"error": "Unknown route"})
 
