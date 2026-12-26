@@ -1,5 +1,5 @@
 [Unit]
-Description=Hippocampus web service
+Description=VIGREUX web service
 Wants=ollama.service
 After=ollama.service
 
@@ -10,8 +10,8 @@ UMask=0077
 SupplementaryGroups=video systemd-journal
 DevicePolicy=closed
 DeviceAllow=/dev/vcio rw
-StateDirectory=hippocampus
-ExecStart=/usr/local/lib/hippocampus/venv/bin/python -B -m web
+StateDirectory=vigreux
+ExecStart=/usr/local/lib/vigreux/venv/bin/python -B -m web
 Restart=on-failure
 
 [Install]

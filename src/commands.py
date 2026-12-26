@@ -5,13 +5,13 @@ import os
 import subprocess
 import sys
 
-SERVICE = "hippocampus.service"
+SERVICE = "vigreux.service"
 ACTIONS = ("start", "status", "stop", "enable", "disable")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="hippocampus", description="Control the Hippocampus systemd service"
+        prog="vigreux", description="Control the VIGREUX systemd service"
     )
     parser.add_argument("action", choices=ACTIONS, nargs="?")
     action = parser.parse_args(argv).action

@@ -93,6 +93,7 @@ class TopicViewTest(unittest.TestCase):
                     browser = playwright.chromium.launch()
                     page = browser.new_page(timezone_id="UTC")
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
+                    expect(page).to_have_title("vigreux")
                     expect(page.locator("#settings")).to_be_enabled()
                     self.assertEqual(
                         page.locator(".vitals b").evaluate_all("xs => xs.map(x => x.id)"),

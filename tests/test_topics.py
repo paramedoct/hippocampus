@@ -9,7 +9,7 @@ from ollama_client import Ollama, OllamaError, Reply
 
 ECHO = (
     '{ "previous": "", "entries": [ { "time": "2026-12-26T03:01:49.984703+00:00", '
-    '"source": "systemd", "message": "Started hippocampus.service - Hippocampus web service." '
+    '"source": "systemd", "message": "Started vigreux.service - VIGREUX web service." '
     "} ] } </parameter> </function> </tool_call>"
 )
 
@@ -177,7 +177,7 @@ class TopicTest(unittest.TestCase):
         self.assertEqual([batch["input_count"] for batch in batches], [1, 6])
 
     def test_echo_rolls_back_batch_and_allows_retry(self) -> None:
-        entries = [Entry("first", 1, "boot", "systemd", "Started hippocampus.service")]
+        entries = [Entry("first", 1, "boot", "systemd", "Started vigreux.service")]
         with (
             patch.object(Ollama, "embed_many", return_value=[(1, 0)]),
             patch.object(Ollama, "chat") as chat,

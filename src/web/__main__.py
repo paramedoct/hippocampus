@@ -10,7 +10,7 @@ from web.topics import serve_topics
 
 
 def main() -> int:
-    argparse.ArgumentParser(description="Run the journal memory dashboard").parse_args()
+    argparse.ArgumentParser(description="Run the VIGREUX journal dashboard").parse_args()
     url = config.OLLAMA_URL
     if "://" not in url:
         url = f"http://{url}"

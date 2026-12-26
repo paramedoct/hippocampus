@@ -9,7 +9,7 @@ from commands import main
 
 class ServiceCommandsTest(unittest.TestCase):
     def test_status_preserves_systemctl_exit_code_without_sudo(self) -> None:
-        command = ["systemctl", "status", "hippocampus.service"]
+        command = ["systemctl", "status", "vigreux.service"]
         with (
             patch("commands.os.geteuid", return_value=1000),
             patch(
@@ -24,7 +24,7 @@ class ServiceCommandsTest(unittest.TestCase):
         for action in ("start", "stop", "enable", "disable"):
             for uid in (0, 1000):
                 prefix = ["sudo", "--"] if uid else []
-                command = [*prefix, "systemctl", action, "hippocampus.service"]
+                command = [*prefix, "systemctl", action, "vigreux.service"]
                 with (
                     self.subTest(action=action, uid=uid),
                     patch("commands.os.geteuid", return_value=uid),
@@ -41,4 +41,5 @@ class ServiceCommandsTest(unittest.TestCase):
         with patch("commands.subprocess.run") as run, redirect_stdout(output):
             self.assertEqual(main([]), 0)
         run.assert_not_called()
+        self.assertIn("usage: vigreux ", output.getvalue())
         self.assertIn("{start,status,stop,enable,disable}", output.getvalue())
