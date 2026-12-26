@@ -182,19 +182,73 @@ body:has(dialog[open]) {overflow: hidden}
 .close {margin-right: -8px}
 .close svg {width: 20px; height: 20px}
 #entries-dialog[open] {
+  --action: 32px;
+  --rail: 16px;
+  --edge: 10px;
+  --inset-x: 20px;
+  --top-space: 16px;
   display: flex;
   flex-direction: column;
   width: min(1120px, 100% - 28px);
   background: var(--bg);
+  border-color: #313844;
+  border-radius: 0;
+  overflow: hidden;
 }
-#entries-dialog .dialog-heading {padding-block: 4px}
-#entries-title {display: inline; font-size: 14px; margin-right: 6px}
-#entries-status {color: var(--muted); font-size: 13px}
+#entries-dialog::backdrop {background: rgb(3 5 10 / 83%); backdrop-filter: blur(5px)}
+#entries-dialog:has(#entries-content:focus-visible) {border-color: #596578}
+#entries-actions {
+  position: absolute;
+  top: 3px;
+  right: calc(var(--rail) + var(--edge));
+  display: flex;
+  z-index: 1;
+}
+#entries-actions button {width: var(--action); min-width: 0; height: 44px; margin: 0; color: #bec9d8}
+#entries-actions button:hover {color: white}
+#entries-actions .close svg {width: 22px; height: 22px}
+#entries-copy svg {width: 20px; height: 20px}
+#entries-copy:not(.copied) .check, #entries-copy.copied g {display: none}
+#entries-copy.copied {color: #90d6b1; opacity: 1}
+#copy-error:not(:empty) {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  white-space: nowrap;
+  padding: 6px 10px;
+  color: #ffc080;
+  background: var(--surface);
+  font-size: 13px;
+}
+#entries-dialog textarea {position: fixed; top: -1000px}
+#entries-status, #entries-more {color: var(--muted); font-size: 13px}
 #entries-content {
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 10px 16px;
-  scroll-padding-block: 10px;
+  padding-inline: var(--inset-x) calc(2 * var(--action) + var(--edge) + 6px);
+  scroll-padding-block: var(--top-space) 16px;
+  scrollbar-gutter: stable;
+  scrollbar-color: #8593a7 #1c222c;
+  outline: none;
+}
+/* Keep the text inset without shortening the scrollbar. */
+#entries-content::before, #entries-content::after {
+  content: "";
+  display: block;
+  position: sticky;
+  background: var(--bg);
+  pointer-events: none;
+}
+#entries-content::before {top: 0; height: var(--top-space)}
+#entries-content::after {bottom: 0; height: 16px}
+@supports selector(::-webkit-scrollbar) {
+  #entries-content {scrollbar-color: auto}
+  #entries-content::-webkit-scrollbar {width: var(--rail)}
+  #entries-content::-webkit-scrollbar-track {background: #1c222c}
+  #entries-content::-webkit-scrollbar-thumb {border: 2px solid #1c222c; background: #8190a6; min-height: 60px}
+  #entries-content::-webkit-scrollbar-thumb:hover {background: #acb9cd}
+  #entries-content::-webkit-scrollbar-thumb:active {background: #c7d3e4}
 }
 #entries-content ol {
   list-style: none;
@@ -205,7 +259,20 @@ body:has(dialog[open]) {overflow: hidden}
   white-space: pre-wrap;
   word-break: normal;
 }
-#entries-more {color: var(--muted)}
+@media (pointer: coarse) {
+  #entries-dialog[open] {--action: 40px; --edge: 3px}
+}
+@media (max-width: 770px) {
+  #entries-dialog[open] {--inset-x: 16px}
+}
+@media (max-width: 540px) {
+  #entries-dialog[open] {--action: 40px; --edge: 6px; --top-space: 46px}
+  #entries-actions {top: 1px}
+  #entries-content {padding-right: var(--inset-x)}
+}
+@media (max-width: 370px) {
+  #entries-dialog[open] {--inset-x: 12px}
+}
 #settings-dialog {width: min(380px, 100% - 28px)}
 #threshold {padding: 16px}
 #threshold label {justify-content: space-between}

@@ -105,46 +105,120 @@ byId("threshold").onsubmit = async event => {
   }
 };
 
+async function entryPage(path, before) {
+  const url = before ? `${path}?before=${before}` : path;
+  const response = await fetch(url, {signal: AbortSignal.timeout(6500)});
+  if (!response.ok) throw new Error();
+  const page = await response.json();
+  const lines = page.entries.reverse().map(entry => {
+    const at = new Date(entry.timestamp / 1000);
+    return `${journalDate.format(at)} ${clock.format(at)} ${entry.source}: ${entry.message || "(빈 메시지)"}`;
+  });
+  return {lines, before: page.before, total: page.total};
+}
+
+async function copyLogs(text, active) {
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      if (!active()) return;
+    }
+  }
+  // The Clipboard API is unavailable over plain HTTP on the local network.
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.readOnly = true;
+  journal.append(field);
+  try {
+    field.select();
+    if (!document.execCommand("copy")) throw new Error();
+  } finally {
+    field.remove();
+    byId("entries-content").focus({preventScroll: true});
+  }
+}
+
+journal.onclick = event => {
+  if (event.target !== journal) return;
+  const box = journal.getBoundingClientRect();
+  if (event.clientX < box.left || event.clientX > box.right ||
+      event.clientY < box.top || event.clientY > box.bottom) journal.close();
+};
+
 function showEntries(path, title) {
-  byId("entries-title").textContent = title;
+  journal.setAttribute("aria-label", title);
   const content = byId("entries-content");
   const status = byId("entries-status");
   const more = byId("entries-more");
+  const copy = byId("entries-copy");
+  const error = byId("copy-error");
   const records = document.createElement("ol");
-  content.replaceChildren(more, records);
-  let before, total;
+  const active = () => journal.open && records.isConnected;
+  content.replaceChildren(status, more, records);
+  copy.classList.remove("copied");
+  more.disabled = false;
+  error.textContent = "";
+  let before, total, feedbackTimer;
   async function load() {
     if (document.activeElement === more) content.focus({preventScroll: true});
     more.hidden = true;
+    copy.disabled = true;
     status.textContent = "원본을 불러오는 중…";
     try {
-      const response = await fetch(before ? `${path}?before=${before}` : path, {signal: AbortSignal.timeout(6500)});
-      if (!response.ok) throw new Error();
-      const page = await response.json();
-      if (!records.isConnected) return;
+      const page = await entryPage(path, before);
+      if (!active()) return;
       total ??= page.total;
       const lines = document.createDocumentFragment();
-      for (const entry of page.entries.reverse()) {
-        const at = new Date(entry.timestamp / 1000);
-        const timestamp = `${journalDate.format(at)} ${clock.format(at)}`;
-        append(lines, "li", `${timestamp} ${entry.source}: ${entry.message || "(빈 메시지)"}`);
-      }
+      for (const line of page.lines) append(lines, "li", line);
       const newest = lines.lastElementChild;
       records.prepend(lines);
       before = page.before;
-      const shown = records.childElementCount;
-      status.textContent = shown === total ? entries(total) : `${shown.toLocaleString()} / ${entries(total)}`;
-      if (!before && shown < total) status.textContent += " · 보관된 원본만 표시합니다.";
+      status.textContent = "";
+      if (!records.childElementCount) status.textContent = "보관된 원본이 없습니다.";
+      else if (!before && records.childElementCount < total) status.textContent = "보관된 원본만 표시합니다.";
       more.textContent = "이전 기록 더 보기";
       more.hidden = !before;
       newest?.scrollIntoView({block: "end"});
     } catch {
-      if (!records.isConnected) return;
+      if (!active()) return;
       status.textContent = "원본을 불러오지 못했습니다.";
       more.textContent = "다시 시도";
       more.hidden = false;
+    } finally {
+      if (active()) copy.disabled = !records.childElementCount;
     }
   }
+  copy.onclick = async () => {
+    clearTimeout(feedbackTimer);
+    copy.classList.remove("copied");
+    copy.disabled = more.disabled = true;
+    error.textContent = "";
+    try {
+      const chunks = [Array.from(records.children, item => item.textContent).join("\n")];
+      let cursor = before;
+      while (cursor) {
+        const page = await entryPage(path, cursor);
+        if (!active()) return;
+        chunks.push(page.lines.join("\n"));
+        cursor = page.before;
+      }
+      await copyLogs(chunks.reverse().join("\n"), active);
+      if (active()) copy.classList.add("copied");
+    } catch {
+      if (active()) error.textContent = "로그를 복사하지 못했습니다.";
+    } finally {
+      if (active()) {
+        copy.disabled = more.disabled = false;
+        feedbackTimer = setTimeout(() => {
+          if (!active()) return;
+          copy.classList.remove("copied");
+          error.textContent = "";
+        }, 1500);
+      }
+    }
+  };
   more.onclick = load;
   journal.showModal();
   load();

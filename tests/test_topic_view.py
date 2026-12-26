@@ -125,6 +125,24 @@ class TopicViewTest(unittest.TestCase):
                     expect(lines.last).to_have_text("Jan 01 00:00:50 wifi: <b>lost</b> 50")
                     expect(lines.last).to_be_in_viewport()
                     expect(entries.locator("b")).to_have_count(0)
+                    expect(entries.locator("h2")).to_have_count(0)
+                    expect(entries).to_have_css("border-radius", "0px")
+                    content = entries.locator("#entries-content")
+                    self.assertTrue(content.evaluate(
+                        "el => el.clientHeight === el.parentElement.clientHeight"
+                    ))
+                    page.evaluate("""() => {
+                        navigator.clipboard.writeText = async text => { window.copied = text; };
+                    }""")
+                    copy = entries.locator("#entries-copy")
+                    position = content.evaluate("el => el.scrollTop")
+                    copy.click()
+                    expect(copy.locator(".check")).to_be_visible()
+                    self.assertEqual(page.evaluate("window.copied").splitlines(), [
+                        f"Jan 01 00:00:{i:02d} wifi: <b>lost</b> {i}" for i in range(51)
+                    ])
+                    self.assertEqual(content.evaluate("el => el.scrollTop"), position)
+                    expect(lines).to_have_count(50)
                     page.click("#entries-more")
                     expect(lines).to_have_count(51)
                     expect(lines.first).to_have_text("Jan 01 00:00:00 wifi: <b>lost</b> 0")
@@ -159,6 +177,14 @@ class TopicViewTest(unittest.TestCase):
                     page.set_viewport_size({"width": 320, "height": 780})
                     detail.locator("p button").click()
                     expect(entries).to_contain_text("<b>lost</b>")
+                    self.assertTrue(content.evaluate(
+                        "el => el.clientHeight === el.parentElement.clientHeight"
+                        " && el.scrollWidth === el.clientWidth"
+                    ))
+                    self.assertTrue(copy.evaluate(
+                        "button => button.getBoundingClientRect().right <="
+                        " button.nextElementSibling.getBoundingClientRect().left"
+                    ))
                     entries.locator(".close").click()
                     self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
 
