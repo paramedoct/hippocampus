@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 from time import monotonic, time
 
@@ -38,6 +39,95 @@ def _document_input(model: str, text: str) -> str:
     if "lfm2.5-embedding-350m" in model.casefold():
         return f"document: {text}"
     return text
+
+
+def _embed_entries(
+    client: Ollama, records: Iterable[tuple[str, str]]
+) -> list[tuple[float, ...]]:
+    texts = [
+        _document_input(client.embedding_model, f"{source}: {message}")
+        for source, message in records
+    ]
+    vectors = client.embed_many(texts)
+    if len(vectors) != len(texts):
+        raise OllamaError("Missing journal embeddings")
+    return vectors
+
+
+def _observation(timestamp: int, source: str, message: str) -> dict[str, str]:
+    return {
+        "time": datetime.fromtimestamp(timestamp / 1e6, timezone.utc).isoformat(),
+        "source": source,
+        "message": message,
+    }
+
+
+def _vector_sums(rows: Iterable[sqlite3.Row]) -> dict[int, list[float]]:
+    return {row["id"]: json.loads(row["vector_sum"]) for row in rows}
+
+
+def _dot(left: Sequence[float], right: Sequence[float]) -> float:
+    return math.fsum(a * b for a, b in zip(left, right, strict=True))
+
+
+def _topic_similarities(
+    sums: dict[int, list[float]],
+) -> Iterator[tuple[int, int, float]]:
+    """Yield each nonzero pair once in input order so merges keep the first match."""
+    norms = {key: math.hypot(*values) for key, values in sums.items()}
+    nonzero = (key for key, norm in norms.items() if norm)
+    for left, right in combinations(nonzero, 2):
+        score = _dot(sums[left], sums[right]) / (norms[left] * norms[right])
+        yield left, right, score
+
+
+def _neighbors(sums: dict[int, list[float]]) -> dict[int, list[dict[str, float]]]:
+    neighbors: dict[int, list[dict[str, float]]] = {key: [] for key in sums}
+    for left, right, score in _topic_similarities(sums):
+        rounded = round(max(-1.0, min(1.0, score)), 4)
+        neighbors[left].append({"id": right, "score": rounded})
+        neighbors[right].append({"id": left, "score": rounded})
+    for matches in neighbors.values():
+        matches.sort(key=lambda item: (-item["score"], item["id"]))
+    return neighbors
+
+
+def _assign_topic(
+    db: sqlite3.Connection,
+    sums: dict[int, list[float]],
+    vector: Sequence[float],
+    timestamp: int,
+    threshold: float,
+) -> tuple[int, float | None]:
+    """Return the assigned topic and the best score before updating centroids."""
+    best = None
+    score = None
+    for topic_id, values in sums.items():
+        norm = math.hypot(*values)
+        if not norm:
+            continue
+        # The client already normalizes each incoming embedding.
+        similarity = max(-1.0, min(1.0, _dot(values, vector) / norm))
+        if score is None or similarity > score:
+            best, score = topic_id, similarity
+
+    if best is None or score is None or score < threshold:
+        best = db.execute(
+            "INSERT INTO topics(vector_sum,count,updated) VALUES(?,1,?)",
+            (json.dumps(vector), timestamp),
+        ).lastrowid
+        assert best is not None
+        sums[best] = list(vector)
+    else:
+        values = sums[best]
+        for index, value in enumerate(vector):
+            values[index] += value
+        db.execute(
+            """UPDATE topics SET vector_sum=?, count=count+1,
+               updated=max(updated,?) WHERE id=?""",
+            (json.dumps(values), timestamp, best),
+        )
+    return best, score
 
 
 class Topics:
@@ -151,44 +241,24 @@ class Topics:
         ]
         return " ".join(parts)[:1200]
 
-    def _merge_similar_topics(
-        self, db: sqlite3.Connection, threshold: float
-    ) -> int:
+    def _merge_similar_topics(self, db: sqlite3.Connection, threshold: float) -> int:
         merged = 0
         while True:
             rows = db.execute(
                 """SELECT id,vector_sum,count,updated,title,summary,summarized
                    FROM topics ORDER BY id"""
-            ).fetchall()
-            pair: tuple[sqlite3.Row, sqlite3.Row] | None = None
-            for index, left in enumerate(rows):
-                left_vector = json.loads(left["vector_sum"])
-                left_norm = math.hypot(*left_vector)
-                if not left_norm:
-                    continue
-                for right in rows[index + 1 :]:
-                    right_vector = json.loads(right["vector_sum"])
-                    right_norm = math.hypot(*right_vector)
-                    if not right_norm:
-                        continue
-                    score = math.fsum(
-                        a * b
-                        for a, b in zip(left_vector, right_vector, strict=True)
-                    ) / (left_norm * right_norm)
-                    if score >= threshold:
-                        pair = left, right
-                        break
-                if pair is not None:
+            )
+            topics = {row["id"]: row for row in rows}
+            sums = _vector_sums(topics.values())
+            for left, right, score in _topic_similarities(sums):
+                if score >= threshold:
                     break
-            if pair is None:
+            else:
                 return merged
 
-            winner, loser = pair
-            winner_vector = json.loads(winner["vector_sum"])
-            loser_vector = json.loads(loser["vector_sum"])
+            winner, loser = topics[left], topics[right]
             merged_vector = [
-                left + right
-                for left, right in zip(winner_vector, loser_vector, strict=True)
+                a + b for a, b in zip(sums[left], sums[right], strict=True)
             ]
             winner_title = winner["title"] or loser["title"]
             db.execute(
@@ -223,18 +293,13 @@ class Topics:
         with self.connect() as db:
             return self._merge_similar_topics(db, threshold)
 
-    def process_entries(
-        self,
-        client: Ollama,
-        entries: Sequence[Entry],
-        threshold: float,
-        on_compacting: Callable[[int], None] | None = None,
-    ) -> int:
-        """Commit journal inputs, centroid changes and summaries together."""
+    def _validate_assignment(self, client: Ollama, threshold: float) -> None:
         if client.embedding_model != self.model or not -1 <= threshold <= 1:
             raise ValueError("Invalid model or threshold")
+
+    def _new_entries(self, entries: Sequence[Entry]) -> list[Entry]:
         if not entries:
-            return 0
+            return []
         unique: dict[str, Entry] = {}
         for item in entries:
             unique.setdefault(item.cursor, item)
@@ -245,91 +310,70 @@ class Topics:
                 tuple(unique),
             ):
                 del unique[row["cursor"]]
-        entries = list(unique.values())
+        return list(unique.values())
+
+    def process_entries(
+        self,
+        client: Ollama,
+        entries: Sequence[Entry],
+        threshold: float,
+        on_compacting: Callable[[int], None] | None = None,
+    ) -> int:
+        """Commit journal inputs, centroid changes and summaries together."""
+        self._validate_assignment(client, threshold)
+        entries = self._new_entries(entries)
         if not entries:
             return 0
-        texts = [
-            _document_input(
-                self.model, f"{item.source}: {item.message}"
-            )
-            for item in entries
-        ]
-        vectors = client.embed_many(texts)
-        if len(vectors) != len(entries):
-            raise OllamaError("Missing journal embeddings")
+        vectors = _embed_entries(
+            client, ((item.source, item.message) for item in entries)
+        )
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            sums = {
-                row["id"]: json.loads(row["vector_sum"])
-                for row in db.execute("SELECT id, vector_sum FROM topics ORDER BY id")
-            }
-            summaries = {
-                row["id"]: row["summary"]
-                for row in db.execute("SELECT id, summary FROM topics")
-            }
+            topics = db.execute(
+                "SELECT id, vector_sum, summary FROM topics ORDER BY id"
+            ).fetchall()
+            sums = _vector_sums(topics)
+            summaries = {row["id"]: row["summary"] for row in topics}
             observations: dict[int, list[dict[str, str]]] = {}
             entry_ids: dict[int, list[int]] = {}
             for item, vector in zip(entries, vectors, strict=True):
-                best = None
-                score = None
-                for key, values in sums.items():
-                    norm = math.hypot(*values)
-                    if not norm:
-                        continue
-                    dot = math.fsum(
-                        a * b for a, b in zip(values, vector, strict=True)
-                    )
-                    similarity = max(-1.0, min(1.0, dot / norm))
-                    if score is None or similarity > score:
-                        best, score = key, similarity
-                if best is None or score is None or score < threshold:
-                    best = db.execute(
-                        "INSERT INTO topics(vector_sum,count,updated) VALUES(?,1,?)",
-                        (json.dumps(vector), item.timestamp),
-                    ).lastrowid
-                    assert best is not None
-                    sums[best] = list(vector)
-                    summaries[best] = ""
-                else:
-                    values = sums[best]
-                    for index, value in enumerate(vector):
-                        values[index] += value
-                    db.execute(
-                        """UPDATE topics SET vector_sum=?, count=count+1,
-                           updated=max(updated,?) WHERE id=?""",
-                        (json.dumps(values), item.timestamp, best),
-                    )
+                topic_id, score = _assign_topic(
+                    db, sums, vector, item.timestamp, threshold
+                )
                 entry_id = db.execute(
                     """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,score,threshold)
                        VALUES(?,?,?,?,?,?,?,?)""",
                     (
-                        item.cursor, item.timestamp, item.boot, item.source,
-                        item.message, best, score, threshold,
+                        item.cursor,
+                        item.timestamp,
+                        item.boot,
+                        item.source,
+                        item.message,
+                        topic_id,
+                        score,
+                        threshold,
                     ),
                 ).lastrowid
                 assert entry_id is not None
-                entry_ids.setdefault(best, []).append(entry_id)
-                observations.setdefault(best, []).append(
-                    {
-                        "time": datetime.fromtimestamp(
-                            item.timestamp / 1e6, timezone.utc
-                        ).isoformat(),
-                        "source": item.source,
-                        "message": item.message,
-                    }
+                entry_ids.setdefault(topic_id, []).append(entry_id)
+                observations.setdefault(topic_id, []).append(
+                    _observation(item.timestamp, item.source, item.message)
                 )
             for topic_id, items in observations.items():
                 if on_compacting is not None:
                     on_compacting(topic_id)
                 started = monotonic()
-                summary = compact_journal(client, summaries[topic_id], items)
+                summary = compact_journal(client, summaries.get(topic_id, ""), items)
                 db.execute(
                     """UPDATE topics SET summary=?,summarized=?,updated=max(updated,?)
                        WHERE id=?""",
                     (summary, entry_ids[topic_id][-1], entries[-1].timestamp, topic_id),
                 )
                 self._record_compaction(
-                    db, topic_id, entry_ids[topic_id], summary,
+                    db,
+                    topic_id,
+                    entry_ids[topic_id],
+                    summary,
                     round((monotonic() - started) * 1000, 1),
                 )
             self._merge_similar_topics(db, threshold)
@@ -381,29 +425,22 @@ class Topics:
                     )
 
     def assign(self, client: Ollama, threshold: float) -> int:
-        if client.embedding_model != self.model or not -1 <= threshold <= 1:
-            raise ValueError("Invalid model or threshold")
+        self._validate_assignment(client, threshold)
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM entries WHERE topic IS NULL ORDER BY id LIMIT ?",
+                """SELECT id,timestamp,source,message FROM entries
+                   WHERE topic IS NULL ORDER BY id LIMIT ?""",
                 (BATCH_SIZE,),
             ).fetchall()
             if not rows:
                 return 0
-            texts = [
-                _document_input(
-                    self.model, f"{r['source']}: {r['message']}"
-                )
-                for r in rows
-            ]
-            vectors = client.embed_many(texts)
-            if len(vectors) != len(rows):
-                raise OllamaError("Missing journal embeddings")
+            vectors = _embed_entries(
+                client, ((row["source"], row["message"]) for row in rows)
+            )
             db.execute("BEGIN IMMEDIATE")
-            sums = {
-                row["id"]: json.loads(row["vector_sum"])
-                for row in db.execute("SELECT id, vector_sum FROM topics ORDER BY id")
-            }
+            sums = _vector_sums(
+                db.execute("SELECT id, vector_sum FROM topics ORDER BY id")
+            )
             for row, vector in zip(rows, vectors, strict=True):
                 if (
                     db.execute(
@@ -412,36 +449,13 @@ class Topics:
                     is not None
                 ):
                     continue
-                best = None
-                score = None
-                for key, values in sums.items():
-                    norm = math.hypot(*values)
-                    if not norm:
-                        continue
-                    dot = math.fsum(a * b for a, b in zip(values, vector, strict=True))
-                    similarity = max(-1.0, min(1.0, dot / norm))
-                    if score is None or similarity > score:
-                        best, score = key, similarity
-                if best is None or score is None or score < threshold:
-                    best = db.execute(
-                        "INSERT INTO topics(vector_sum,count,updated) VALUES(?,1,?)",
-                        (json.dumps(vector), row["timestamp"]),
-                    ).lastrowid
-                    assert best is not None
-                    sums[best] = list(vector)
-                else:
-                    values = sums[best]
-                    for i, value in enumerate(vector):
-                        values[i] += value
-                    db.execute(
-                        """UPDATE topics SET vector_sum=?, count=count+1,
-                           updated=max(updated,?) WHERE id=?""",
-                        (json.dumps(values), row["timestamp"], best),
-                    )
+                topic_id, score = _assign_topic(
+                    db, sums, vector, row["timestamp"], threshold
+                )
                 db.execute(
                     "UPDATE entries SET topic=?,score=?,threshold=?,vector=? WHERE id=?",
                     (
-                        best,
+                        topic_id,
                         score,
                         threshold,
                         struct.pack(f"<{len(vector)}f", *vector),
@@ -462,22 +476,19 @@ class Topics:
                 return False
             observations = []
             entry_ids = []
+            size = 0
             for row in db.execute(
                 """SELECT id,timestamp,source,message FROM entries
                    WHERE topic=? AND id>? ORDER BY id LIMIT 32""",
                 (topic["id"], topic["summarized"]),
             ):
-                observations.append(
-                    {
-                        "time": datetime.fromtimestamp(
-                            row["timestamp"] / 1e6, timezone.utc
-                        ).isoformat(),
-                        "source": row["source"],
-                        "message": row["message"],
-                    }
+                observation = _observation(
+                    row["timestamp"], row["source"], row["message"]
                 )
+                observations.append(observation)
                 entry_ids.append(row["id"])
-                if sum(len(str(item).encode()) for item in observations) >= 3000:
+                size += len(str(observation).encode())
+                if size >= 3000:
                     break
         started = monotonic()
         summary = compact_journal(client, topic["summary"], observations)
@@ -532,81 +543,46 @@ class Topics:
             "before": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
-    def insights(self, *, compaction_limit: int = 12) -> dict[str, list[dict[str, object]]]:
+    def insights(
+        self, *, compaction_limit: int = 12
+    ) -> dict[str, list[dict[str, object]]]:
         """Return topic metadata, recent compactions, and centroid neighbors."""
         if compaction_limit < 1:
             raise ValueError("compaction_limit must be positive")
         with self.connect() as db:
             rows = db.execute(
-                """SELECT id,summary,count,updated,vector_sum,
-                          EXISTS(
-                              SELECT 1 FROM entries pending
-                              WHERE pending.topic=topics.id AND pending.id>topics.summarized
-                          ) AS pending,
-                          (
-                              SELECT count(*) FROM entries pending
-                              WHERE pending.topic=topics.id AND pending.id>topics.summarized
-                          ) AS pending_entries
-                   FROM topics ORDER BY updated DESC,id DESC"""
+                """SELECT t.id,t.summary,t.count,t.updated,t.vector_sum,
+                          (SELECT count(*) FROM entries e
+                           WHERE e.topic=t.id AND e.id>t.summarized) AS pending_entries,
+                          coalesce(c.total,0) AS compactions,c.last_compacted_at
+                   FROM topics t
+                   LEFT JOIN (
+                       SELECT topic_id,count(*) AS total,max(at) AS last_compacted_at
+                       FROM compactions GROUP BY topic_id
+                   ) c ON c.topic_id=t.id
+                   ORDER BY t.updated DESC,t.id DESC"""
             ).fetchall()
-            counts = dict(
-                db.execute(
-                    "SELECT topic_id,count(*) FROM compactions GROUP BY topic_id"
-                ).fetchall()
-            )
-            latest = dict(
-                db.execute(
-                    """SELECT topic_id,max(at) FROM compactions GROUP BY topic_id"""
-                ).fetchall()
-            )
             compacted = db.execute(
                 """SELECT id,topic_id,at,duration_ms,input_count,summary
                    FROM compactions ORDER BY id DESC LIMIT ?""",
                 (compaction_limit,),
             ).fetchall()
 
-        vectors = {
-            row["id"]: json.loads(row["vector_sum"])
+        neighbors = _neighbors(_vector_sums(rows))
+        topics = [
+            {
+                "id": row["id"],
+                "summary": sanitize_journal_summary(row["summary"]),
+                "count": row["count"],
+                "updated": row["updated"],
+                "pending": bool(row["pending_entries"]),
+                "pending_entries": row["pending_entries"],
+                "compactions": row["compactions"],
+                "last_compacted_at": row["last_compacted_at"],
+                "related": neighbors[row["id"]],
+            }
             for row in rows
-        }
-        neighbors: dict[int, list[dict[str, float]]] = {}
-        for topic_id, vector in vectors.items():
-            norm = math.hypot(*vector)
-            if not norm:
-                neighbors[topic_id] = []
-                continue
-            matches: list[dict[str, float]] = []
-            for other_id, other in vectors.items():
-                if other_id == topic_id:
-                    continue
-                other_norm = math.hypot(*other)
-                if not other_norm:
-                    continue
-                score = math.fsum(
-                    left * right for left, right in zip(vector, other, strict=True)
-                ) / (norm * other_norm)
-                matches.append(
-                    {"id": other_id, "score": round(max(-1.0, min(1.0, score)), 4)}
-                )
-            neighbors[topic_id] = sorted(
-                matches, key=lambda item: (-item["score"], item["id"])
-            )
-
-        topics = []
-        for row in rows:
-            topics.append(
-                {
-                    "id": row["id"],
-                    "summary": sanitize_journal_summary(row["summary"]),
-                    "count": row["count"],
-                    "updated": row["updated"],
-                    "pending": bool(row["pending"]),
-                    "pending_entries": row["pending_entries"],
-                    "compactions": counts.get(row["id"], 0),
-                    "last_compacted_at": latest.get(row["id"]),
-                    "related": neighbors.get(row["id"], []),
-                }
-            )
+        ]
         return {
             "topics": topics,
             "compactions": [

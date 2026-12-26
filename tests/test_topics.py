@@ -132,6 +132,50 @@ class TopicTest(unittest.TestCase):
                 2,
             )
 
+    def test_direct_and_legacy_processing_agree_on_ties_and_model_inputs(self) -> None:
+        legacy = Topics(self.store.path.with_name("legacy.db"), "embed")
+        entries = [
+            Entry("a", 1, "boot", "wifi", "down"),
+            Entry("b", 2, "boot", "disk", "ready"),
+            Entry("c", 3, "boot", "wifi", "up"),
+        ]
+        diagonal = 2**-0.5
+        with (
+            patch.object(
+                Ollama,
+                "embed_many",
+                return_value=[(1, 0), (0, 1), (diagonal, diagonal)],
+            ) as embed,
+            patch.object(
+                Ollama, "chat", return_value=Reply('{"summary":"done"}', 1)
+            ) as chat,
+        ):
+            self.store.process_entries(self.client, entries, diagonal)
+            legacy.enqueue(entries)
+            legacy.migrate_legacy(self.client, diagonal)
+
+        self.assertEqual(embed.call_count, 2)
+        self.assertEqual(embed.call_args_list[0], embed.call_args_list[1])
+        self.assertEqual(chat.call_count, 4)
+        self.assertEqual(chat.call_args_list[:2], chat.call_args_list[2:])
+        for store in (self.store, legacy):
+            with store.connect() as db:
+                rows = db.execute("SELECT topic,score FROM entries ORDER BY id")
+                self.assertEqual(
+                    [tuple(row) for row in rows], [(1, None), (2, 0), (1, diagonal)]
+                )
+
+    def test_legacy_summary_includes_the_entry_crossing_the_byte_limit(self) -> None:
+        entries = [Entry(str(i), i, "boot", "wifi", "x" * 500) for i in range(7)]
+        self.store.enqueue(entries)
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0)] * len(entries)),
+            patch.object(Ollama, "chat", return_value=Reply('{"summary":"done"}', 1)),
+        ):
+            self.store.migrate_legacy(self.client, 0.5)
+        batches = self.store.insights()["compactions"]
+        self.assertEqual([batch["input_count"] for batch in batches], [1, 6])
+
     def test_echo_rolls_back_batch_and_allows_retry(self) -> None:
         entries = [Entry("first", 1, "boot", "systemd", "Started hippocampus.service")]
         with (
@@ -308,3 +352,17 @@ class TopicTest(unittest.TestCase):
         self.assertEqual(json.loads(row["vector_sum"]), [2.8, 0.6])
         self.assertEqual(row["count"], 3)
         self.assertEqual(row["summary"], "older newer")
+
+    def test_neighbors_skip_zero_vectors_and_break_ties_by_id(self) -> None:
+        with self.store.connect() as db:
+            db.executemany(
+                "INSERT INTO topics(vector_sum,count,updated) VALUES(?,1,1)",
+                [("[1,0]",), ("[0,1]",), ("[0,-1]",), ("[0,0]",)],
+            )
+        topics = self.store.insights()["topics"]
+        related = {topic["id"]: topic["related"] for topic in topics}
+        self.assertEqual(related[4], [])
+        self.assertEqual(related[1], [{"id": 2, "score": 0}, {"id": 3, "score": 0}])
+        self.assertEqual(related[2], [{"id": 1, "score": 0}, {"id": 3, "score": -1}])
+        self.assertEqual(self.store.merge_similar_topics(0), 1)
+        self.assertEqual([t["id"] for t in self.store.insights()["topics"]], [4, 3, 1])
