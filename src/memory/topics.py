@@ -6,7 +6,7 @@ import json
 import math
 import sqlite3
 import struct
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,7 +14,6 @@ from pathlib import Path
 from time import monotonic, time
 
 from memory.compaction import compact_journal, sanitize_journal_summary
-from memory.store import MemoryStore
 from ollama_client import Ollama, OllamaError
 
 
@@ -30,9 +29,15 @@ class Entry:
 # Keep journal batches below the model context budget while avoiding excessive
 # one-topic compaction calls for a large backlog.
 BATCH_SIZE = 128
-IGNORED_SOURCES = frozenset(
-    {"ollama"}
-)
+IGNORED_SOURCES = frozenset({"ollama"})
+
+
+def _document_input(model: str, text: str) -> str:
+    if model.split(":", 1)[0] == "embeddinggemma":
+        return f"title: none | text: {text}"
+    if "lfm2.5-embedding-350m" in model.casefold():
+        return f"document: {text}"
+    return text
 
 
 class Topics:
@@ -92,7 +97,8 @@ class Topics:
 
     def cursor(self) -> str | None:
         with self.connect() as db:
-            return db.execute("SELECT cursor FROM progress").fetchone()[0]
+            cursor: str | None = db.execute("SELECT cursor FROM progress").fetchone()[0]
+            return cursor
 
     def mark_checked(self) -> None:
         with self.connect() as db:
@@ -101,7 +107,7 @@ class Topics:
     def migrate_legacy(self, client: Ollama, threshold: float) -> int:
         """Finish only the outstanding work from the staged pipeline."""
         with self.connect() as db:
-            count = db.execute(
+            count: int = db.execute(
                 """SELECT (SELECT count(*) FROM entries WHERE topic IS NULL)
                           + (SELECT count(*) FROM topics t JOIN entries e
                              ON e.topic=t.id AND e.id>t.summarized)"""
@@ -243,7 +249,7 @@ class Topics:
         if not entries:
             return 0
         texts = [
-            MemoryStore._document_input(
+            _document_input(
                 self.model, f"{item.source}: {item.message}"
             )
             for item in entries
@@ -344,7 +350,7 @@ class Topics:
             )
             db.execute("UPDATE progress SET cursor=?", (entries[-1].cursor,))
 
-    def prune_sources(self, sources: Sequence[str] = IGNORED_SOURCES) -> int:
+    def prune_sources(self, sources: Iterable[str] = IGNORED_SOURCES) -> int:
         """Remove self-generated logs and rebuild topic assignments once."""
         values = tuple(dict.fromkeys(sources))
         if not values:
@@ -385,7 +391,7 @@ class Topics:
             if not rows:
                 return 0
             texts = [
-                MemoryStore._document_input(
+                _document_input(
                     self.model, f"{r['source']}: {r['message']}"
                 )
                 for r in rows
@@ -563,13 +569,13 @@ class Topics:
             row["id"]: json.loads(row["vector_sum"])
             for row in rows
         }
-        neighbors: dict[int, list[dict[str, object]]] = {}
+        neighbors: dict[int, list[dict[str, float]]] = {}
         for topic_id, vector in vectors.items():
             norm = math.hypot(*vector)
             if not norm:
                 neighbors[topic_id] = []
                 continue
-            matches = []
+            matches: list[dict[str, float]] = []
             for other_id, other in vectors.items():
                 if other_id == topic_id:
                     continue

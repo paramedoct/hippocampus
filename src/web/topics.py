@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 
 from memory.journal import pending_count, read
-from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Topics
+from memory.topics import BATCH_SIZE, Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 from web.server import ASSETS, STATIC, BaseHandler, BaseServer
@@ -45,7 +45,7 @@ def save_minimum(path: Path, score: float) -> None:
 class Monitor:
     def __init__(self, path: Path, client: Ollama, minimum: float) -> None:
         self.store = Topics(path, client.embedding_model)
-        self.store.prune_sources(IGNORED_SOURCES)
+        self.store.prune_sources()
         self.store.sanitize_summaries()
         self.client = client
         self.settings = path.with_suffix(".settings.json")

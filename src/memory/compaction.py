@@ -2,59 +2,15 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
-from zoneinfo import ZoneInfo
 
-from memory.types import SourceTurn
-from ollama_client import Message, Ollama, OllamaError
+from ollama_client import Ollama, OllamaError
 
-_PROMPT = "과거 대화를 회상하는 기록자다. user = 사용자, assistant = 나. 지금 새로 답하거나 조언하지 않는다."
-_SUMMARY_REQUEST = (
-    "위 대화 전체와 그 안에서 불러온 과거 기억을 함께 한국어 한 문단으로 요약해 줘. "
-    "과거 기억은 배경 자료로 읽고, 이번 대화에서 명시적으로 정정한 내용은 반영해. "
-    "“사용자는”으로 시작해 사용자가 직접 말한 내용과 질문을 먼저 적고, "
-    "“나는”으로 내가 했던 답변을 과거형으로 적어. "
-    "인물, 날짜, 장소, 수치와 조건을 살리고 조언과 실제 행동을 구분해. "
-    "기억할 내용이 없으면 빈 문자열을 써."
-)
 _FORMAT = {
     "type": "object",
     "properties": {"summary": {"type": "string"}},
     "required": ["summary"],
     "additionalProperties": False,
 }
-
-
-def compact_passages(
-    ollama: Ollama, turns: Sequence[tuple[SourceTurn, str | None]], zone: ZoneInfo
-) -> list[str]:
-    if not turns:
-        return []
-    messages: list[Message] = [{"role": "system", "content": _PROMPT}]
-    for turn, answer in turns:
-        messages.extend(turn.recalled_context)
-        messages.append({"role": "user", "content": turn.text})
-        if answer is not None:
-            messages.append({"role": "assistant", "content": answer})
-    messages.append({"role": "user", "content": _SUMMARY_REQUEST})
-    size = len(json.dumps(messages, ensure_ascii=False).encode())
-    context_tokens = max(4096, size + 2048)
-    reply = ollama.chat(
-        messages,
-        temperature=0,
-        response_format=_FORMAT,
-        think=True,
-        generation_options={
-            "temperature": 0,
-            "repeat_penalty": 1.0,
-            "num_ctx": context_tokens,
-            "num_predict": -1,
-        },
-    )
-    if reply.done_reason == "length":
-        raise OllamaError("Incomplete summary")
-    summary = _parse_summary(reply.text)
-    return [summary] if summary else []
 
 
 def _parse_summary(text: str) -> str:
@@ -68,12 +24,6 @@ def _parse_summary(text: str) -> str:
     if not isinstance(summary, str):
         raise OllamaError("Invalid summary")
     return summary.strip()
-
-
-def compact_dialogue(
-    ollama: Ollama, turns: Sequence[tuple[SourceTurn, str | None]], zone: ZoneInfo
-) -> str:
-    return "\n".join(compact_passages(ollama, turns, zone))
 
 
 JOURNAL_PROMPT = (
@@ -123,7 +73,6 @@ def compact_journal(
                 + "\nsummary 필드에는 한국어 문장만 작성하세요. 서비스 이름과 오류 코드는 원문 그대로 남기세요.",
             },
         ],
-        temperature=0,
         response_format=_FORMAT,
         think=False,
         generation_options={
