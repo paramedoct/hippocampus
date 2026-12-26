@@ -1,94 +1,108 @@
 <!doctype html>
-<html lang="en">
+<html lang="ko">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Hippocampus · Memory</title>
+  <title>저널 요약 · hippocampus</title>
+  <link rel="preload" as="font" href="/vendor/PretendardVariable.woff2" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/app.css">
   <script src="/hud.js" defer></script>
   <script src="/topics.js" defer></script>
 </head>
 <body>
-  <main class="workspace">
-    <section class="panel memory-panel" aria-labelledby="memory-heading">
-      <h1 id="memory-heading" class="visually-hidden">Memory</h1>
-      <div id="memory-tools">
-        <input id="memory-search" type="search" aria-label="Search topics" placeholder="Search topics…">
-        <button id="memory-order" type="button" aria-label="Oldest first" aria-pressed="false" title="Newest first · Show oldest first">
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <path d="M3 6h10M3 12h7M3 18h4"/>
-            <path class="direction" d="M17 4v16m-4-4 4 4 4-4"/>
-          </svg>
-        </button>
-      </div>
-      <div id="view-memory" class="memory-view" tabindex="0">
-        <header class="memory-heading">
-          <h3>Consolidation Queue <span id="queue-count"></span></h3>
-        </header>
-        <div id="consolidation-queue"></div>
-        <div id="topics" class="memory-list"></div>
-      </div>
-    </section>
-    <section class="panel inspector" aria-labelledby="inspect-heading">
-      <header class="panel-heading">
-        <div class="hud-heading">
-          <div class="hud-title">
-            <h2 id="inspect-heading">Memory HUD</h2>
-            <span id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>Connecting</span></span>
-            <button id="close-memory" type="button" aria-label="Close details">×</button>
-          </div>
-          <div class="hud-models">
-            <div id="model">-</div>
-            <div id="embedding-model">-</div>
-          </div>
-          <dl class="host-metrics">
-            <dt>RAM</dt><dd id="host-ram">-</dd>
-            <dt>SD</dt><dd id="host-sd">-</dd>
-            <dt>CPU</dt><dd id="host-temp">-</dd>
-            <dt>PMIC</dt><dd id="host-pmic">-</dd>
-          </dl>
+  <header>
+    <div class="vitals wrap">
+      <button id="monitor" aria-expanded="false" aria-controls="metrics" aria-label="요약 대기 및 모니터링" aria-describedby="pending">
+        <span>요약 대기 <b id="pending">–</b></span>
+        <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <span>RAM <b id="host-ram">–</b></span>
+      <span>SD <b id="host-sd">–</b></span>
+      <span>CPU <b id="host-temp">–</b></span>
+      <span>PMIC <b id="host-pmic">–</b></span>
+      <button id="settings" aria-label="설정" aria-haspopup="dialog" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m9.5 4 .6-2h3.8l.6 2 2.2 1.3 2.1-.5 1.9 3.3-1.5 1.6v2.6l1.5 1.6-1.9 3.3-2.1-.5-2.2 1.3-.6 2h-3.8l-.6-2-2.2-1.3-2.1.5-1.9-3.3 1.5-1.6V9.7L3.3 8.1l1.9-3.3 2.1.5Z" transform="translate(0 1)"/>
+          <circle cx="12" cy="12" r="3.2"/>
+        </svg>
+      </button>
+    </div>
+    <aside class="wrap" id="metrics" aria-labelledby="monitor" hidden>
+      <dl>
+        <dt>연결 상태</dt><dd id="connection">연결 중</dd>
+        <dt>현재 작업</dt><dd id="work">–</dd>
+        <dt>요약 대기</dt><dd id="queue">–</dd>
+      </dl>
+      <dl>
+        <dt>요약 모델</dt><dd id="model">–</dd>
+        <dt>임베딩 모델</dt><dd id="embedding-model">–</dd>
+        <dt>최소 유사도</dt><dd id="current-score">–</dd>
+      </dl>
+      <div id="consolidation-queue" hidden></div>
+    </aside>
+  </header>
+  <main class="wrap">
+    <section aria-label="저널 요약">
+      <p id="alert" role="alert" hidden></p>
+      <nav aria-label="토픽 목록 도구">
+        <h2 id="day"></h2>
+        <p id="total" aria-live="polite"></p>
+        <div id="tools">
+          <button id="search" aria-label="요약 검색" aria-expanded="false" aria-controls="query">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.6" cy="10.6" r="7.4"/><path d="m16 16 5 5"/></svg>
+          </button>
+          <button id="sort">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h10M3 12h7M3 18h4M18 4v16m-4-4 4 4 4-4"/></svg>
+            <span>최신순</span>
+          </button>
         </div>
-      </header>
-      <div class="inspection-content" id="topic-detail">
-        <details class="recall-tuning">
-          <summary>Recall settings</summary>
-          <form id="threshold">
-            <label>Minimum similarity <input id="minimum" type="number" required min="-1" max="1" step="any"></label>
-            <button class="pill follow" type="submit">Save settings</button>
-            <p id="feedback" role="status"></p>
-          </form>
+        <div id="query" hidden>
+          <input type="search" aria-label="요약 검색" placeholder="요약 검색" autocomplete="off">
+          <button aria-label="검색 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+        </div>
+      </nav>
+      <p id="status" hidden></p>
+      <div id="feed"></div>
+      <template id="row">
+        <details>
+          <summary>
+            <time></time>
+            <span class="pin" aria-hidden="true"></span>
+            <span class="text"></span>
+            <button type="button" class="logs" aria-haspopup="dialog"></button>
+            <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <div class="extra"></div>
         </details>
-        <section class="topic-insights" aria-live="polite">
-          <header class="memory-heading">
-            <h3 id="topic-inspector-title">Topic details</h3>
-          </header>
-          <p id="topic-inspector-summary" class="topic-summary empty-state">Select a topic to inspect it.</p>
-          <dl class="topic-facts">
-            <dt><label for="topic-entry-count">Entries</label></dt>
-            <dd><button id="topic-entry-count" class="entry-link" type="button" aria-haspopup="dialog" disabled>-</button></dd>
-            <dt>Compactions</dt><dd id="topic-compaction-count">-</dd>
-            <dt>Last compacted</dt><dd id="topic-last-compacted">-</dd>
-          </dl>
-          <h4>Embedding neighbors</h4>
-          <ul id="topic-related" class="topic-related"><li class="empty-state">-</li></ul>
-          <h4>Recent compactions</h4>
-          <div id="topic-compactions" class="topic-compactions"><p class="empty-state">-</p></div>
-        </section>
-      </div>
+      </template>
     </section>
   </main>
-  <dialog id="memory-dialog" aria-labelledby="inspect-heading"></dialog>
   <dialog id="entries-dialog" aria-labelledby="entries-title">
-    <header class="panel-heading">
-      <div>
-        <h2 id="entries-title"></h2>
-        <p id="entries-status" class="memory-meta" role="status"></p>
-      </div>
-      <form method="dialog" class="detail-actions"><button autofocus>Close</button></form>
-    </header>
+    <div class="dialog-heading">
+      <h2 id="entries-title">저널 원본</h2>
+      <button type="button" class="close" aria-label="원본 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
     <div id="entries-content" tabindex="0"></div>
-    <button id="entries-more" type="button" class="entry-link" hidden>Load older entries</button>
+    <footer>
+      <span id="entries-status" role="status"></span>
+      <button id="entries-more" hidden>이전 기록 더 보기</button>
+    </footer>
+  </dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-heading">
+      <h2 id="settings-title">토픽 설정</h2>
+      <button type="button" class="close" aria-label="설정 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+    <form id="threshold">
+      <label for="minimum">최소 유사도 <span>−1 ~ 1</span></label>
+      <input id="minimum" type="number" min="-1" max="1" step="any" required aria-describedby="merge-note">
+      <p id="merge-note">저장하면 기준을 충족하는 기존 토픽이 즉시 합쳐집니다. 값을 다시 높여도 합쳐진 토픽은 분리되지 않습니다.</p>
+      <footer>
+        <span id="feedback" role="status"></span>
+        <button type="submit" id="save" disabled>저장</button>
+      </footer>
+    </form>
   </dialog>
 </body>
 </html>

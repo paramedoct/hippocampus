@@ -1,308 +1,297 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const search = byId("memory-search");
+const query = document.querySelector("#query input");
 const minimum = byId("minimum");
-const list = byId("topics");
-const panel = byId("topic-detail");
-const queuePanel = byId("consolidation-queue");
-const queueCount = byId("queue-count");
+const settings = byId("settings-dialog");
+const journal = byId("entries-dialog");
+const day = new Intl.DateTimeFormat("ko-KR", {month:"long", day:"numeric", weekday:"short"});
+const minute = new Intl.DateTimeFormat("ko-KR", {timeStyle:"short", hourCycle:"h23"});
+const entries = count => Number.isFinite(count) ? `${count.toLocaleString()}건` : "–";
+const clock = new Intl.DateTimeFormat("ko-KR", { timeStyle: "medium", hourCycle: "h23" });
+const stamp = new Intl.DateTimeFormat("ko-KR", {
+  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const duration = ms => Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}초` : "–";
 let topics = [];
 let compactions = [];
-let selected = null;
-let dirty = false;
-let lastProcessing = null;
+let oldest = false;
+let lastContent;
+let score;
+let saving = false;
 
-function node(tag, text, style = "") {
-  const el = document.createElement(tag);
-  el.textContent = text;
-  el.className = style;
-  return el;
+function connection(label, state) {
+  const node = byId("connection");
+  node.dataset.state = state;
+  node.textContent = label;
+  byId("alert").hidden = state !== "error";
+  byId("alert").textContent = state === "error" ? label : "";
 }
 
-async function request(path, options = {}) {
-  const response = await fetch(path, { signal: AbortSignal.timeout(5000), ...options });
-  if (!response.ok) throw new Error("Request failed");
-  return response.json();
+function monitor(data) {
+  const work = data.processing;
+  if (data.error) connection(data.error, "error");
+  else connection("연결됨", "ready");
+
+  renderHostMetrics(data.host_metrics);
+  byId("model").textContent = displayModelName(data.model);
+  byId("embedding-model").textContent = displayModelName(data.embedding_model);
+  if (!saving) setScore(data.min_score);
+
+  let task = "대기 중";
+  if (data.error) task = "일시 중지";
+  else if (work.topic_id) task = `요약 중 #${work.topic_id}`;
+  else if (work.batch_entries) task = `처리 중 · ${entries(work.batch_entries)}`;
+  byId("work").textContent = task;
+  const queued = data.topics.filter(topic => topic.pending);
+  const remaining = work.consolidation_remaining || queued.reduce((n, t) => n + t.pending_entries, 0);
+  byId("pending").textContent = entries(remaining);
+  byId("queue").textContent = `토픽 ${queued.length}개 · 로그 ${entries(remaining)}`;
 }
 
-const entriesDialog = byId("entries-dialog");
-const entryClock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium" });
+function append(parent, tag, text) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+
+for (const button of document.querySelectorAll(".close")) {
+  button.onclick = () => button.closest("dialog").close();
+}
+
+function setScore(value) {
+  score = value;
+  byId("settings").disabled = !Number.isFinite(score);
+  byId("current-score").textContent = String(score);
+  byId("save").disabled = saving || minimum.valueAsNumber === score;
+}
+
+byId("settings").onclick = () => {
+  minimum.value = score;
+  byId("feedback").textContent = "";
+  byId("save").disabled = true;
+  settings.showModal();
+  minimum.focus();
+  minimum.select();
+};
+minimum.oninput = () => {
+  byId("feedback").textContent = "";
+  byId("save").disabled = minimum.valueAsNumber === score;
+};
+byId("threshold").onsubmit = async event => {
+  event.preventDefault();
+  if (saving || minimum.valueAsNumber === score) return;
+  const value = minimum.valueAsNumber;
+  saving = true;
+  minimum.disabled = byId("save").disabled = true;
+  byId("feedback").textContent = "저장 중…";
+  try {
+    const response = await fetch("/api/recall/settings", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({min_score: value}), signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    setScore(result.min_score);
+    byId("feedback").textContent = "저장했습니다.";
+  } catch {
+    byId("feedback").textContent = "저장 결과를 확인할 수 없습니다.";
+  } finally {
+    saving = false;
+    minimum.disabled = false;
+    byId("save").disabled = minimum.valueAsNumber === score;
+  }
+};
 
 function showEntries(path, title) {
+  byId("entries-title").textContent = title;
   const content = byId("entries-content");
   const status = byId("entries-status");
   const more = byId("entries-more");
-  const records = node("ol", "");
+  const records = document.createElement("ol");
   content.replaceChildren(records);
   content.scrollTop = 0;
-  byId("entries-title").textContent = title;
-  let before = null;
-  let total;
+  let before, total;
   async function load() {
     more.hidden = true;
-    status.textContent = "Loading entries…";
+    status.textContent = "원본을 불러오는 중…";
     try {
-      const page = await request(before ? `${path}?before=${before}` : path);
+      const response = await fetch(before ? `${path}?before=${before}` : path, {signal: AbortSignal.timeout(6500)});
+      if (!response.ok) throw new Error();
+      const page = await response.json();
       if (!records.isConnected) return;
       total ??= page.total;
       for (const entry of page.entries) {
-        const date = new Date(entry.timestamp / 1000);
-        const row = node("li", "");
-        row.append(
-          node("time", `${memoryDate.format(date)} · ${entryClock.format(date)}`, "memory-meta"),
-          node("strong", entry.source),
-          node("p", entry.message || "[empty message]"),
-        );
-        records.append(row);
+        const at = new Date(entry.timestamp / 1000);
+        const li = append(records, "li", "");
+        append(li, "time", at.toLocaleDateString("ko-KR") + " " + clock.format(at)).dateTime = at.toISOString();
+        append(li, "strong", entry.source);
+        append(li, "p", entry.message || "(빈 메시지)");
       }
       before = page.before;
       const shown = records.childElementCount;
-      status.textContent = `${shown} of ${total} · Newest first`;
-      if (!before && shown < total) status.textContent += " · Earlier entries were not retained.";
-      more.textContent = "Load older entries";
+      status.textContent = `전체 ${entries(total)} 중 ${entries(shown)} · 최신순`;
+      if (!before && shown < total) status.textContent += " · 보관된 원본만 표시합니다.";
+      more.textContent = "이전 기록 더 보기";
       more.hidden = !before;
     } catch {
       if (!records.isConnected) return;
-      status.textContent = "Unable to load entries.";
-      more.textContent = "Retry";
+      status.textContent = "원본을 불러오지 못했습니다.";
+      more.textContent = "다시 시도";
       more.hidden = false;
     }
   }
   more.onclick = load;
-  entriesDialog.showModal();
+  journal.showModal();
   load();
 }
 
-function entryButton(count, open) {
-  const button = node("button", `${count} ${count === 1 ? "entry" : "entries"}`, "entry-link");
+function rawButton(button, scope, id, count, title) {
   button.type = "button";
+  button.classList.add("raw");
+  button.textContent = entries(count);
   button.setAttribute("aria-haspopup", "dialog");
-  button.onclick = open;
-  return button;
+  button.setAttribute("aria-label", `${title} ${entries(count)} 보기`);
+  button.title = "저널 원본 보기";
+  button.onclick = () => showEntries(`/api/${scope}/${id}/entries`, title);
 }
 
-function showTopicEntries(id) {
-  showEntries(`/api/topics/${id}/entries`, `Topic #${id} · Journal entries`);
-}
+function row(topic, open) {
+  const item = byId("row").content.firstElementChild.cloneNode(true);
+  item.dataset.id = topic.id;
+  item.open = open;
+  const at = new Date(topic.updated / 1000);
+  const time = item.querySelector("time");
+  time.dateTime = at.toISOString();
+  time.textContent = minute.format(at);
+  const logs = item.querySelector(".logs");
+  rawButton(logs, "topics", topic.id, topic.count, `토픽 #${topic.id} · 저널 원본`);
+  const text = item.querySelector(".text");
+  if (topic.pending) append(text, "span", `대기 ${entries(topic.pending_entries)}`).className = "pending";
+  text.append(topic.summary || "첫 요약 대기 중");
 
-function render() {
-  const query = search.value.trim().toLowerCase();
-  const rows = topics.filter(t =>
-    `${t.summary} ${t.id} ${t.count}`.toLowerCase().includes(query));
-  if (memoryOrder.getAttribute("aria-pressed") === "true") rows.reverse();
-  const active = rows.find(t => t.id === selected) || rows[0];
-  selected = active?.id;
-
-  list.replaceChildren();
-  const days = new Map();
-  for (const topic of rows) {
-    const date = new Date(topic.updated / 1000);
-    const day = memoryDate.format(date);
-    if (!days.has(day)) {
-      const section = node("section", "", "memory-day");
-      section.append(node("h3", day));
-      days.set(day, section);
-      list.append(section);
+  const extra = item.querySelector(".extra");
+  const last = topic.last_compacted_at;
+  const recent = last ? `최근 요약 ${new Date(last * 1000).toLocaleString("ko-KR")}` : "요약 이력 없음";
+  const meta = append(extra, "p", `#${topic.id} · `);
+  const source = append(meta, "button", "");
+  rawButton(source, "topics", topic.id, topic.count, `토픽 #${topic.id} · 저널 원본`);
+  source.prepend("저널 원본 ");
+  meta.append(` · 요약 ${topic.compactions}회 · ${recent}`);
+  if (topic.related.length) {
+    append(extra, "h3", "유사 토픽");
+    for (const match of topic.related.slice(0, 5)) {
+      const other = topics.find(t => t.id === match.id);
+      append(extra, "p", `#${match.id} · ${match.score.toFixed(4)}　${other?.summary || ""}`);
     }
-    const row = node("div", "", "memory-record topic-row");
-    row.classList.toggle("selected", topic.id === selected);
-    const summary = node("button", topic.summary || `Topic #${topic.id}`, "memory-summary");
-    summary.setAttribute("aria-pressed", String(topic.id === selected));
-    function select() {
-      selected = topic.id;
-      const previous = list.querySelector(".selected");
-      previous?.classList.remove("selected");
-      previous?.querySelector(".memory-summary").setAttribute("aria-pressed", "false");
-      row.classList.add("selected");
-      summary.setAttribute("aria-pressed", "true");
-      renderTopicDetail(topic);
-    }
-    summary.onclick = () => {
-      select();
-      openInspector();
-    };
-    const body = node("div", "");
-    const meta = node("div", "", "memory-meta");
-    meta.append(entryButton(topic.count, () => {
-      select();
-      showTopicEntries(topic.id);
-    }), ` · ${topic.compactions} compactions`);
-    body.append(summary, meta);
-    row.append(node("time", memoryClock.format(date)), body);
-    days.get(day).append(row);
   }
-  if (!rows.length) list.append(node("p", query ? "No matching topics." : "Waiting for journal entries…", "empty-state"));
-  renderQueue();
-  renderTopicDetail(topics.find(t => t.id === selected));
+  for (const entry of compactions.filter(c => c.topic_id === topic.id)) {
+    const heading = append(extra, "h3", `${stamp.format(entry.at * 1000)} · `);
+    const source = append(heading, "button", "");
+    rawButton(source, "compactions", entry.id, entry.input_count, `요약 #${entry.id} · 저널 원본`);
+    source.prepend("원본 ");
+    heading.append(` · ${duration(entry.duration_ms)}`);
+    append(extra, "p", entry.summary);
+  }
+  return item;
 }
 
 function renderQueue() {
-  const queued = topics.filter(topic => topic.pending);
-  const remaining = Number(lastProcessing?.consolidation_remaining || 0);
-  queueCount.textContent = remaining
-    ? `${remaining} entries remaining`
-    : queued.length ? `${queued.length} topics` : "";
-  queuePanel.replaceChildren();
-  for (const topic of queued) {
-    const row = node("button", "", "queue-row");
-    row.type = "button";
-    row.dataset.id = topic.id;
-    row.setAttribute("aria-pressed", String(topic.id === selected));
-    const info = node("span", "", "queue-info");
-    info.append(
-      node("span", topic.summary || `Topic #${topic.id}`, "queue-preview"),
-      node("span", `${topic.pending_entries} entries remaining · ${topic.count} total`, "memory-meta"),
-    );
-    const processing = topic.id === lastProcessing?.topic_id;
-    const badge = node("span", processing ? "Processing" : "Queued", "memory-badge");
-    badge.dataset.state = processing ? "processing" : "queued";
-    row.append(node("time", memoryClock.format(new Date(topic.updated / 1000))), info, badge);
-    row.onclick = () => {
-      selected = topic.id;
-      search.value = "";
-      render();
-      openInspector();
+  const queue = byId("consolidation-queue");
+  queue.replaceChildren();
+  for (const topic of topics.filter(t => t.pending)) {
+    const button = append(queue, "button", `#${topic.id} · 대기 ${entries(topic.pending_entries)} · ${topic.summary || "첫 요약 대기 중"}`);
+    button.onclick = () => {
+      if (!byId("query").hidden) search(false);
+      const row = byId("feed").querySelector(`details[data-id="${topic.id}"]`);
+      row.open = true;
+      row.querySelector("summary").focus();
     };
-    queuePanel.append(row);
   }
-  const activeEntries = Number(lastProcessing?.batch_entries || 0);
-  if (activeEntries || remaining) {
-    const row = node("div", "", "queue-row queue-current");
-    const info = node("span", "", "queue-info");
-    info.append(
-      node("span", activeEntries ? "Current journal batch" : "Waiting journal entries", "queue-preview"),
-      node("span", `${activeEntries || remaining} entries ${activeEntries ? "in progress" : "waiting"}`, "memory-meta"),
-    );
-    const badge = node("span", activeEntries ? "Processing" : "Queued", "memory-badge");
-    badge.dataset.state = activeEntries ? "processing" : "queued";
-    row.append(info, badge);
-    queuePanel.prepend(row);
-  }
-  if (!queued.length && !activeEntries && !remaining) {
-    queuePanel.append(node("p", "Queue is empty.", "empty-state"));
-  }
+  queue.hidden = !queue.childElementCount;
 }
 
-function formatTimestamp(value) {
-  if (!Number.isFinite(Number(value))) return "-";
-  return `${memoryDate.format(new Date(Number(value) * 1000))} · ${memoryClock.format(new Date(Number(value) * 1000))}`;
-}
-
-function renderTopicDetail(topic) {
-  byId("topic-inspector-title").textContent = topic ? `Topic #${topic.id}` : "Topic details";
-  byId("topic-inspector-summary").textContent = topic?.summary || "Select a topic to inspect it.";
-  byId("topic-entry-count").textContent = topic ? topic.count : "-";
-  byId("topic-entry-count").disabled = !topic;
-  byId("topic-entry-count").onclick = topic ? () => showTopicEntries(topic.id) : null;
-  byId("topic-compaction-count").textContent = topic ? topic.compactions : "-";
-  byId("topic-last-compacted").textContent = formatTimestamp(topic?.last_compacted_at);
-
-  const related = byId("topic-related");
-  related.replaceChildren();
-  if (!topic?.related?.length) {
-    related.append(node("li", topic ? "No other topic to compare." : "-", "empty-state"));
-  } else {
-    for (const match of topic.related.slice(0, 5)) {
-      const other = topics.find(item => item.id === match.id);
-      const row = node("li", "", "topic-related-row");
-      row.append(
-        node("span", `Topic #${match.id}`, "topic-related-name"),
-        node("span", other?.summary || "Unknown topic", "topic-related-summary"),
-        node("strong", Number(match.score).toFixed(4), "topic-related-score"),
-      );
-      related.append(row);
+function render() {
+  const count = topics.reduce((sum, t) => sum + t.count, 0);
+  byId("total").textContent = `토픽 ${topics.length}개 · 로그 ${count.toLocaleString()}건`;
+  const term = query.value.trim().toLowerCase();
+  const visible = topics.filter(t => `${t.summary} #${t.id} ${t.count}`.toLowerCase().includes(term));
+  if (oldest) visible.reverse();
+  const open = new Set(Array.from(document.querySelectorAll("details[open]"), item => item.dataset.id));
+  const focus = document.activeElement.closest("details")?.dataset.id;
+  const groups = new Map();
+  let focused;
+  for (const topic of visible) {
+    const date = new Date(topic.updated / 1000);
+    const label = date.getFullYear() === new Date().getFullYear()
+      ? day.format(date) : `${date.getFullYear()}년 ${day.format(date)}`;
+    if (!groups.has(label)) {
+      const group = document.createElement("div");
+      group.className = "group";
+      if (groups.size) append(group, "h2", label);
+      groups.set(label, group);
     }
+    const item = row(topic, open.has(String(topic.id)));
+    groups.get(label).append(item);
+    if (item.dataset.id === focus) focused = item;
   }
+  const label = groups.keys().next().value || "";
+  const weekday = label.indexOf("(");
+  byId("day").textContent = weekday < 0 ? label : label.slice(0, weekday);
+  if (weekday >= 0) append(byId("day"), "span", label.slice(weekday));
+  byId("feed").replaceChildren(...groups.values());
+  focused?.querySelector("summary").focus({preventScroll: true});
+  byId("status").hidden = visible.length > 0;
+  byId("status").textContent = term ? "검색 결과가 없습니다." : "수집된 로그가 없습니다.";
+}
 
-  const history = byId("topic-compactions");
-  history.replaceChildren();
-  if (!compactions.length) {
-    history.append(node("p", "No compaction has completed yet.", "empty-state"));
-  } else {
-    for (const item of compactions.slice(0, 5)) {
-      const row = node("article", "", "topic-compaction");
-      const heading = node("header", `Topic #${item.topic_id} · `, "topic-compaction-heading");
-      heading.append(entryButton(item.input_count, () => showEntries(
-        `/api/compactions/${item.id}/entries`, `Topic #${item.topic_id} · Compaction #${item.id}`,
-      )));
-      row.append(
-        heading,
-        node("p", item.summary, "topic-compaction-summary"),
-        node("span", `${formatTimestamp(item.at)} · ${Number(item.duration_ms).toFixed(1)} ms`, "memory-meta"),
-      );
-      history.append(row);
+async function refresh() {
+  try {
+    const response = await fetch("/api/topics", {signal: AbortSignal.timeout(6500)});
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    monitor(data);
+    const content = JSON.stringify([data.topics, data.compactions]);
+    if (content !== lastContent) {
+      topics = data.topics;
+      compactions = data.compactions;
+      renderQueue();
+      render();
+      lastContent = content;
     }
+  } catch {
+    for (const value of document.querySelectorAll("dd, .vitals b")) value.textContent = "–";
+    connection("연결 끊김", "error");
+  } finally {
+    setTimeout(refresh, 3000);
   }
 }
 
-const memoryOrder = byId("memory-order");
-const memoryDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
-const memoryClock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
-const inspector = panel.closest(".inspector");
-const workspace = inspector.parentElement;
-const dialog = byId("memory-dialog");
-const narrow = matchMedia("(max-width: 760px)");
-function openInspector() {
-  if (narrow.matches && !dialog.open) {
-    dialog.append(inspector);
-    dialog.showModal();
-  }
-}
-byId("close-memory").onclick = () => dialog.close();
-dialog.onclose = () => workspace.append(inspector);
-narrow.onchange = () => dialog.close();
-
-search.oninput = render;
-memoryOrder.onclick = () => {
-  const ascending = memoryOrder.getAttribute("aria-pressed") !== "true";
-  memoryOrder.setAttribute("aria-pressed", String(ascending));
-  memoryOrder.title = ascending ? "Oldest first" : "Newest first";
+byId("monitor").onclick = () => {
+  const metrics = byId("metrics");
+  metrics.hidden = !metrics.hidden;
+  byId("monitor").setAttribute("aria-expanded", String(!metrics.hidden));
+};
+byId("sort").onclick = () => {
+  oldest = !oldest;
+  byId("sort").querySelector("span").textContent = oldest ? "오래된순" : "최신순";
+  byId("sort").classList.toggle("reverse", oldest);
   render();
 };
-
-minimum.oninput = () => { dirty = true; };
-byId("threshold").onsubmit = async event => {
-  event.preventDefault();
-  const score = minimum.valueAsNumber;
-  try {
-    await request("/api/recall/settings", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({min_score: score}),
-    });
-    dirty = minimum.valueAsNumber !== score;
-    byId("feedback").textContent = "Saved";
-  } catch {
-    byId("feedback").textContent = "Unable to save settings.";
-  }
-};
-
-async function poll() {
-  try {
-    const state = await request("/api/topics");
-    byId("model").textContent = displayModelName(state.model);
-    byId("embedding-model").textContent = displayModelName(state.embedding_model);
-    renderHostMetrics(state.host_metrics);
-    const status = byId("connection");
-    status.dataset.state = state.error ? "error" : "ready";
-    status.querySelector("span").textContent = state.error || "Ready";
-    lastProcessing = state.processing;
-    if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
-    const changed = JSON.stringify(topics) !== JSON.stringify(state.topics)
-      || JSON.stringify(compactions) !== JSON.stringify(state.compactions);
-    compactions = Array.isArray(state.compactions) ? state.compactions : [];
-    if (changed) {
-      topics = state.topics;
-      render();
-    } else {
-      renderQueue();
-    }
-  } catch {
-    byId("connection").dataset.state = "error";
-    byId("connection").querySelector("span").textContent = "Disconnected";
-  } finally {
-    setTimeout(poll, 3000);
+function search(active) {
+  byId("tools").hidden = active;
+  byId("query").hidden = !active;
+  byId("search").setAttribute("aria-expanded", active);
+  if (active) query.focus();
+  else {
+    query.value = "";
+    render();
+    byId("search").focus();
   }
 }
-render();
-poll();
+byId("search").onclick = () => search(true);
+document.querySelector("#query button").onclick = () => search(false);
+query.oninput = render;
+query.onkeydown = event => { if (event.key === "Escape") search(false); };
+refresh();

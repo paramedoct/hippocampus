@@ -71,17 +71,17 @@ class TopicViewTest(unittest.TestCase):
         ):
             database = Path(directory) / "journal.db"
             monitor = Monitor(database, client, 0.5)
-            monitor.store.enqueue([Entry("a", 1234567, "boot", "wifi", "<b>lost</b>")])
+            wifi = [Entry(str(i), i, "boot", "wifi", f"<b>lost</b> {i}") for i in range(51)]
+            disk = Entry("disk", 200_000_000_000, "boot", "disk", "disk full")
             with (
-                patch.object(Ollama, "embed_many", return_value=[(1.0,)]),
-                patch.object(
-                    Ollama,
-                    "chat",
-                    return_value=Reply('{"summary":"Offline"}', 1),
-                ),
+                patch.object(Ollama, "embed_many", side_effect=[[(1, 0)] * 51, [(0, 1)]]),
+                patch.object(Ollama, "chat", side_effect=[
+                    Reply('{"summary":"Offline"}', 1),
+                    Reply('{"summary":"Low space"}', 1),
+                ]),
             ):
-                monitor.store.assign(client, 0.5)
-                monitor.store.summarize(client)
+                monitor.store.process_entries(client, wifi, 0.5)
+                monitor.store.process_entries(client, [disk], 0.5)
 
             with TopicServer(IPv4Address("127.0.0.1"), 0, monitor) as server:
                 thread = Thread(target=server.serve_forever)
@@ -90,44 +90,83 @@ class TopicViewTest(unittest.TestCase):
                     browser = playwright.chromium.launch()
                     page = browser.new_page()
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
-                    expect(page.locator("#view-memory")).to_be_visible()
-                    expect(page.locator("#memory-search")).to_be_visible()
-                    expect(page.locator(".topic-row")).to_contain_text("Offline")
-                    expect(page.locator("#topic-inspector-summary")).to_have_text("Offline")
-                    expect(page.locator("#topic-detail")).to_contain_text("Embedding neighbors")
-                    expect(page.locator("#topic-detail")).to_contain_text("Recent compactions")
-                    expect(page.locator("#topic-compactions")).to_contain_text("Offline")
-                    entries = page.locator("#entries-dialog")
-                    page.locator(".topic-row").get_by_role("button", name="1 entry").click()
-                    expect(entries).to_contain_text("wifi")
-                    expect(entries).to_contain_text("<b>lost</b>")
-                    expect(entries.locator("b")).to_have_count(0)
-                    page.keyboard.press("Escape")
-                    page.locator("#topic-compactions button").click()
-                    expect(entries).to_contain_text("<b>lost</b>")
-                    entries.get_by_role("button", name="Close").click()
-                    expect(page.locator("#model")).to_have_text("chat")
-                    expect(page.locator("#minimum")).to_have_value("0.5")
-                    page.click(".recall-tuning summary")
-                    page.fill("#minimum", "0.8")
-                    page.click("#threshold button")
-                    expect(page.locator("#feedback")).to_have_text("Saved")
-                    self.assertEqual(Monitor(database, client, 0.5).minimum, 0.8)
-                    page.set_viewport_size({"width": 360, "height": 780})
-                    page.click(".topic-row .memory-summary")
-                    page.click("#topic-entry-count")
-                    expect(entries).to_contain_text("<b>lost</b>")
-                    entries.get_by_role("button", name="Close").click()
-                    page.click("#close-memory")
-                    self.assertTrue(
-                        page.evaluate("document.body.scrollWidth <= innerWidth")
+                    expect(page.locator("#settings")).to_be_enabled()
+                    self.assertEqual(
+                        page.locator(".vitals b").evaluate_all("xs => xs.map(x => x.id)"),
+                        ["pending", "host-ram", "host-sd", "host-temp", "host-pmic"],
                     )
-                    page.fill("#memory-search", "other")
-                    expect(page.locator(".topic-row")).to_have_count(0)
-                    page.fill("#memory-search", "")
-                    page.click("#memory-order")
-                    expect(page.locator("#memory-order")).to_have_attribute("aria-pressed", "true")
-                    expect(page.locator(".topic-row")).to_be_visible()
+                    page.click("#monitor")
+                    expect(page.locator("#model")).to_have_text("chat")
+                    expect(page.locator("#embedding-model")).to_have_text("embed")
+                    page.click("#monitor")
+
+                    rows = page.locator("#feed summary .text")
+                    expect(rows).to_have_text(["Low space", "Offline"])
+                    expect(page.locator("#feed .group")).to_have_count(2)
+                    page.click("#sort")
+                    expect(rows).to_have_text(["Offline", "Low space"])
+                    page.click("#search")
+                    query = page.get_by_role("searchbox")
+                    query.fill("other")
+                    expect(rows).to_have_count(0)
+                    query.fill("OFF")
+                    expect(rows).to_have_text(["Offline"])
+                    query.press("Escape")
+                    expect(rows).to_have_count(2)
+
+                    entries = page.locator("#entries-dialog")
+                    page.locator(".logs").first.click()
+                    expect(entries).to_contain_text("wifi")
+                    expect(entries).to_contain_text("<b>lost</b> 50")
+                    expect(entries.locator("b")).to_have_count(0)
+                    expect(entries.locator("li")).to_have_count(50)
+                    page.click("#entries-more")
+                    expect(entries.locator("li").last).to_contain_text("<b>lost</b> 0")
+                    expect(page.locator("#entries-more")).to_be_hidden()
+                    page.keyboard.press("Escape")
+                    expect(page.locator("#feed details[open]")).to_have_count(0)
+                    rows.first.click()
+                    detail = page.locator("details[open] .extra")
+                    expect(detail).to_contain_text("Low space")
+                    expect(detail).to_contain_text("Offline")
+                    detail.locator("h3 button").click()
+                    expect(entries).to_contain_text("<b>lost</b> 50")
+                    entries.locator(".close").click()
+
+                    page.click("#settings")
+                    expect(page.locator("#minimum")).to_have_value("0.5")
+                    page.fill("#minimum", "1.2")
+                    page.click("#save")
+                    self.assertEqual(monitor.minimum, 0.5)
+                    page.fill("#minimum", "0.8")
+                    with page.expect_response("**/api/topics", timeout=6000):
+                        pass
+                    expect(page.locator("#minimum")).to_have_value("0.8")
+                    with page.expect_response("**/api/recall/settings") as saved:
+                        page.click("#save")
+                    self.assertEqual(saved.value.status, 200)
+                    self.assertEqual(Monitor(database, client, 0.5).minimum, 0.8)
+                    page.keyboard.press("Escape")
+
+                    page.set_viewport_size({"width": 320, "height": 780})
+                    detail.locator("p button").click()
+                    expect(entries).to_contain_text("<b>lost</b>")
+                    entries.locator(".close").click()
+                    self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+
+                    monitor.store.enqueue([Entry("new", 52, "boot", "wifi", "reconnecting")])
+                    with patch.object(Ollama, "embed_many", return_value=[(1, 0)]):
+                        monitor.store.assign(client, monitor.minimum)
+                    page.click("#search")
+                    query.fill("space")
+                    expect(rows).to_have_text(["Low space"])
+                    page.click("#monitor")
+                    queued = page.locator("#consolidation-queue button")
+                    expect(queued).to_contain_text("Offline", timeout=6500)
+                    expect(page.locator("#pending")).to_contain_text("1")
+                    queued.click()
+                    expect(page.locator("details[open] summary")).to_contain_text("Offline")
+                    expect(query).to_be_hidden()
                     browser.close()
                 finally:
                     server.shutdown()
