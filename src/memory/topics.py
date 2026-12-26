@@ -65,6 +65,15 @@ class Topics:
                 );
                 CREATE INDEX IF NOT EXISTS topic_entries ON entries(topic, id);
             """)
+            if "compaction_id" not in {
+                row["name"] for row in db.execute("PRAGMA table_info(entries)")
+            }:
+                db.execute(
+                    "ALTER TABLE entries ADD COLUMN compaction_id INTEGER REFERENCES compactions(id)"
+                )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS compaction_entries ON entries(compaction_id, id)"
+            )
             db.execute(
                 "INSERT OR IGNORE INTO progress(id, model) VALUES(1, ?)", (model,)
             )
@@ -90,18 +99,39 @@ class Topics:
             db.execute("UPDATE progress SET checked=?", (int(time()),))
 
     def migrate_legacy(self, client: Ollama, threshold: float) -> int:
-        """Finish the old staged pipeline before dropping its raw journal rows."""
+        """Finish only the outstanding work from the staged pipeline."""
         with self.connect() as db:
-            count = db.execute("SELECT count(*) FROM entries").fetchone()[0]
+            count = db.execute(
+                """SELECT (SELECT count(*) FROM entries WHERE topic IS NULL)
+                          + (SELECT count(*) FROM topics t JOIN entries e
+                             ON e.topic=t.id AND e.id>t.summarized)"""
+            ).fetchone()[0]
         if not count:
             return 0
         while self.assign(client, threshold):
             pass
         while self.summarize(client):
             pass
-        with self.connect() as db:
-            db.execute("DELETE FROM entries")
         return count
+
+    @staticmethod
+    def _record_compaction(
+        db: sqlite3.Connection,
+        topic_id: int,
+        entry_ids: list[int],
+        summary: str,
+        duration_ms: float,
+    ) -> None:
+        compaction_id = db.execute(
+            """INSERT INTO compactions(topic_id,at,duration_ms,input_count,summary)
+               VALUES(?,?,?,?,?)""",
+            (topic_id, int(time()), duration_ms, len(entry_ids), summary),
+        ).lastrowid
+        db.execute(
+            """UPDATE entries SET compaction_id=?
+               WHERE topic=? AND id BETWEEN ? AND ?""",
+            (compaction_id, topic_id, entry_ids[0], entry_ids[-1]),
+        )
 
     @staticmethod
     def _merge_summary(left: str, right: str) -> str:
@@ -195,9 +225,22 @@ class Topics:
         on_phase: Callable[[str], None] | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
     ) -> int:
-        """Embed and compact journal entries without persisting raw messages."""
+        """Commit journal inputs, centroid changes and summaries together."""
         if client.embedding_model != self.model or not -1 <= threshold <= 1:
             raise ValueError("Invalid model or threshold")
+        if not entries:
+            return 0
+        unique: dict[str, Entry] = {}
+        for item in entries:
+            unique.setdefault(item.cursor, item)
+        placeholders = ",".join("?" for _ in unique)
+        with self.connect() as db:
+            for row in db.execute(
+                f"SELECT cursor FROM entries WHERE cursor IN ({placeholders})",
+                tuple(unique),
+            ):
+                del unique[row["cursor"]]
+        entries = list(unique.values())
         if not entries:
             return 0
         texts = [
@@ -220,6 +263,7 @@ class Topics:
                 for row in db.execute("SELECT id, summary FROM topics")
             }
             observations: dict[int, list[dict[str, str]]] = {}
+            entry_ids: dict[int, list[int]] = {}
             for item, vector in zip(entries, vectors, strict=True):
                 best = None
                 score = None
@@ -250,6 +294,16 @@ class Topics:
                            updated=max(updated,?) WHERE id=?""",
                         (json.dumps(values), item.timestamp, best),
                     )
+                entry_id = db.execute(
+                    """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,score,threshold)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (
+                        item.cursor, item.timestamp, item.boot, item.source,
+                        item.message, best, score, threshold,
+                    ),
+                ).lastrowid
+                assert entry_id is not None
+                entry_ids.setdefault(best, []).append(entry_id)
                 observations.setdefault(best, []).append(
                     {
                         "time": datetime.fromtimestamp(
@@ -267,20 +321,13 @@ class Topics:
                 started = monotonic()
                 summary = compact_journal(client, summaries[topic_id], items)
                 db.execute(
-                    "UPDATE topics SET summary=?,updated=max(updated,?) WHERE id=?",
-                    (summary, entries[-1].timestamp, topic_id),
+                    """UPDATE topics SET summary=?,summarized=?,updated=max(updated,?)
+                       WHERE id=?""",
+                    (summary, entry_ids[topic_id][-1], entries[-1].timestamp, topic_id),
                 )
-                db.execute(
-                    """INSERT INTO compactions
-                       (topic_id,at,duration_ms,input_count,summary)
-                       VALUES (?,?,?,?,?)""",
-                    (
-                        topic_id,
-                        int(time()),
-                        round((monotonic() - started) * 1000, 1),
-                        len(items),
-                        summary,
-                    ),
+                self._record_compaction(
+                    db, topic_id, entry_ids[topic_id], summary,
+                    round((monotonic() - started) * 1000, 1),
                 )
             self._merge_similar_topics(db, threshold)
             db.execute(
@@ -314,7 +361,8 @@ class Topics:
                 return 0
             db.execute("DELETE FROM topics")
             db.execute(
-                """UPDATE entries SET topic=NULL,score=NULL,threshold=NULL,vector=NULL"""
+                """UPDATE entries SET topic=NULL,score=NULL,threshold=NULL,vector=NULL,
+                                      compaction_id=NULL"""
             )
         return removed
 
@@ -410,6 +458,7 @@ class Topics:
             if topic is None:
                 return False
             observations = []
+            entry_ids = []
             for row in db.execute(
                 """SELECT id,timestamp,source,message FROM entries
                    WHERE topic=? AND id>? ORDER BY id LIMIT 32""",
@@ -424,7 +473,7 @@ class Topics:
                         "message": row["message"],
                     }
                 )
-                through = row["id"]
+                entry_ids.append(row["id"])
                 if sum(len(str(item).encode()) for item in observations) >= 3000:
                     break
         started = monotonic()
@@ -436,18 +485,49 @@ class Topics:
                    WHERE id=? AND summarized=?""",
                 (
                     summary,
-                    through,
+                    entry_ids[-1],
                     topic["id"],
                     topic["summarized"],
                 ),
             )
-            db.execute(
-                """INSERT INTO compactions
-                   (topic_id,at,duration_ms,input_count,summary)
-                   VALUES (?,?,?,?,?)""",
-                (topic["id"], int(time()), duration_ms, len(observations), summary),
-            )
+            self._record_compaction(db, topic["id"], entry_ids, summary, duration_ms)
         return True
+
+    def entries_page(
+        self, scope: str, record_id: int, before: int | None = None
+    ) -> dict[str, object] | None:
+        """Read a bounded page in reverse journal order, without internal metadata."""
+        if scope == "topics":
+            parent = "SELECT count FROM topics WHERE id=?"
+            column = "topic"
+        elif scope == "compactions":
+            parent = "SELECT input_count FROM compactions WHERE id=?"
+            column = "compaction_id"
+        else:
+            raise ValueError("Invalid entries scope")
+        limit = 50
+        with self.connect() as db:
+            db.execute("BEGIN")
+            record = db.execute(parent, (record_id,)).fetchone()
+            if record is None:
+                return None
+            rows = db.execute(
+                f"""SELECT id,timestamp,source,message FROM entries
+                    WHERE {column}=? AND id<=? ORDER BY id DESC LIMIT ?""",
+                (record_id, before - 1 if before is not None else 2**63 - 1, limit + 1),
+            ).fetchall()
+        return {
+            "total": record[0],
+            "entries": [
+                {
+                    "timestamp": row["timestamp"],
+                    "source": row["source"],
+                    "message": row["message"],
+                }
+                for row in rows[:limit]
+            ],
+            "before": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
 
     def insights(self, *, compaction_limit: int = 12) -> dict[str, list[dict[str, object]]]:
         """Return topic metadata, recent compactions, and centroid neighbors."""
@@ -477,7 +557,7 @@ class Topics:
                 ).fetchall()
             )
             compacted = db.execute(
-                """SELECT topic_id,at,duration_ms,input_count,summary
+                """SELECT id,topic_id,at,duration_ms,input_count,summary
                    FROM compactions ORDER BY id DESC LIMIT ?""",
                 (compaction_limit,),
             ).fetchall()

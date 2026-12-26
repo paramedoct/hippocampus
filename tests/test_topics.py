@@ -143,6 +143,8 @@ class TopicTest(unittest.TestCase):
                 self.store.process_entries(self.client, entries, 0.5)
             self.assertIsNone(self.store.cursor())
             self.assertEqual(self.store.insights(), {"topics": [], "compactions": []})
+            with self.store.connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM entries").fetchone()[0], 0)
             chat.return_value = Reply('{"summary":"service started"}', 1)
             self.store.process_entries(self.client, entries, 0.5)
         self.assertEqual(self.store.cursor(), "first")
@@ -177,7 +179,7 @@ class TopicTest(unittest.TestCase):
         )
         self.assertEqual(payload["previous"], "")
 
-    def test_direct_processing_keeps_only_topic_state(self) -> None:
+    def test_direct_processing_retains_entries_without_replaying_on_restart(self) -> None:
         entries = [
             Entry("first", 1, "boot", "kernel", "online"),
             Entry("second", 2, "boot", "kernel", "ready"),
@@ -199,13 +201,60 @@ class TopicTest(unittest.TestCase):
                 2,
             )
         with self.store.connect() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM entries").fetchone()[0], 0)
+            rows = db.execute(
+                "SELECT cursor,timestamp,boot,source,message,topic FROM entries ORDER BY id"
+            )
+            self.assertEqual(
+                [tuple(row) for row in rows],
+                [
+                    ("first", 1, "boot", "kernel", "online", 1),
+                    ("second", 2, "boot", "kernel", "ready", 1),
+                ],
+            )
             self.assertEqual(db.execute("SELECT count(*) FROM topics").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT cursor FROM progress").fetchone()[0], "second")
             self.assertEqual(
                 db.execute("SELECT summary FROM topics").fetchone()[0],
                 "system ready",
             )
+        restarted = Topics(self.store.path, "embed")
+        self.assertEqual(restarted.migrate_legacy(self.client, 0.5), 0)
+        self.assertEqual(restarted.process_entries(self.client, entries, 0.5), 0)
+        topic = restarted.insights()["topics"][0]
+        self.assertEqual(topic["pending_entries"], 0)
+        self.assertEqual(topic["compactions"], 1)
+        self.assertEqual(topic["count"], 2)
+        with restarted.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM entries").fetchone()[0], 2)
+
+    def test_legacy_migration_keeps_completed_entries(self) -> None:
+        self.store.enqueue([Entry("a", 1, "boot", "wifi", "disconnected")])
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0)]),
+            patch.object(Ollama, "chat", return_value=Reply('{"summary":"offline"}', 1)),
+        ):
+            self.assertEqual(self.store.migrate_legacy(self.client, 0.5), 1)
+        with self.store.connect() as db:
+            row = db.execute("SELECT message,topic FROM entries").fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(tuple(row), ("disconnected", 1))
+        self.assertEqual(self.store.migrate_legacy(self.client, 0.5), 0)
+
+    def test_overlapping_batches_keep_distinct_cursors_for_repeated_messages(self) -> None:
+        first = Entry("a", 1, "boot", "wifi", "retry")
+        second = Entry("b", 2, "boot", "wifi", "retry")
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0)]),
+            patch.object(Ollama, "chat", return_value=Reply('{"summary":"retrying"}', 1)),
+        ):
+            self.store.process_entries(self.client, [first], 0.5)
+            processed = self.store.process_entries(self.client, [first, second, second], 0.5)
+        self.assertEqual(processed, 1)
+        self.assertEqual(self.store.cursor(), "b")
+        self.assertEqual(self.store.insights()["topics"][0]["count"], 2)
+        with self.store.connect() as db:
+            rows = db.execute("SELECT cursor,compaction_id FROM entries ORDER BY id")
+            self.assertEqual([tuple(row) for row in rows], [("a", 1), ("b", 2)])
 
     def test_topic_insights_include_compaction_and_embedding_neighbors(self) -> None:
         entries = [
