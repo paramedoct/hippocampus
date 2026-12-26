@@ -661,8 +661,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
   #waiting i { animation: none; }
 }
 
-#journal-art { position: absolute; inset: 0; }
-#view-chat #transcript:has(strong#display-name) { overflow-y: auto; }
+#memory-tools.topic-tools { grid-column: 1 / -1; padding-right: .75rem; }
 .topic-row { position: relative; overflow-wrap: anywhere; }
 .topic-row .memory-summary {
   display: block; width: 100%; border: 0; background: transparent; color: inherit;

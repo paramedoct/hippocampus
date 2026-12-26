@@ -5,10 +5,6 @@ const search = byId("memory-search");
 const minimum = byId("minimum");
 const list = byId("topics");
 const panel = byId("topic-detail");
-const displayName = byId("display-name");
-const profileEditor = byId("profile-editor");
-const profileName = byId("profile-name");
-const profileError = byId("profile-error");
 const queuePanel = byId("consolidation-queue");
 const queueCount = byId("queue-count");
 let topics = [];
@@ -259,27 +255,6 @@ byId("close-memory").onclick = () => dialog.close();
 dialog.onclose = () => workspace.append(inspector);
 narrow.onchange = () => dialog.close();
 
-function selectTab(memory) {
-  byId("view-chat").hidden = memory;
-  byId("view-memory").hidden = byId("memory-tools").hidden = !memory;
-  for (const tab of document.querySelectorAll('[role="tab"]')) {
-    const active = tab.id === (memory ? "tab-memory" : "tab-chat");
-    tab.setAttribute("aria-selected", String(active));
-    tab.tabIndex = active ? 0 : -1;
-  }
-  if (memory) render();
-  else showSummary();
-}
-for (const tab of document.querySelectorAll('[role="tab"]')) {
-  tab.onclick = () => selectTab(tab.id === "tab-memory");
-  tab.onkeydown = event => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const memory = event.key === "End" || (event.key !== "Home" && tab.id === "tab-chat");
-    selectTab(memory);
-    byId(memory ? "tab-memory" : "tab-chat").focus();
-  };
-}
 search.oninput = render;
 memoryOrder.onclick = () => {
   const ascending = memoryOrder.getAttribute("aria-pressed") !== "true";
@@ -288,74 +263,6 @@ memoryOrder.onclick = () => {
   render();
 };
 
-let position = 0;
-function showSummary() {
-  const summaries = topics.filter(t => t.summary);
-  position = Math.max(0, Math.min(position, summaries.length - 1));
-  const topic = summaries[position];
-  byId("pages").hidden = summaries.length < 2;
-  byId("page-count").textContent = `${position + 1} / ${summaries.length}`;
-  byId("previous-page").disabled = position === 0;
-  byId("next-page").disabled = position >= summaries.length - 1;
-  const summary = topic?.summary || "Waiting for the first journal summary…";
-  if (byId("dialogue").textContent !== summary) {
-    byId("dialogue").textContent = summary;
-    byId("transcript").scrollTop = 0;
-  }
-  selected = (topic || topics[0])?.id;
-}
-byId("previous-page").onclick = () => { position--; showSummary(); };
-byId("next-page").onclick = () => { position++; showSummary(); };
-request("/api/profile").then(profile => {
-  displayName.textContent = profile.display_name;
-  if (profile.photo_base64) {
-    byId("landscape").src = "data:image/png;base64," + profile.photo_base64;
-    byId("landscape").hidden = false;
-    byId("sky").hidden = true;
-  }
-}).catch(() => {});
-async function saveProfile(changes) {
-  const response = await fetch("/api/profile", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(changes),
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "Unable to save the profile.");
-  return result;
-}
-displayName.onclick = () => {
-  profileName.value = displayName.textContent;
-  profileError.hidden = true;
-  profileEditor.showModal();
-  profileName.select();
-};
-async function saveName() {
-  const name = profileName.value.trim();
-  if (!name || [...name].length > 32) {
-    profileError.textContent = "Enter a display name of 1–32 characters.";
-    profileError.hidden = false;
-    profileName.focus();
-    return;
-  }
-  const controls = profileEditor.querySelectorAll("input, button");
-  controls.forEach(control => control.disabled = true);
-  try {
-    const result = await saveProfile({display_name: name});
-    displayName.textContent = result.display_name;
-    profileEditor.close();
-  } catch (error) {
-    profileError.textContent = error.message;
-    profileError.hidden = false;
-  } finally {
-    controls.forEach(control => control.disabled = false);
-  }
-}
-byId("profile-cancel").onclick = () => profileEditor.close();
-byId("profile-save").onclick = saveName;
-profileName.onkeydown = event => {
-  if (event.key === "Enter" && !event.isComposing) saveName();
-};
 minimum.oninput = () => { dirty = true; };
 byId("threshold").onsubmit = async event => {
   event.preventDefault();
@@ -420,10 +327,10 @@ async function poll() {
     compactions = Array.isArray(state.compactions) ? state.compactions : [];
     if (changed) {
       topics = state.topics;
-      if (byId("view-memory").hidden) showSummary();
-      else render();
-    } else renderTopicDetail(topics.find(t => t.id === selected));
-    renderQueue();
+      render();
+    } else {
+      renderQueue();
+    }
   } catch {
     byId("connection").dataset.state = "error";
     byId("connection").querySelector("span").textContent = "Disconnected";
@@ -431,5 +338,5 @@ async function poll() {
     setTimeout(poll, 3000);
   }
 }
-showSummary();
+render();
 poll();
