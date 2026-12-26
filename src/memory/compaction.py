@@ -79,7 +79,8 @@ JOURNAL_PROMPT = (
     "건수와 최초·최종 시각으로 합친다. 장애는 시작, 마지막 관측, 복구 여부와 미해결 여부를 남긴다. "
     "이전 요약과 새 기록이 충돌하면 새 기록을 우선한다. 대상, 오류 코드, 수치와 상태 전환은 보존한다. "
     "관측되지 않은 원인, 복구, 현재 상태를 추측하지 않는다. 개인 식별 정보와 인증 값은 생략한다. "
-    "조언이나 질문 없이 한국어 최대 3문장, 600자 이내의 한 문단으로 작성한다."
+    "조언이나 질문 없이 한국어 최대 3문장, 600자 이내의 한 문단으로 작성한다. "
+    "JSON, 마크다운, 코드 펜스, summary 같은 필드명은 출력하지 않는다."
 )
 
 
@@ -90,6 +91,16 @@ def sanitize_journal_summary(text: str) -> str:
     text = re.sub(r"`{3,}", "", text)
     text = re.sub(r"\{+\s*$", "", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _unwrap_journal_summary(text: str) -> str:
+    try:
+        result = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(result, dict) and isinstance(result.get("summary"), str):
+        return sanitize_journal_summary(result["summary"])
+    return text
 
 
 def _fallback_journal_summary(
@@ -124,7 +135,7 @@ def compact_journal(
             "num_predict": 256,
         },
     )
-    raw = sanitize_journal_summary(reply.text)
+    raw = _unwrap_journal_summary(sanitize_journal_summary(reply.text))
     incomplete = reply.done_reason == "length"
     if not raw:
         if incomplete:

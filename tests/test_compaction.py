@@ -39,6 +39,25 @@ class CompactTests(unittest.TestCase):
             "system ready",
         )
 
+    def test_journal_summary_unwraps_accidental_json_response(self) -> None:
+        model = Mock()
+        model.chat.return_value = Reply('{"summary":"네트워크가 정상이다."}', None)
+
+        self.assertEqual(
+            compact_journal(
+                model,
+                "",
+                [
+                    {
+                        "time": "2026-01-01T00:00:00+00:00",
+                        "source": "kernel",
+                        "message": "ready",
+                    }
+                ],
+            ),
+            "네트워크가 정상이다.",
+        )
+
     def test_journal_summary_falls_back_when_model_output_is_incomplete(self) -> None:
         model = Mock()
         model.chat.return_value = Reply("", None, done_reason="length")
