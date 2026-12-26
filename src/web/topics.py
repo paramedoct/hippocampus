@@ -38,23 +38,12 @@ class Monitor:
         self.store.merge_similar_topics(self.minimum)
         self.error = ""
         self.stop = Event()
-        self.phase = "starting"
-        self.phase_started = monotonic()
-        self.last_response_ms: float | None = None
-        self.last_embedding_ms: float | None = None
         self.backlog_entries = 0
         self.current_batch = 0
         self.current_topic_id: int | None = None
-        self.current_topic_entries = 0
 
-    def _set_progress(self, phase: str, topic_id: int, input_count: int) -> None:
-        self._set_phase(phase)
+    def _set_current_topic(self, topic_id: int) -> None:
         self.current_topic_id = topic_id
-        self.current_topic_entries = input_count
-
-    def _set_phase(self, phase: str) -> None:
-        self.phase = phase
-        self.phase_started = monotonic()
 
     def process(self) -> None:
         while not self.stop.is_set():
@@ -66,32 +55,21 @@ class Monitor:
                 )
                 if not entries:
                     self.store.mark_checked()
-                    self._set_phase("idle")
-                    self.current_batch = 0
                     self.stop.wait(2)
                     continue
                 self.current_batch = len(entries)
-                self._set_phase("embedding")
-                started = monotonic()
-                self.store.process_entries(
-                    self.client,
-                    entries,
-                    self.minimum,
-                    on_phase=self._set_phase,
-                    on_progress=self._set_progress,
-                )
-                elapsed = round((monotonic() - started) * 1000, 1)
-                self.last_embedding_ms = elapsed
-                self.last_response_ms = elapsed
+                try:
+                    self.store.process_entries(
+                        self.client, entries, self.minimum,
+                        on_compacting=self._set_current_topic,
+                    )
+                finally:
+                    self.current_batch = 0
+                    self.current_topic_id = None
                 self.error = ""
                 self.backlog_entries = max(0, self.backlog_entries - len(entries))
-                self.current_batch = 0
-                self.current_topic_id = None
-                self.current_topic_entries = 0
-                self._set_phase("idle")
             except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
                 self.error = type(error).__name__
-                self._set_phase("error")
                 logger.warning("Topic processing paused: %s", self.error)
                 self.stop.wait(15)
 
@@ -102,7 +80,6 @@ class Monitor:
         return {
             "topics": insights["topics"],
             "compactions": insights["compactions"],
-            "checked": checked,
             "error": self.error
             or ("Collector delayed" if checked and time() - checked > 120 else ""),
             "min_score": self.minimum,
@@ -110,18 +87,9 @@ class Monitor:
             "embedding_model": self.client.embedding_model,
             "host_metrics": host_metrics(int(monotonic() // 2)),
             "processing": {
-                "phase": self.phase,
-                "elapsed_ms": round((monotonic() - self.phase_started) * 1000, 1),
-                "last_response_ms": self.last_response_ms,
-                "last_embedding_ms": self.last_embedding_ms,
                 "batch_entries": self.current_batch,
                 "topic_id": self.current_topic_id,
-                "topic_entries": self.current_topic_entries,
-                "backlog_entries": self.backlog_entries,
                 "consolidation_remaining": self.backlog_entries,
-                "last_compaction": insights["compactions"][0]
-                if insights["compactions"]
-                else None,
             },
         }
 

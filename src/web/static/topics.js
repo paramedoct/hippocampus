@@ -11,8 +11,6 @@ let topics = [];
 let compactions = [];
 let selected = null;
 let dirty = false;
-let processingPhase = "idle";
-let currentTopicId = null;
 let lastProcessing = null;
 
 function node(tag, text, style = "") {
@@ -156,7 +154,7 @@ function renderQueue() {
       node("span", topic.summary || `Topic #${topic.id}`, "queue-preview"),
       node("span", `${topic.pending_entries} entries remaining · ${topic.count} total`, "memory-meta"),
     );
-    const processing = processingPhase === "compacting" && topic.id === currentTopicId;
+    const processing = topic.id === lastProcessing?.topic_id;
     const badge = node("span", processing ? "Processing" : "Queued", "memory-badge");
     badge.dataset.state = processing ? "processing" : "queued";
     row.append(node("time", memoryClock.format(new Date(topic.updated / 1000))), info, badge);
@@ -288,39 +286,7 @@ async function poll() {
     const status = byId("connection");
     status.dataset.state = state.error ? "error" : "ready";
     status.querySelector("span").textContent = state.error || "Ready";
-    byId("status-journal").textContent = state.error
-      ? state.error
-      : state.checked
-        ? `Watching · ${memoryClock.format(new Date(state.checked * 1000))}`
-        : "Waiting";
-    byId("status-recall").textContent = `${state.topics.length} topics · threshold ${Number(state.min_score).toFixed(2)}`;
-    const work = state.processing || {};
-    const phase = work.phase || "idle";
-    processingPhase = phase;
-    currentTopicId = work.topic_id;
-    lastProcessing = work;
-    const elapsed = Number(work.elapsed_ms);
-    const response = Number(work.last_response_ms);
-    byId("time-total").textContent = phase === "compacting"
-      ? `Generating · ${(elapsed / 1000).toFixed(1)} s`
-      : Number.isFinite(response) ? `${(response / 1000).toFixed(1)} s` : "-";
-    byId("status-background").textContent = state.error || phase === "error"
-      ? "Error" : phase === "embedding" ? "Embedding" : phase === "compacting" ? "Compacting" : "Idle";
-    byId("status-backlog").textContent = `${Number(work.backlog_entries || 0)} entries`;
-    const queuedTopics = state.topics.filter(topic => topic.pending).length;
-    const remaining = Number(work.consolidation_remaining || 0);
-    byId("status-consolidation").textContent = state.error || phase === "error"
-      ? state.error || "Error"
-      : remaining ? `${queuedTopics} topics · ${remaining} entries remaining` : "Empty";
-    const activeTopic = topics.find(topic => topic.id === work.topic_id);
-    const activeLabel = activeTopic?.summary
-      ? activeTopic.summary.slice(0, 42)
-      : `Topic #${work.topic_id ?? "?"}`;
-    byId("status-work").textContent = phase === "embedding"
-      ? `Embedding · ${work.batch_entries || 0} entries`
-      : phase === "compacting"
-        ? `Compacting · ${activeLabel} · ${work.topic_entries || 0} entries`
-        : phase === "error" ? "Paused" : "Idle";
+    lastProcessing = state.processing;
     if (!dirty && document.activeElement !== minimum) minimum.value = state.min_score;
     const changed = JSON.stringify(topics) !== JSON.stringify(state.topics)
       || JSON.stringify(compactions) !== JSON.stringify(state.compactions);

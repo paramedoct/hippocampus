@@ -33,21 +33,6 @@
     <section class="panel inspector" aria-labelledby="inspect-heading">
       <!-- shared hud -->
       <div class="inspection-content" id="topic-detail">
-        <section class="metrics" role="group" aria-label="Journal processing">
-          <div class="diagnostic-row metric-total"><span>Response</span><strong id="time-total">-</strong></div>
-          <div class="diagnostic-row"><span>Prefill</span><strong id="time-prefill">-</strong></div>
-          <div class="diagnostic-row"><span>Generate</span><strong id="time-decode">-</strong></div>
-          <div class="diagnostic-row"><span>Other</span><strong id="time-other">-</strong></div>
-        </section>
-        <section class="hud-diagnostics" aria-label="Journal and memory status">
-          <div class="diagnostic-row"><span>journalctl input</span><strong id="status-journal">Waiting</strong></div>
-          <div class="diagnostic-row"><span>Recall</span><strong id="status-recall">-</strong></div>
-          <div class="diagnostic-row"><span>Journal backlog</span><strong id="status-backlog">-</strong></div>
-          <div class="diagnostic-row"><span>Consolidation Queue</span><strong id="status-consolidation">Idle</strong></div>
-          <div class="diagnostic-row"><span>Current work</span><strong id="status-work">Idle</strong></div>
-          <div class="diagnostic-row"><span>Tokens cached</span><strong id="status-cache">-</strong></div>
-          <div class="diagnostic-row"><span>Background memory</span><strong id="status-background">Idle</strong></div>
-        </section>
         <details class="recall-tuning">
           <summary>Recall settings</summary>
           <form id="threshold">

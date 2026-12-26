@@ -222,8 +222,7 @@ class Topics:
         client: Ollama,
         entries: Sequence[Entry],
         threshold: float,
-        on_phase: Callable[[str], None] | None = None,
-        on_progress: Callable[[str, int, int], None] | None = None,
+        on_compacting: Callable[[int], None] | None = None,
     ) -> int:
         """Commit journal inputs, centroid changes and summaries together."""
         if client.embedding_model != self.model or not -1 <= threshold <= 1:
@@ -313,11 +312,9 @@ class Topics:
                         "message": item.message,
                     }
                 )
-            if on_phase is not None:
-                on_phase("compacting")
             for topic_id, items in observations.items():
-                if on_progress is not None:
-                    on_progress("compacting", topic_id, len(items))
+                if on_compacting is not None:
+                    on_compacting(topic_id)
                 started = monotonic()
                 summary = compact_journal(client, summaries[topic_id], items)
                 db.execute(
