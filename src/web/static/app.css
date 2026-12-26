@@ -74,12 +74,23 @@ nav, #tools, #query, .vitals, .dialog-heading, footer, #threshold label {
 #connection[data-state=error], #alert, .pending {color: #ffc080}
 #alert {padding-top: 8px}
 .pending {font-size: 13px; margin-right: 8px}
-.vitals {gap: clamp(12px, 3vw, 38px); min-height: 42px}
+.vitals {gap: 16px; min-height: 42px}
 .vitals b, dd {color: var(--ink); font-weight: 550}
-.vitals b {margin-left: 4px; white-space: nowrap}
+.host-metrics {
+  display: grid;
+  grid-auto-flow: column;
+  gap: 24px;
+  margin-left: auto;
+  padding-right: 24px;
+  border-right: 1px solid var(--line);
+}
+.host-metrics span {display: flex; align-items: baseline; gap: 6px; white-space: nowrap}
+.host-metrics b {min-width: 3.5em}
+#host-ram {min-width: 5.6em}
+#host-sd {min-width: 6.8em}
 #pending {color: var(--accent)}
 #monitor {justify-content: flex-start; font-size: inherit; text-align: left}
-#settings {margin-left: auto; margin-right: -8px}
+#settings {margin-right: -8px}
 #settings svg {width: 20px; height: 20px}
 aside {display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; padding-block: 12px; border-top: 1px solid var(--line)}
 #consolidation-queue {grid-column: 1 / -1; border-top: 1px solid var(--line)}
@@ -205,22 +216,26 @@ body:has(dialog[open]) {overflow: hidden}
 button:disabled {opacity: .5; cursor: default}
 @media (max-width: 820px) {
   :root {--gap: 16px}
-  .vitals {gap: 14px; justify-content: space-between}
-  #settings {margin-left: 0}
+  .vitals {font-size: 12px; gap: 10px}
+  .host-metrics {gap: 16px; padding-right: 16px}
 }
 @media (max-width: 720px) {
-  .vitals {font-size: 12px; gap: 6px; padding-block: 5px}
-  .vitals b {display: block; margin: 0}
-  #monitor {position: relative; gap: 2px}
-  #monitor svg {align-self: flex-start}
   nav:has(#query:not([hidden])) #total {display: none}
+}
+@media (max-width: 680px) {
+  .vitals {padding-block: 6px}
+  .host-metrics {
+    grid-template-rows: repeat(2, auto);
+    gap: 3px 20px;
+    padding-right: 0;
+    border: 0;
+  }
+  .host-metrics span {display: grid; grid-template-columns: 2.5em auto}
+  #monitor {display: grid; grid-template-columns: auto auto; gap: 3px; align-content: center}
+  #pending {grid-row: 2; grid-column: 1 / -1}
 }
 @media (max-width: 520px) {
   :root {--gap: 14px; --inset: 62px}
-  .vitals {display: grid; grid-template-columns: max-content auto auto; gap: 0 8px; padding: 5px 0 2px}
-  #settings {justify-self: end}
-  .vitals > span:nth-child(4) b, .vitals > span:nth-child(5) b {display: inline; margin-left: 2px}
-  .vitals b {font-size: 12px}
   nav:has(#query:not([hidden])) h2 {display: none}
   #query, #query input {width: 100%}
   #total {font-size: 12px; margin-left: 8px}
@@ -239,7 +254,15 @@ button:disabled {opacity: .5; cursor: default}
   nav {flex-wrap: wrap}
   #total {line-height: 1.25}
   #sort svg, #day span {display: none}
-  .vitals {column-gap: 4px}
+  .vitals {gap: 6px}
+  .host-metrics {column-gap: 12px}
+  .host-metrics span {gap: 4px}
+}
+@media (max-width: 359px) {
+  .vitals {flex-wrap: wrap; padding-top: 0; row-gap: 0}
+  #monitor {display: flex; gap: 6px}
+  #settings {margin-left: auto}
+  .host-metrics {order: 1; width: 100%; justify-content: space-between}
 }
 @media (pointer: coarse) {
   button {min-width: 44px; min-height: 44px}

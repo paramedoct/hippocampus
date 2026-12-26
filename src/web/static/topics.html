@@ -14,13 +14,16 @@
   <header>
     <div class="vitals wrap">
       <button id="monitor" aria-expanded="false" aria-controls="metrics" aria-label="요약 대기 및 모니터링" aria-describedby="pending">
-        <span>요약 대기 <b id="pending">–</b></span>
+        <span>요약 대기</span>
+        <b id="pending">–</b>
         <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
-      <span>RAM <b id="host-ram">–</b></span>
-      <span>SD <b id="host-sd">–</b></span>
-      <span>CPU <b id="host-temp">–</b></span>
-      <span>PMIC <b id="host-pmic">–</b></span>
+      <div class="host-metrics">
+        <span>RAM <b id="host-ram">–</b></span>
+        <span>SD <b id="host-sd">–</b></span>
+        <span>CPU <b id="host-temp">–</b></span>
+        <span>PMIC <b id="host-pmic">–</b></span>
+      </div>
       <button id="settings" aria-label="설정" aria-haspopup="dialog" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="m9.5 4 .6-2h3.8l.6 2 2.2 1.3 2.1-.5 1.9 3.3-1.5 1.6v2.6l1.5 1.6-1.9 3.3-2.1-.5-2.2 1.3-.6 2h-3.8l-.6-2-2.2-1.3-2.1.5-1.9-3.3 1.5-1.6V9.7L3.3 8.1l1.9-3.3 2.1.5Z" transform="translate(0 1)"/>
