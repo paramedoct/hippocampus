@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Generator
+from contextlib import closing
+from itertools import islice
+from typing import Literal
 
 from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Entry
 
@@ -36,9 +40,9 @@ def entry(line: bytes) -> Entry:
     )
 
 
-def read(cursor: str | None, limit: int = BATCH_SIZE) -> list[Entry]:
-    if limit < 1:
-        raise ValueError("Journal read limit must be positive")
+def _journal_entries(
+    cursor: str | None, operation: Literal["read", "count"]
+) -> Generator[Entry, None, None]:
     command = [
         "/usr/bin/journalctl",
         "--system",
@@ -47,63 +51,40 @@ def read(cursor: str | None, limit: int = BATCH_SIZE) -> list[Entry]:
         "--output-fields=SYSLOG_IDENTIFIER,_COMM,MESSAGE",
         "--cursor=" + cursor if cursor else "--since=1 hour ago",
     ]
-    batch: list[Entry] = []
     with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
         assert process.stdout is not None
         try:
-            first = True
             for line in process.stdout:
                 item = entry(line)
                 if item.source in IGNORED_SOURCES:
                     continue
-                if first and cursor:
-                    first = False
-                    if item.cursor == cursor:
+                if cursor:
+                    # journalctl includes the starting record when it still exists.
+                    matched = item.cursor == cursor
+                    cursor = None
+                    if matched:
                         continue
-                    print(
-                        "Journal cursor unavailable; possible gap in coverage",
-                        flush=True,
-                    )
-                elif first:
-                    first = False
-                batch.append(item)
-                if len(batch) == limit:
-                    process.kill()
-                    process.wait()
-                    return batch
+                    if operation == "read":
+                        print(
+                            "Journal cursor unavailable; possible gap in coverage",
+                            flush=True,
+                        )
+                yield item
         except BaseException:
+            # Closing a bounded read also stops journalctl before exiting its context.
             process.kill()
             raise
         if process.wait():
-            raise OSError("Unable to read the system journal")
-    return batch
+            raise OSError(f"Unable to {operation} the system journal")
+
+
+def read(cursor: str | None, limit: int = BATCH_SIZE) -> list[Entry]:
+    if limit < 1:
+        raise ValueError("Journal read limit must be positive")
+    with closing(_journal_entries(cursor, "read")) as entries:
+        return list(islice(entries, limit))
 
 
 def pending_count(cursor: str | None) -> int:
     """Count non-ignored journal entries after a cursor."""
-    command = [
-        "/usr/bin/journalctl",
-        "--system",
-        "--no-pager",
-        "--output=json",
-        "--output-fields=SYSLOG_IDENTIFIER,_COMM,MESSAGE",
-        "--cursor=" + cursor if cursor else "--since=1 hour ago",
-    ]
-    count = 0
-    first = True
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
-        assert process.stdout is not None
-        for line in process.stdout:
-            item = entry(line)
-            if item.source in IGNORED_SOURCES:
-                continue
-            if first and cursor:
-                first = False
-                if item.cursor == cursor:
-                    continue
-            elif first:
-                first = False
-            count += 1
-        if process.wait():
-            raise OSError("Unable to count the system journal")
-    return count
+    return sum(1 for _ in _journal_entries(cursor, "count"))
