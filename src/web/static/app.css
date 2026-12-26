@@ -170,15 +170,31 @@ body:has(dialog[open]) {overflow: hidden}
 .dialog-heading h2 {color: var(--ink); font-size: 16px}
 .close {margin-right: -8px}
 .close svg {width: 20px; height: 20px}
-#entries-dialog[open] {display: flex; flex-direction: column}
-#entries-content {overflow-y: auto; overscroll-behavior: contain; background: var(--bg)}
-#entries-content ol {list-style: none; margin: 0; padding: 0 16px}
-#entries-content li {padding: 11px 0; font-size: 13px}
-#entries-content li + li {border-top: 1px solid var(--line)}
-#entries-content time {color: var(--muted); margin-right: 12px}
-#entries-content strong {font-weight: 550; color: var(--accent)}
-#entries-content p {font: 14px/1.6 ui-monospace, monospace; white-space: pre-wrap; margin-top: 4px}
-#entries-more {color: var(--accent)}
+#entries-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, 100% - 28px);
+  background: var(--bg);
+}
+#entries-dialog .dialog-heading {padding-block: 4px}
+#entries-title {display: inline; font-size: 14px; margin-right: 6px}
+#entries-status {color: var(--muted); font-size: 13px}
+#entries-content {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 16px;
+  scroll-padding-block: 10px;
+}
+#entries-content ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font: 13px/1.45 ui-monospace, monospace, Pretendard;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  word-break: normal;
+}
+#entries-more {color: var(--muted)}
 #settings-dialog {width: min(380px, 100% - 28px)}
 #threshold {padding: 16px}
 #threshold label {justify-content: space-between}

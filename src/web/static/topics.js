@@ -8,7 +8,8 @@ const journal = byId("entries-dialog");
 const day = new Intl.DateTimeFormat("ko-KR", {month:"long", day:"numeric", weekday:"short"});
 const minute = new Intl.DateTimeFormat("ko-KR", {timeStyle:"short", hourCycle:"h23"});
 const entries = count => Number.isFinite(count) ? `${count.toLocaleString()}건` : "–";
-const clock = new Intl.DateTimeFormat("ko-KR", { timeStyle: "medium", hourCycle: "h23" });
+const journalDate = new Intl.DateTimeFormat("en-US", {month: "short", day: "2-digit"});
+const clock = new Intl.DateTimeFormat("en-GB", {timeStyle: "medium"});
 const stamp = new Intl.DateTimeFormat("ko-KR", {
   month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
@@ -110,10 +111,10 @@ function showEntries(path, title) {
   const status = byId("entries-status");
   const more = byId("entries-more");
   const records = document.createElement("ol");
-  content.replaceChildren(records);
-  content.scrollTop = 0;
+  content.replaceChildren(more, records);
   let before, total;
   async function load() {
+    if (document.activeElement === more) content.focus({preventScroll: true});
     more.hidden = true;
     status.textContent = "원본을 불러오는 중…";
     try {
@@ -122,19 +123,21 @@ function showEntries(path, title) {
       const page = await response.json();
       if (!records.isConnected) return;
       total ??= page.total;
-      for (const entry of page.entries) {
+      const lines = document.createDocumentFragment();
+      for (const entry of page.entries.reverse()) {
         const at = new Date(entry.timestamp / 1000);
-        const li = append(records, "li", "");
-        append(li, "time", at.toLocaleDateString("ko-KR") + " " + clock.format(at)).dateTime = at.toISOString();
-        append(li, "strong", entry.source);
-        append(li, "p", entry.message || "(빈 메시지)");
+        const timestamp = `${journalDate.format(at)} ${clock.format(at)}`;
+        append(lines, "li", `${timestamp} ${entry.source}: ${entry.message || "(빈 메시지)"}`);
       }
+      const newest = lines.lastElementChild;
+      records.prepend(lines);
       before = page.before;
       const shown = records.childElementCount;
-      status.textContent = `전체 ${entries(total)} 중 ${entries(shown)} · 최신순`;
+      status.textContent = shown === total ? entries(total) : `${shown.toLocaleString()} / ${entries(total)}`;
       if (!before && shown < total) status.textContent += " · 보관된 원본만 표시합니다.";
       more.textContent = "이전 기록 더 보기";
       more.hidden = !before;
+      newest?.scrollIntoView({block: "end"});
     } catch {
       if (!records.isConnected) return;
       status.textContent = "원본을 불러오지 못했습니다.";

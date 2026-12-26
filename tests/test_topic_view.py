@@ -71,7 +71,10 @@ class TopicViewTest(unittest.TestCase):
         ):
             database = Path(directory) / "journal.db"
             monitor = Monitor(database, client, 0.5)
-            wifi = [Entry(str(i), i, "boot", "wifi", f"<b>lost</b> {i}") for i in range(51)]
+            wifi = [
+                Entry(str(i), i * 1_000_000, "boot", "wifi", f"<b>lost</b> {i}")
+                for i in range(51)
+            ]
             disk = Entry("disk", 200_000_000_000, "boot", "disk", "disk full")
             with (
                 patch.object(Ollama, "embed_many", side_effect=[[(1, 0)] * 51, [(0, 1)]]),
@@ -88,7 +91,7 @@ class TopicViewTest(unittest.TestCase):
                 thread.start()
                 try:
                     browser = playwright.chromium.launch()
-                    page = browser.new_page()
+                    page = browser.new_page(timezone_id="UTC")
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
                     expect(page.locator("#settings")).to_be_enabled()
                     self.assertEqual(
@@ -116,12 +119,17 @@ class TopicViewTest(unittest.TestCase):
 
                     entries = page.locator("#entries-dialog")
                     page.locator(".logs").first.click()
-                    expect(entries).to_contain_text("wifi")
-                    expect(entries).to_contain_text("<b>lost</b> 50")
+                    lines = entries.locator("li")
+                    expect(lines).to_have_count(50)
+                    expect(lines.first).to_have_text("Jan 01 00:00:01 wifi: <b>lost</b> 1")
+                    expect(lines.last).to_have_text("Jan 01 00:00:50 wifi: <b>lost</b> 50")
+                    expect(lines.last).to_be_in_viewport()
                     expect(entries.locator("b")).to_have_count(0)
-                    expect(entries.locator("li")).to_have_count(50)
                     page.click("#entries-more")
-                    expect(entries.locator("li").last).to_contain_text("<b>lost</b> 0")
+                    expect(lines).to_have_count(51)
+                    expect(lines.first).to_have_text("Jan 01 00:00:00 wifi: <b>lost</b> 0")
+                    expect(lines.first).to_be_in_viewport()
+                    expect(lines.last).to_contain_text("<b>lost</b> 50")
                     expect(page.locator("#entries-more")).to_be_hidden()
                     page.keyboard.press("Escape")
                     expect(page.locator("#feed details[open]")).to_have_count(0)
@@ -154,7 +162,7 @@ class TopicViewTest(unittest.TestCase):
                     entries.locator(".close").click()
                     self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
 
-                    monitor.store.enqueue([Entry("new", 52, "boot", "wifi", "reconnecting")])
+                    monitor.store.enqueue([Entry("new", 52_000_000, "boot", "wifi", "reconnecting")])
                     with patch.object(Ollama, "embed_many", return_value=[(1, 0)]):
                         monitor.store.assign(client, monitor.minimum)
                     page.click("#search")
